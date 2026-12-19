@@ -1,7 +1,7 @@
 //! Store each inline atom once. Wrapped lines reference ranges in that buffer.
 use super::{Layout, span_style};
 use crate::Engine;
-use forma_model::{EngineError, Font, NativeAsset, RichText, TextAlign, TextRun, Typography};
+use forma_model::{EngineError, Font, RichText, TextAlign, TextRun, Typography};
 use forma_scene::native_metrics::TextAdvance;
 use forma_scene::{Constraint, Paragraph, native_metrics};
 use std::{ops::Range, sync::Arc};
@@ -31,7 +31,7 @@ pub(super) enum Atom<'a> {
         para: Arc<Paragraph>,
         color: u32,
     },
-    Asset(&'a NativeAsset),
+    Image(&'a forma_model::InlineImage, i32),
     Newline,
 }
 
@@ -42,16 +42,15 @@ impl Atom<'_> {
             Self::BakedGlyph { para, .. } | Self::BakedBlock { para, .. } => {
                 TextAdvance::pixels(para.width)
             }
-            Self::Asset(_) => TextAdvance::pixels(native_metrics::ASSET_ADVANCE),
+            Self::Image(i, _) => TextAdvance::pixels(i32::from(i.dimensions[0]) + i32::from(i.gap)),
             Self::Newline => TextAdvance::default(),
         }
     }
 
     fn height(&self) -> i32 {
         match self {
-            Self::NativeGlyph { .. } | Self::Asset(_) | Self::Newline => {
-                native_metrics::LINE_HEIGHT
-            }
+            Self::Image(i, _) => i32::from(i.dimensions[1]),
+            Self::NativeGlyph { .. } | Self::Newline => native_metrics::LINE_HEIGHT,
             Self::BakedGlyph { para, .. } | Self::BakedBlock { para, .. } => para.height.max(1),
         }
     }
@@ -61,7 +60,8 @@ impl Atom<'_> {
             Self::BakedGlyph { para, .. } | Self::BakedBlock { para, .. } => {
                 para.baseline.unwrap_or(para.height).clamp(0, self.height())
             }
-            Self::NativeGlyph { .. } | Self::Asset(_) | Self::Newline => native_metrics::BASELINE,
+            Self::Image(_, baseline) => *baseline,
+            Self::NativeGlyph { .. } | Self::Newline => native_metrics::BASELINE,
         }
     }
 
@@ -74,7 +74,7 @@ impl Atom<'_> {
 
     fn is_breakable(&self) -> bool {
         match self {
-            Self::Asset(_) | Self::Newline | Self::BakedBlock { .. } => true,
+            Self::Image(..) | Self::Newline | Self::BakedBlock { .. } => true,
             Self::NativeGlyph { ch, .. } | Self::BakedGlyph { ch, .. } => {
                 ch.is_whitespace() || (*ch as u32) >= 0x2e80
             }
@@ -91,7 +91,17 @@ fn tokenize<'a>(
     let mut atoms = Vec::new();
     for run in &rich.runs {
         match run {
-            TextRun::Asset(asset) => atoms.push(Atom::Asset(asset)),
+            TextRun::Image(i) => {
+                use forma_model::InlineAlign;
+                let h = i32::from(i.dimensions[1]);
+                let ascent = match i.alignment {
+                    InlineAlign::Baseline => h,
+                    InlineAlign::Center => (h + 5) / 2,
+                    InlineAlign::Top => native_metrics::BASELINE,
+                    InlineAlign::Bottom => h - 2,
+                } + i32::from(i.offset);
+                atoms.push(Atom::Image(i, ascent));
+            }
             TextRun::Span(span) => {
                 let color = span.color.unwrap_or(0xffffff) & 0xff_ffff;
                 let mut typo = span_style(base, span);

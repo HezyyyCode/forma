@@ -25,7 +25,18 @@ pub enum StampKind {
         units: i32,
     },
     /// A native sprite or player head.
-    Asset(NativeAsset),
+    Asset {
+        /// Client object.
+        asset: NativeAsset,
+        /// Unrotated logical dimensions.
+        size: [i32; 2],
+        /// Clockwise rotation in 64ths of a turn.
+        angle: u8,
+        /// Composited opacity.
+        alpha: u8,
+        /// Local crop distances from left, top, right and bottom.
+        crop: [i32; 4],
+    },
 }
 
 /// One positioned character or asset before stream assembly.
@@ -47,6 +58,23 @@ pub struct Stamp {
     pub font: RunFont,
     /// Text decorations applied to the stamp.
     pub style: GlyphStyle,
+}
+
+impl Stamp {
+    /// Objects requiring an independently positioned world display.
+    pub fn world_image(&self) -> Option<(Rect, u8, u8)> {
+        let StampKind::Asset {
+            size: [w, h],
+            angle,
+            alpha,
+            ..
+        } = self.kind
+        else {
+            return None;
+        };
+        ([w, h] != [8, 8] || angle != 0 || alpha != 255)
+            .then(|| (Rect::new(self.left, self.top, w, h), angle, alpha))
+    }
 }
 
 /// Records reusable placements while collecting or looking up glyphs.

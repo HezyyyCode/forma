@@ -51,6 +51,16 @@ pub fn append_rows_reusing(
         ..Output::new(profile)
     };
     output.reuse(previous);
+    if metrics == FlatMetrics::World && native.first().and_then(Stamp::world_image).is_some() {
+        for stamp in native {
+            let Some((rect, angle, alpha)) = stamp.world_image() else {
+                return Err(EngineError::InvalidState("mixed world image row"));
+            };
+            push_image(&mut output, rect, stamp.kind.clone(), angle, alpha)?;
+        }
+        let end = output.stream.peak;
+        return output.finish(end);
+    }
     let stride = metrics.stride();
     let mut current = 0;
     let mut native = native.iter().peekable();
@@ -303,6 +313,39 @@ pub fn render_world(
     planes(Glyphs::Read(index), batch)
 }
 
+/// Check the 1/32 pixel spacing grid against half an HD pixel.
+pub fn same_image_row(first: Rect, next: Rect) -> bool {
+    if first.top != next.top
+        || first.width != next.width
+        || first.height != next.height
+        || first.width <= 0
+        || next.left < first.left
+    {
+        return false;
+    }
+    let dx = i64::from(next.left - first.left) * 256;
+    let w = i64::from(first.width);
+    let error = dx % w;
+    error.min(w - error) * 6 <= 256
+}
+
+fn push_image(
+    output: &mut Output<'_>,
+    bounds: Rect,
+    kind: StampKind,
+    angle: u8,
+    alpha: u8,
+) -> Result<(), EngineError> {
+    let (first, ..) = *output
+        .stream
+        .world_image
+        .get_or_insert((bounds, angle, alpha));
+    output.profile.line_width = u16::MAX;
+    let x = ((bounds.left - first.left) * 256 + first.width / 2) / first.width;
+    output.seek_phase(x / 32, 0xffffff, RunFont::Ui, (x % 32) * 2048)?;
+    output.emit_styled(kind, 0xffffff, RunFont::Native, Default::default(), 9)
+}
+
 /// Java puts all glyphs of one TextDisplay on the same depth plane. Place
 /// each primitive just above the foremost ink it overlaps, preserving paint
 /// order while sharing one stream across disjoint controls.
@@ -322,7 +365,12 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
             item.op,
             forma_scene::DrawOp::NativeText { .. } | forma_scene::DrawOp::NativeAsset(_)
         );
-        let area = if native {
+        let scaled = matches!(item.op, forma_scene::DrawOp::NativeAsset(_))
+            && [item.bounds.width, item.bounds.height] != [8, 8];
+        if scaled && area != item.bounds {
+            continue;
+        }
+        let area = if native && !scaled {
             let metrics = FlatMetrics::World;
             Rect {
                 top: i32::from(metrics.native_row(item.bounds.top, profile.height))
@@ -337,12 +385,35 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
             .rposition(|(occupied, _, _)| occupied.iter().any(|r| r.intersect(area).is_some()))
             .map_or(0, |last| last + 1);
         let depth = (first..planes.len())
-            .find(|&d| planes[d].2 == native)
+            .find(|&d| {
+                planes[d].2 == native
+                    && match planes[d].1.stream.world_image {
+                        Some((first, ..)) => scaled && same_image_row(first, area),
+                        None => !scaled,
+                    }
+            })
             .unwrap_or(planes.len());
         if depth == planes.len() {
             planes.push((Vec::new(), Output::new(profile), native));
         }
         let (occupied, output, _) = &mut planes[depth];
+        if scaled && let forma_scene::DrawOp::NativeAsset(asset) = &item.op {
+            occupied.push(area);
+            push_image(
+                output,
+                area,
+                StampKind::Asset {
+                    asset: asset.clone(),
+                    size: [area.width, area.height],
+                    angle: 0,
+                    alpha: 255,
+                    crop: [0; 4],
+                },
+                0,
+                255,
+            )?;
+            continue;
+        }
         let before = output.stream.glyphs;
         let before_rows = output.flat_rows.len();
         std::mem::swap(&mut pen.output, output);
@@ -355,6 +426,13 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
     planes
         .into_iter()
         .filter(|(occupied, _, _)| !occupied.is_empty())
-        .map(|(_, output, _)| output.finish(profile.width.into()))
+        .map(|(_, output, _)| {
+            let end = if output.stream.world_image.is_some() {
+                output.stream.peak
+            } else {
+                profile.width.into()
+            };
+            output.finish(end)
+        })
         .collect()
 }

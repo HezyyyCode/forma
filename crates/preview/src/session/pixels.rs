@@ -13,7 +13,7 @@ use std::sync::Arc;
 enum Drawing {
     Single(Arc<GlyphStream>),
     World {
-        planes: Arc<[Arc<GlyphStream>]>,
+        planes: Arc<[forma_render::WorldPlane]>,
         focus: Option<WorldFocus>,
     },
 }

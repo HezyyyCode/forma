@@ -436,3 +436,7 @@ seek-track = Seek in track
 private-board = Only you can use this panel
 menu-failed = Unable to open this menu. Close other screens and try again.
 surface-failed = Unable to update the display. Reopen the menu and try again.
+image-playground = Image Playground
+compare-image-sizes = Compare one sprite in four boxes and change its fit
+image-contain = Contain
+image-natural = Natural

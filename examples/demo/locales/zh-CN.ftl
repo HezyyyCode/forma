@@ -436,3 +436,7 @@ seek-track = 调整播放进度
 private-board = 仅你可以查看和操作面板
 menu-failed = 无法打开菜单，请关闭其他界面后重试。
 surface-failed = 无法更新显示，请重新打开菜单后重试。
+image-playground = 图像预览
+compare-image-sizes = 对比同一图标在四种宽度下的显示效果
+image-contain = 等比
+image-natural = 原始大小

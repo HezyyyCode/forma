@@ -1,5 +1,5 @@
 //! Text, registered images and custom painting.
-use forma_model::{ImageRef, Label, Node, Painter, View};
+use forma_model::{ImageSpec, Label, Node, Painter, View};
 
 /// Render plain text or a mixture of styled runs and native assets.
 pub fn text<'a, M: 'static>(value: impl Into<Label<'a>> + 'a) -> View<'a, M> {
@@ -12,7 +12,8 @@ pub fn static_layer<'a, M: 'static>(layer: forma_model::StaticLayerRef) -> View<
 }
 
 /// Display a registered image.
-pub fn image<'a, M: 'static>(image: ImageRef) -> View<'a, M> {
+pub fn image<'a, M: 'static>(image: impl Into<ImageSpec>) -> View<'a, M> {
+    let image = image.into();
     View::compose(move |ctx| Ok(Node::image(ctx.id.to_string(), image).state(ctx.control)))
 }
 

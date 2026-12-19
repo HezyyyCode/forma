@@ -74,7 +74,7 @@ struct Frame<'frame, A: PreviewApp> {
     #[serde(skip_serializing_if = "Option::is_none")]
     stream: Option<&'frame GlyphStream>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    planes: Option<&'frame [std::sync::Arc<GlyphStream>]>,
+    planes: Option<&'frame [forma_render::WorldPlane]>,
     width: u16,
     height: u16,
     density: u16,

@@ -134,6 +134,7 @@ impl Ui {
                 finish,
             } => self.materials(material, radius, finish),
             PageState::Themes {} => self.themes(demo),
+            PageState::Images { item, mode } => self.images(item, mode),
             PageState::Vectors { mode } => self.vectors(mode)?,
         })
     }
@@ -547,6 +548,41 @@ impl Ui {
                 at(overlay, 110, 134, width, height),
             ],
         )
+    }
+
+    fn images(&self, item: u8, mode: u8) -> Widget {
+        use forma::model::{ImageSpec, NativeAsset};
+        let sprite = [
+            "minecraft:item/diamond",
+            "minecraft:item/apple",
+            "minecraft:item/compass_16",
+        ][usize::from(item)];
+        let fit = [ImageFit::Contain, ImageFit::Fill, ImageFit::None][usize::from(mode)];
+        let image = ImageSpec::new(NativeAsset::item(sprite)).fit(fit);
+        let cells = [(16, 16), (40, 40), (80, 80), (96, 56)];
+        let mut stage = Widget::stack("image-stage");
+        for (i, (w, h)) in cells.into_iter().enumerate() {
+            let center = 59 + i as i16 * 118;
+            let mut label = self.copy(
+                format!("size-{i}"),
+                &format!("{w} × {h}"),
+                self.theme.color(Color::Text),
+                14,
+                520,
+            );
+            label.style.typography.align = TextAlign::Center;
+            stage = stage
+                .child(at(
+                    Widget::image(format!("sprite-{i}"), image.clone())
+                        .bg_rgb(self.theme.color(Color::Control)),
+                    center - w / 2,
+                    94 - h / 2,
+                    w as u16,
+                    h as u16,
+                ))
+                .child(at(label, center - 54, 160, 108, 24));
+        }
+        stage
     }
 
     fn vectors(&self, mode: u8) -> Result<Widget, EngineError> {

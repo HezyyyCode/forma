@@ -1,4 +1,4 @@
-use crate::{Corners, Font, Gap, Gradient, ImageFit, ImageRef, ImageStyle, Insets, Rgba, ZLayer};
+use crate::{Corners, Font, Gap, Gradient, ImageRef, Insets, Rgba, ZLayer};
 use serde::{Deserialize, Serialize};
 
 /// How layout determines a dimension or grid track.
@@ -198,15 +198,8 @@ pub enum Background {
     Solid(Rgba),
     /// Interpolate between color stops.
     Gradient(Gradient),
-    /// Fit a bitmap into the box.
-    Image {
-        /// Registered source bitmap.
-        image: ImageRef,
-        /// Source crop and tint.
-        style: ImageStyle,
-        /// Rule for mapping source pixels into the box.
-        fit: ImageFit,
-    },
+    /// Fit artwork into the box independently of content measurement.
+    Image(crate::ImageSpec),
     /// Scale a frame while preserving its corners.
     NineSlice {
         /// Bitmap or sprite to divide.
@@ -234,7 +227,7 @@ impl Background {
         let rgb = rgb & 0xff_ffff;
         match self {
             Self::Solid(c) => *c = Rgba::rgba(rgb, c.alpha()),
-            Self::Image { style, .. } => style.tint = rgb,
+            Self::Image(spec) => spec.style.tint = rgb,
             Self::NineSlice { tint, .. } => *tint = rgb,
             Self::Gradient(_) => {}
         }

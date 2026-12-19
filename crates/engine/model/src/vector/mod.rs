@@ -88,7 +88,7 @@ impl std::ops::Neg for Fx {
 }
 
 /// One operation in an ordered vector graphic.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VectorCommand {
     /// Paint the interior of a path.
     Fill {
@@ -123,7 +123,7 @@ pub enum VectorCommand {
 }
 
 /// Resolution-independent runtime vector graphic.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VectorGraphic {
     /// Source rectangle in `[x, y, width, height]` order.
     pub view_box: [Fx; 4],
@@ -209,25 +209,42 @@ impl VectorGraphic {
     }
 
     pub(crate) fn multiply_opacity(&mut self, alpha: u8) {
-        fn apply(commands: &mut [VectorCommand], alpha: u8) {
+        if alpha != 255 {
+            self.map_colors(|argb| {
+                let opacity = ((argb >> 24) * u32::from(alpha) + 127) / 255;
+                (opacity << 24) | (argb & 0x00ff_ffff)
+            });
+        }
+    }
+
+    /// Multiply each color channel, preserving coverage and gradient stops.
+    pub fn multiply_tint(&mut self, tint: u32) {
+        self.map_colors(|argb| {
+            let mut result = argb & 0xff00_0000;
+            for shift in [0, 8, 16] {
+                let channel = (argb >> shift) & 255;
+                let multiplier = (tint >> shift) & 255;
+                result |= ((channel * multiplier + 127) / 255) << shift;
+            }
+            result
+        });
+    }
+
+    fn map_colors(&mut self, map: impl Fn(u32) -> u32 + Copy) {
+        fn apply(commands: &mut [VectorCommand], map: impl Fn(u32) -> u32 + Copy) {
             for command in commands {
                 let paint = match command {
                     VectorCommand::Fill { fill, .. } => &mut fill.paint,
                     VectorCommand::Stroke { stroke, .. } => &mut stroke.paint,
                     VectorCommand::Clip { commands, .. }
                     | VectorCommand::Transform { commands, .. } => {
-                        apply(commands, alpha);
+                        apply(commands, map);
                         continue;
                     }
                 };
-                paint.map_colors(|argb| {
-                    let opacity = ((argb >> 24) * u32::from(alpha) + 127) / 255;
-                    (opacity << 24) | (argb & 0x00ff_ffff)
-                });
+                paint.map_colors(map);
             }
         }
-        if alpha != 255 {
-            apply(&mut self.commands, alpha);
-        }
+        apply(&mut self.commands, map);
     }
 }

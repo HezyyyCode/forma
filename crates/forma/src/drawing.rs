@@ -25,10 +25,11 @@ pub use forma_model::{
 
 // Draw text, images, paths and native assets.
 pub use forma_model::{
-    DisplayList, Effect, Fill, FillRule, Fx, Gradient, GradientStop, ImageFit, ImageRef,
-    ImageSource, ImageStyle, LineCap, LineJoin, NativeAsset, NineSliceSource, Oscillator, Paint,
-    Painter, Path, PathBuilder, PathCmd, PlayerProfile, Rect, Rgba, RichText, StaticLayerRef,
-    Stroke, TextRun, TextSpan, VectorCommand, VectorGraphic, VectorPaint, ViewportFit, Wave,
+    DisplayList, Effect, Fill, FillRule, Fx, Gradient, GradientStop, ImageFallback, ImageFit,
+    ImageRef, ImageSource, ImageSpec, ImageStyle, InlineAlign, InlineImage, LineCap, LineJoin,
+    NativeAsset, NineSliceSource, Oscillator, Paint, Painter, Path, PathBuilder, PathCmd,
+    PlayerProfile, Rect, Rgba, RichText, StaticLayerRef, Stroke, TextRun, TextSpan, VectorCommand,
+    VectorGraphic, VectorPaint, ViewportFit, Wave,
 };
 pub use forma_vector::{parse_path_data, parse_svg};
 
@@ -40,6 +41,6 @@ pub use forma_model::{EngineError, Profile, RenderBudget};
 pub use forma_render::{
     Anchor, Atlas, CANVAS_HEIGHT, CANVAS_WIDTH, CanvasFrame, CustomLayout, Damage, Engine,
     FramePatch, GlyphIndex, GlyphRun, GlyphStream, GlyphStyle, HudPlacement, NativeDialogFrame,
-    NativeDialogSpec, PointerHit, RunContent, StampKind, WorldPanelFrame, WorldPlaneId, motion,
-    native_metrics,
+    NativeDialogSpec, PointerHit, RunContent, StampKind, WorldPanelFrame, WorldPlane, WorldPlaneId,
+    motion, native_metrics,
 };

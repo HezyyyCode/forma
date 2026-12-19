@@ -14,7 +14,6 @@ use forma_render::{
     CANVAS_HEIGHT, CANVAS_WIDTH, CanvasFrame, FlatMetrics, GlyphStream, NativeDialogFrame,
     WorldPanelFrame, world_focus,
 };
-use std::sync::Arc;
 
 /// Minecraft world `TextDisplay` discards fragments with `alpha < 0.1` (`26 / 255`).
 pub const WORLD_ALPHA_CUTOFF: u8 = 26;
@@ -244,7 +243,7 @@ impl<'a> Rasterizer<'a> {
     pub(crate) fn composite_world_into(
         &self,
         image: &mut [u8],
-        planes: &[Arc<GlyphStream>],
+        planes: &[forma_render::WorldPlane],
         canvas: Rect,
         region: Rect,
         focus: Option<&WorldFocus>,
@@ -405,6 +404,60 @@ mod viewport_tests {
     use forma_assets::Atlas;
     use forma_model::{Node, Rgba, ViewportFit};
     use forma_render::{Anchor, Engine, FramePatch, HudPlacement};
+    #[test]
+    fn native_images_keep_layout_bounds_and_local_clips_after_encoding() {
+        use forma_model::{NativeAsset, PlayerProfile};
+        let mut atlas = Atlas::default();
+        let root = Node::<()>::stack("root")
+            .child(
+                Node::image(
+                    "head",
+                    NativeAsset::PlayerHead {
+                        profile: PlayerProfile {
+                            name: Some("Alex".into()),
+                            uuid: None,
+                        },
+                        hat: true,
+                    },
+                )
+                .size(28, 28)
+                .at(10, 10)
+                .dynamic(),
+            )
+            .child(Node::new("clip").size(100, 80).draw(|p| {
+                p.clip(Rect::new(50, 10, 35, 40), |p| {
+                    p.image(
+                        Rect::new(50, 10, 40, 40),
+                        NativeAsset::item("minecraft:item/apple"),
+                    )
+                });
+            }));
+        let frame = CanvasFrame::compile(&Engine::default(), &mut atlas, root).unwrap();
+        atlas.seal();
+        let bundle = PreviewBundle::from_atlas(&atlas).unwrap();
+        let raster = Rasterizer::new(&bundle);
+        let alpha = |f: &CanvasFrame<()>, x, y| {
+            raster
+                .rasterize_canvas(f, Rect::new(x, y, 1, 1), RasterOptions::default())
+                .unwrap()[3]
+        };
+        for (x, y, a) in [
+            (9, 10, 0),
+            (10, 10, 255),
+            (37, 37, 255),
+            (38, 37, 0),
+            (50, 10, 255),
+            (84, 49, 255),
+            (85, 49, 0),
+        ] {
+            assert_eq!(alpha(&frame, x, y), a, "at {x},{y}");
+        }
+        let faded = frame
+            .patched(atlas.index(), FramePatch::default().opacity("head", 128))
+            .unwrap();
+        assert!(alpha(&faded, 20, 20).abs_diff(128) <= 2);
+    }
+
     #[test]
     fn viewport_quad_keeps_exact_alpha_and_partial_redraws_after_sealing() {
         let mut atlas = Atlas::default();

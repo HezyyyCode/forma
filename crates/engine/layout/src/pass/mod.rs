@@ -3,7 +3,7 @@ mod compose;
 mod hit;
 mod occlusion;
 mod overlay;
-mod paint;
+pub(crate) mod paint;
 mod stacking;
 
 use crate::{

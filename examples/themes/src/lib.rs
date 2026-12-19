@@ -1,7 +1,7 @@
 //! Run with `cargo run -p forma-themes -- preview`.
 //! Each preview player can switch the preset independently.
 use forma::{
-    drawing::{Image, ImageFit, ImageStyle},
+    drawing::{Image, ImageFit, ImageSpec},
     prelude::*,
     preview::Workbench,
 };
@@ -58,11 +58,7 @@ fn palette<'a>() -> View<'a, ()> {
 const STRIPES: ImageRef = ImageRef::new("example:stripes", 8, 8);
 /// A program with a shared model and per-player choices.
 pub fn program() -> Program<BTreeSet<PlayerId>, ()> {
-    let hover = Background::Image {
-        image: STRIPES,
-        fit: ImageFit::Fill,
-        style: ImageStyle::default(),
-    };
+    let hover = Background::Image(ImageSpec::new(STRIPES).fit(ImageFit::Fill));
     let light = Theme::light()
         .with_style(PresetName("Daylight"))
         .with_interaction_motion(Motion::ease_out_ms(100))

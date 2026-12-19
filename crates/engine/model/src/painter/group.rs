@@ -24,14 +24,44 @@ impl Group {
     }
 }
 
+// Convert only within a vector scope. The ordinary painter keeps live assets.
+fn vector_image(draw: &mut crate::Draw) {
+    let Paint::Image { source, style, fit } = &draw.paint else {
+        return;
+    };
+    let (graphic, dimensions) = match source {
+        crate::ImageSource::Vector(g) => (g, g.view_box_size()),
+        crate::ImageSource::Native {
+            fallback: Some(crate::ImageFallback::Vector(g)),
+            ..
+        } => (g, [8, 8]),
+        _ => return,
+    };
+    let mut graphic = Arc::clone(graphic);
+    if style.tint != 0xffffff {
+        Arc::make_mut(&mut graphic).multiply_tint(style.tint);
+    }
+    let outer = draw.bounds;
+    draw.bounds = style.place(*fit, outer, dimensions[0], dimensions[1]);
+    draw.clip = Some(
+        draw.clip
+            .map_or(outer, |clip| clip.intersect(outer).unwrap_or_default()),
+    );
+    draw.paint = Paint::Vector {
+        graphic,
+        fit: ImageFit::Fill,
+    };
+}
+
 impl Painter<'_> {
     /// Multiply the opacity of vector fills and strokes in this scope.
-    /// Text, images and other non-vector draws keep their original appearance.
+    /// Text, bitmaps and other non-vector draws keep their original appearance.
     pub fn opacity(&mut self, alpha: u8, record: impl FnOnce(&mut Painter<'_>)) {
         let start = self.draws.len();
         record(self);
         if alpha != 255 {
             for draw in &mut self.draws[start..] {
+                vector_image(draw);
                 if let Paint::Vector { graphic, .. } = &mut draw.paint {
                     Arc::make_mut(graphic).multiply_opacity(alpha);
                 }
@@ -85,7 +115,8 @@ impl Painter<'_> {
                 });
             }
         };
-        for draw in inner {
+        for mut draw in inner {
+            vector_image(&mut draw);
             let Paint::Vector { graphic, fit } = draw.paint else {
                 flush(self, &mut commands, effect);
                 let emit = |p: &mut Painter<'_>| {

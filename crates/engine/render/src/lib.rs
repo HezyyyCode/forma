@@ -46,7 +46,7 @@ pub use native_dialog::{
     NATIVE_DIALOG_TEXT_PADDING, NATIVE_DIALOG_WIDTH, NativeDialogFrame, NativeDialogSpec,
 };
 pub use plan::{Damage, FramePatch, ScrollHint, ScrollUpdate};
-pub use world_panel::{WorldPanelFrame, WorldPlaneId};
+pub use world_panel::{WorldPanelFrame, WorldPlane, WorldPlaneId};
 
 /// A band's 800 rows include up to 255 rows of glyph overhang above the canvas.
 pub const fn viewport_offset(anchor: Anchor) -> i32 {

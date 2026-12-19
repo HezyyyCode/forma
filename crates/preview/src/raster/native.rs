@@ -73,10 +73,12 @@ impl Target<'_> {
             }
         }
     }
-    pub(super) fn sprite(&mut self, bounds: Rect, atlas: &str, sprite: &str) {
-        let Some(visible) = bounds.intersect(self.region) else {
-            return;
-        };
+    pub(super) fn sprite(
+        &mut self,
+        quad: forma_assets::positioning::ObjectQuad,
+        atlas: &str,
+        sprite: &str,
+    ) {
         let mut hash = 0x811c_9dc5_u32;
         for b in atlas.bytes().chain(sprite.bytes()) {
             hash = (hash ^ u32::from(b)).wrapping_mul(16777619);
@@ -86,8 +88,8 @@ impl Target<'_> {
             ((hash >> 8) as u8).max(80),
             (hash as u8).max(80),
         ];
-        self.tile(bounds, visible, |x, y| {
-            if x == 0 || y == 0 || x == bounds.width - 1 || y == bounds.height - 1 {
+        self.tile(quad, |x, y| {
+            if x == 0 || y == 0 || x == 7 || y == 7 {
                 [32, 36, 44]
             } else {
                 accent
@@ -95,11 +97,8 @@ impl Target<'_> {
         });
     }
 
-    pub(super) fn head(&mut self, bounds: Rect, hat: bool) {
-        let Some(visible) = bounds.intersect(self.region) else {
-            return;
-        };
-        self.tile(bounds, visible, |x, y| {
+    pub(super) fn head(&mut self, quad: forma_assets::positioning::ObjectQuad, hat: bool) {
+        self.tile(quad, |x, y| {
             if hat && y == 0 {
                 [90, 56, 36]
             } else if y == 3 && matches!(x, 1 | 2 | 5 | 6) {
@@ -112,15 +111,46 @@ impl Target<'_> {
         });
     }
 
-    fn tile(&mut self, bounds: Rect, visible: Rect, color: impl Fn(i32, i32) -> [u8; 3]) {
-        for y in visible.top..visible.bottom() {
-            let top = (y - self.region.top) as usize * SCALE;
-            for x in visible.left..visible.right() {
-                let [r, g, b] = color(x - bounds.left, y - bounds.top);
+    fn tile(
+        &mut self,
+        quad: forma_assets::positioning::ObjectQuad,
+        color: impl Fn(i32, i32) -> [u8; 3],
+    ) {
+        let b = quad.bounds;
+        let angle = f64::from(quad.angle) * std::f64::consts::TAU / 64.;
+        let (sin, cos) = angle.sin_cos();
+        let area = if quad.angle == 0 {
+            quad.visible
+        } else {
+            Rect::new(
+                b.left - b.width,
+                b.top - b.height,
+                3 * b.width,
+                3 * b.height,
+            )
+        };
+        let Some(area) = area.intersect(self.region) else {
+            return;
+        };
+        let w = f64::from(b.width);
+        let h = f64::from(b.height);
+        for y in area.top..area.bottom() {
+            for x in area.left..area.right() {
+                let dx = f64::from(x - b.left) + 0.5 - w / 2.;
+                let dy = f64::from(y - b.top) + 0.5 - h / 2.;
+                let u = (dx * cos + dy * sin) / w + 0.5;
+                let v = (dy * cos - dx * sin) / h + 0.5;
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
+                let rgb = color((8. * u) as i32, (8. * v) as i32);
+                let top = (y - self.region.top) as usize * SCALE;
                 let left = (x - self.region.left) as usize * SCALE;
                 for row in top..top + SCALE {
                     let start = row * self.stride + left;
-                    self.pixels[start..start + SCALE].fill([r, g, b, 255]);
+                    for pixel in &mut self.pixels[start..start + SCALE] {
+                        super::blend(pixel, rgb, quad.alpha)
+                    }
                 }
             }
         }

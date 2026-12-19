@@ -9,7 +9,7 @@ mod vector;
 use crate::{GlyphRun, GlyphStream, GlyphStyle, RunContent, spacing};
 pub use flat::{
     append_rows, append_rows_reusing, compile, compile_dialog_base, compile_in, compile_world,
-    render, render_dialog_base, render_world,
+    render, render_dialog_base, render_world, same_image_row,
 };
 pub use focus::{WorldMarker, compile_focus, world_focus};
 use forma_assets::{
@@ -263,7 +263,7 @@ impl<'a> Output<'a> {
                     self.text.push(code);
                 }
             }
-            StampKind::Asset(asset) => {
+            StampKind::Asset { asset, .. } => {
                 self.flush_text();
                 self.stream.runs.push(GlyphRun {
                     anchor: self.anchor,
@@ -307,6 +307,15 @@ impl<'a> Output<'a> {
             Some(StampKind::Native { phase, .. }) => i32::from(*phase),
             _ => 0,
         };
+        self.seek_phase(target, color, font, phase)
+    }
+    fn seek_phase(
+        &mut self,
+        target: i32,
+        color: u32,
+        font: RunFont,
+        phase: i32,
+    ) -> Result<(), EngineError> {
         let adjust = phase + self.grid.correction(phase) - self.fraction;
         let delta = target - self.stream.advance + adjust.div_euclid(65536);
         if delta != 0 || adjust != 0 {
@@ -621,7 +630,10 @@ impl Pen<'_, '_> {
             self.retained.or(Some(item.clip))
         } else if self.retained.is_some() {
             bounds.intersect(item.clip)
-        } else if item.local_clip && self.recipe.is_some() && !matches!(item.op, DrawOp::Fill(_)) {
+        } else if item.local_clip
+            && self.recipe.is_some()
+            && !matches!(item.op, DrawOp::Fill(_) | DrawOp::NativeAsset(_))
+        {
             Some(bounds)
         } else {
             bounds
@@ -702,7 +714,11 @@ impl Pen<'_, '_> {
                 }
                 return Ok(());
             }
-        } else if item.options != forma_model::PaintOptions::DEFAULT {
+        } else if item.options != forma_model::PaintOptions::DEFAULT
+            && !(self.recipe.is_some()
+                && item.options.effect == forma_model::Effect::NONE
+                && item.options.fit == forma_model::ViewportFit::Contain)
+        {
             return Err(EngineError::Unavailable("local effects require HUD"));
         }
         match &item.op {
@@ -813,10 +829,11 @@ impl Pen<'_, '_> {
                 }
             }
             DrawOp::NativeAsset(asset) => {
-                if visible != bounds {
-                    return Ok(());
-                }
                 if let Some(metrics) = self.flat_metrics {
+                    let bounds = forma_model::ImageFit::None.resolve(bounds, 8, 8);
+                    if visible.intersect(bounds) != Some(bounds) {
+                        return Ok(());
+                    }
                     let row = metrics.native_row(bounds.top, self.output.profile.height);
                     let top = i32::from(row) * i32::from(metrics.stride());
                     self.output.flat_rows.push(FlatRow {
@@ -825,18 +842,36 @@ impl Pen<'_, '_> {
                         right: bounds.left + native_metrics::ASSET_SIZE,
                         top,
                         bottom: top + native_metrics::ASSET_SIZE,
-                        kind: StampKind::Asset(asset.clone()),
+                        kind: StampKind::Asset {
+                            asset: asset.clone(),
+                            size: [bounds.width, bounds.height],
+                            angle: 0,
+                            alpha: 255,
+                            crop: [0; 4],
+                        },
                         advance: native_metrics::ASSET_ADVANCE,
                         color: 0xffffff,
                         font: RunFont::Native,
                         style: GlyphStyle::default(),
                     });
                 } else {
+                    let crop = [
+                        visible.left - bounds.left,
+                        visible.top - bounds.top,
+                        bounds.right() - visible.right(),
+                        bounds.bottom() - visible.bottom(),
+                    ];
                     self.output.place_styled(
                         &mut self.recipe,
                         bounds.left,
                         bounds.top,
-                        StampKind::Asset(asset.clone()),
+                        StampKind::Asset {
+                            asset: asset.clone(),
+                            size: [bounds.width, bounds.height],
+                            angle: 0,
+                            alpha: 255,
+                            crop,
+                        },
                         native_metrics::ASSET_ADVANCE,
                         0xffffff,
                         RunFont::Native,

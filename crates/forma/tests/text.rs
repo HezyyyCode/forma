@@ -300,17 +300,8 @@ fn world_separates_graphics_and_native_ink_and_reuses_the_unedited_plane() {
             WorldPanelFrame::compile(&Engine::default(), &mut atlas, Profile::new(120, 40), root)
                 .unwrap();
         assert_eq!(frame.planes().len(), 2);
-        let text = frame
-            .plane_ids()
-            .iter()
-            .position(|id| id.is_native())
-            .unwrap();
-        assert!(
-            frame
-                .plane_ids()
-                .iter()
-                .all(|id| id.is_dynamic() == dynamic)
-        );
+        let text = frame.plane_ids().position(|id| id.is_native()).unwrap();
+        assert!(frame.plane_ids().all(|id| id.is_dynamic() == dynamic));
         assert!(
             frame.planes()[text]
                 .runs
@@ -499,7 +490,7 @@ fn hidden_world_content_releases_its_plane_until_restored() {
     let restored = hidden
         .patched(atlas.index(), FramePatch::default().visible("label", true))
         .unwrap();
-    assert_eq!(restored.plane_ids(), frame.plane_ids());
+    assert!(restored.plane_ids().eq(frame.plane_ids()));
     assert_eq!(restored.planes(), frame.planes());
 }
 
@@ -565,10 +556,99 @@ fn world_depth_uses_the_snapped_native_row_for_overlap() {
         assert_eq!(
             frame
                 .plane_ids()
-                .iter()
                 .map(|id| id.is_native())
                 .collect::<Vec<_>>(),
             [false, true, false]
         );
     }
+}
+
+#[test]
+fn world_images_batch_at_their_requested_scale_in_static_and_retained_panels() {
+    use forma::drawing::WorldPanelFrame;
+    for dynamic in [false, true] {
+        let mut root = Node::<()>::stack("root");
+        for i in 0..4 {
+            root = root.child(
+                Node::image(
+                    format!("icon{i}"),
+                    forma_model::NativeAsset::item("minecraft:item/diamond"),
+                )
+                .at(8 + 56 * i, 8)
+                .size(40, 40),
+            );
+        }
+        let root = if dynamic { root.dynamic() } else { root };
+        let frame = WorldPanelFrame::compile(
+            &Engine::default(),
+            &mut Atlas::default(),
+            Profile::new(224, 56),
+            root,
+        )
+        .unwrap();
+        assert_eq!(frame.planes().len(), 1);
+        assert_eq!(
+            frame.planes()[0].world_image,
+            Some((forma_model::Rect::new(8, 8, 40, 40), 0, 255))
+        );
+    }
+}
+
+#[test]
+fn image_sources_share_layout_and_dialog_fallback_preserves_destination() {
+    use forma_model::{Capabilities, ImageRef, ImageSpec, NativeAsset, Rect};
+    use forma_scene::DrawOp;
+    let image = ImageSpec::native(
+        NativeAsset::item("minecraft:item/apple"),
+        ImageRef::new("test:apple", 16, 16),
+    );
+    let root = Node::stack("root").child(Node::image("apple", image).height(28).at(7, 5));
+    for (surface, live) in [
+        (Capabilities::SCREEN, true),
+        (Capabilities::WORLD_PANEL, true),
+        (Capabilities::NATIVE_DIALOG, false),
+    ] {
+        let engine = Engine {
+            surface: Some(surface),
+            ..Default::default()
+        };
+        let scene = engine.project(&root, Profile::new(80, 48)).unwrap();
+        let [draw] = scene.display_list.as_slice() else {
+            panic!("expected one image")
+        };
+        assert_eq!(draw.bounds, Rect::new(7, 5, 28, 28));
+        if live {
+            assert!(matches!(draw.op, DrawOp::NativeAsset(_)));
+        } else {
+            assert!(matches!(&draw.op,DrawOp::Image {name,..} if name == "test:apple"));
+        }
+    }
+}
+
+#[test]
+fn inline_image_reserves_requested_advance_and_aligns_to_text_baseline() {
+    use forma_model::{InlineAlign, InlineImage, NativeAsset};
+    use forma_scene::DrawOp;
+    let rich = RichText::new()
+        .image(
+            InlineImage::new(NativeAsset::item("minecraft:item/apple"))
+                .size(24, 24)
+                .align(InlineAlign::Baseline)
+                .gap(4),
+        )
+        .push("A");
+    let scene = Engine::default()
+        .project(
+            &Node::text("text", rich).font(Font::Native),
+            Profile::new(100, 48),
+        )
+        .unwrap();
+    let image = scene
+        .display_list
+        .iter()
+        .find(|p| matches!(p.op, DrawOp::NativeAsset(_)))
+        .unwrap();
+    let text = &scene.layout.lines[0];
+    assert_eq!(image.bounds.bottom(), text.baseline);
+    assert_eq!(image.bounds.right() + 4, text.bounds.left);
 }

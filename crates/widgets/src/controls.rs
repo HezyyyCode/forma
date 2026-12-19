@@ -1,10 +1,9 @@
 //! Value-producing controls.
 use super::progress::slider_track;
-use super::{icon, row};
+use super::row;
 use crate::styles::{ButtonStyle, interactive_part};
 use forma_model::{
-    Align, Binding, Color, Direction, EngineError, Input, Layout, NativeAsset, Node, Response,
-    Role, View,
+    Align, Binding, Color, Direction, EngineError, Input, Layout, Node, Response, Role, View,
 };
 use std::{ops::RangeInclusive, sync::Arc};
 
@@ -32,7 +31,7 @@ pub fn button<'a, M: 'static>(label: impl Into<View<'a, M>>) -> View<'a, M> {
 
 enum ButtonContent<'a, M> {
     Label(View<'a, M>),
-    Icon(NativeAsset),
+    Icon(View<'a, M>),
 }
 
 fn build_button<'a, M: 'static>(content: ButtonContent<'a, M>) -> View<'a, M> {
@@ -58,7 +57,16 @@ fn button_node<M: 'static>(
         ButtonContent::Label(label) => label_ctx.child(0, label)?,
         ButtonContent::Icon(asset) => {
             style.padding = config.padding.unwrap_or(forma_model::Insets::all(4));
-            config.icon.apply(ctx, label_ctx.child(0, icon(asset))?)
+            config.icon.apply(
+                ctx,
+                label_ctx.child(
+                    0,
+                    asset.size(
+                        forma_model::Size::Percent(100),
+                        forma_model::Size::Percent(100),
+                    ),
+                )?,
+            )
         }
     };
     let mut button = part.apply(ctx, ctx.node().role(Role::Button).styled(style));
@@ -72,7 +80,7 @@ fn button_node<M: 'static>(
 
 /// A compact icon button with an explicit accessible name.
 pub fn icon_button<'a, M: 'static>(
-    asset: NativeAsset,
+    asset: View<'a, M>,
     name: impl Into<forma_model::Label<'a>>,
 ) -> View<'a, M> {
     build_button(ButtonContent::Icon(asset))

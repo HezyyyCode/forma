@@ -16,7 +16,7 @@ pub use forma_assets::positioning::spacing;
 pub use pen::{
     FlatMetrics, GlyphRecipe, HudWriter, LINE_HEIGHT, RecipeRecorder, Stamp, StampKind, TILE_SIZES,
     WorldMarker, append_rows, append_rows_reusing, assemble, compile, compile_dialog_base,
-    compile_focus, compile_in, compile_world, render, render_dialog_base, render_world, tile_rect,
-    world_focus,
+    compile_focus, compile_in, compile_world, render, render_dialog_base, render_world,
+    same_image_row, tile_rect, world_focus,
 };
 pub use stream::{ComponentSize, GlyphRun, GlyphStream, GlyphStyle, RunContent};

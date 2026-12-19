@@ -59,6 +59,7 @@ impl DemoPage {
             | Self::Lab
             | Self::IconEditor
             | Self::Activity
+            | Self::Images
             | Self::Vectors
             | Self::Flex
             | Self::Grid
@@ -188,6 +189,9 @@ demo! {
     Tempo, "tempo", msg::tempo(), Some(4), "chart", msg::follow_the_beat_or_pause_the_clock(), {};
     Activity, "activity", msg::activity_report(), Some(5), "chart", msg::pick_a_day_clip_the_badge_or(), {
         mode: msg::overlay() => [msg::pass_through(), msg::block()], crop: msg::badge() => [msg::full(), msg::clipped()], compact: msg::chart_width() => [msg::wide(), msg::narrow()] };
+    Images, "images", msg::image_playground(), Some(5), "gem", msg::compare_image_sizes(), {
+        item: msg::item() => [msg::diamond(), msg::apple(), msg::compass()],
+        mode: msg::mode() => [msg::image_contain(), msg::fill(), msg::image_natural()] };
     Vectors, "vectors", msg::vectors_rgba(), Some(5), "pen", msg::compare_svg_gradients_rgba_and_vector_calibration(), {
         mode: msg::mode() => [msg::showcase(), msg::shapes(), msg::color()] };
     Match, "match", msg::match_control(), None, "chart", msg::link_a_score_to_multiple_displays(), {};

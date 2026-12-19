@@ -86,7 +86,7 @@ pub(crate) fn thumbnail<A>(
     side: u16,
 ) -> Node<A> {
     Node::new(key).size(side, side).draw(|p| {
-        p.image(
+        p.bitmap(
             Rect::new(0, 0, side.into(), side.into()),
             ImageRef::new("objects", 418, 418),
             ImageStyle::default().source(Rect::new(

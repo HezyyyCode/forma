@@ -48,7 +48,7 @@ impl Properties {
                     .iter()
                     .map(|run| match run {
                         TextRun::Span(s) => s.color,
-                        TextRun::Asset(_) => None,
+                        TextRun::Image(_) => None,
                     })
                     .collect(),
             ),
@@ -79,7 +79,7 @@ impl Properties {
                             span.strikethrough,
                         )
                             .hash(&mut hash),
-                        TextRun::Asset(asset) => asset.hash(&mut hash),
+                        TextRun::Image(image) => image.hash(&mut hash),
                     }
                 }
                 Some(hash.finish())

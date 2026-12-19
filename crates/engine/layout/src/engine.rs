@@ -124,8 +124,10 @@ impl TextProvider for TextCatalog {
 }
 
 /// Layout engine borrowing text, static drawings and custom layout implementations.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Engine<'registry> {
+    /// Target used for native image selection. Defaults to the HUD.
+    pub surface: Option<forma_model::Capabilities>,
     /// Read-only metrics selected by the active resource pack.
     pub native_fonts: forma_scene::native_metrics::NativeFonts,
     /// Precomputed decoration available to this projection.
@@ -151,6 +153,7 @@ impl<'registry> Engine<'registry> {
         native_fonts: &forma_scene::native_metrics::NativeFonts,
     ) -> Engine<'a> {
         Engine {
+            surface: self.surface,
             custom: self.custom.clone(),
             fonts: self.fonts,
             layers: Some(layers),

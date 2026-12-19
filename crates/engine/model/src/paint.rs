@@ -58,6 +58,15 @@ impl StaticLayerRef {
 /// Source bitmap and sampling arrangement for [`Paint::Image`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ImageSource {
+    /// Live Minecraft object.
+    Native {
+        /// Object supplied by the client.
+        asset: NativeAsset,
+        /// Author-provided artwork for unsupported geometry.
+        fallback: Option<crate::ImageFallback>,
+    },
+    /// Shared vector artwork.
+    Vector(Arc<VectorGraphic>),
     /// A single registered bitmap.
     Static(ImageRef),
     /// A sprite identified by its resource name.
@@ -135,8 +144,7 @@ pub enum Paint {
         /// How the graphic maps into the destination rectangle.
         fit: ImageFit,
     },
-    /// Delegate an item or player head to the client.
-    Native(NativeAsset),
+
     /// Color a row-major alpha bitmap.
     Mask {
         /// Coverage bytes in row-major order.
@@ -179,11 +187,11 @@ impl Paint {
         match self {
             Self::Text(rich) => rich.runs.iter().find_map(|run| match run {
                 TextRun::Span(span) => span.color,
-                TextRun::Asset(_) => None,
+                TextRun::Image(_) => None,
             }),
             Self::Image { style, .. } => Some(style.tint),
             Self::Mask { color, .. } => Some(*color),
-            Self::Vector { .. } | Self::StaticLayer(_) | Self::Native(_) => None,
+            Self::Vector { .. } | Self::StaticLayer(_) => None,
         }
     }
 
@@ -200,7 +208,7 @@ impl Paint {
             }
             Self::Image { style, .. } => style.tint = rgb,
             Self::Mask { color, .. } => *color = rgb,
-            Self::Vector { .. } | Self::StaticLayer(_) | Self::Native(_) => {}
+            Self::Vector { .. } | Self::StaticLayer(_) => {}
         }
     }
 }
@@ -309,7 +317,7 @@ impl Effect {
 }
 
 /// The shader aligns the fitted canvas to this edge of the physical viewport.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Anchor {
     /// Center on both viewport axes.

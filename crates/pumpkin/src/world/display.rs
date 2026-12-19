@@ -84,10 +84,45 @@ fn entity(
 // Java 26.4 LightCoordsUtil.pack(block, sky).
 const FULL_BRIGHT: i32 = (15 << 4) | (15 << 20);
 
+#[derive(Clone, Copy)]
+struct Placement {
+    rows: usize,
+    width: i32,
+    image: Option<(forma_model::Rect, u8, u8)>,
+    line_width: u16,
+    opacity: u8,
+}
+impl Placement {
+    fn apply(self, text: &TextDisplayEntity, plane: Plane, depth: usize) {
+        let scale = (plane.unit / 0.025) as f32;
+        let display = &text.display;
+        let (sx, sy, angle, alpha, translation) = match self.image {
+            Some((b, a, opacity)) => (
+                b.width as f32 / 8.,
+                b.height as f32 / 8.,
+                a,
+                opacity,
+                plane.image_translation(b, self.width, a, depth),
+            ),
+            None => (1., 1., 0, 255, plane.translation(self.rows, depth)),
+        };
+        text.set_line_width(if self.image.is_some() {
+            self.width + 1
+        } else {
+            self.line_width.into()
+        });
+        text.set_text_opacity(((u16::from(self.opacity) * u16::from(alpha) + 127) / 255) as i8);
+        display.set_scale(Vector3::new(scale * sx, scale * sy, scale));
+        let (s, c) = (-f32::from(angle) * std::f32::consts::PI / 64.).sin_cos();
+        let [x, y, z, w] = plane.rotation;
+        display.set_left_rotation([x * c + y * s, y * c - x * s, z * c + w * s, w * c - z * s]);
+        display.set_translation(translation);
+    }
+}
 struct TextPlane {
     text: Arc<TextDisplayEntity>,
     tracker: Tracked,
-    rows: usize,
+    placement: Placement,
     payload: TextPacket,
 }
 
@@ -104,14 +139,19 @@ impl TextPlane {
         let text = TextDisplayEntity::new(entity);
         text.set_background_color(0);
         text.display.set_brightness(FULL_BRIGHT);
-        text.set_line_width(profile.line_width.into());
-        let rows = rows(stream);
-        pose(&text, options, plane, rows, depth);
+        let placement = Placement {
+            rows: rows(stream),
+            width: stream.advance,
+            image: stream.world_image,
+            line_width: profile.line_width,
+            opacity: options.opacity,
+        };
+        pose(&text, options, plane, placement, depth);
         let tracker = Tracked::new(Arc::clone(&text) as Arc<dyn EntityBase>);
         Ok(Self {
             text,
             tracker,
-            rows,
+            placement,
             payload,
         })
     }
@@ -150,7 +190,7 @@ impl Display {
         if self.layers.is_empty() && self.focus.is_empty() {
             return Ok(());
         }
-        let reordered = previous.plane_ids() != next.plane_ids();
+        let reordered = previous.plane_ids().ne(next.plane_ids());
         let mut changed = smallvec::SmallVec::<[_; 2]>::new();
         // Encode everything before mutating trackers. A rejected update must leave
         // the previous text and depth assignments intact.
@@ -159,8 +199,7 @@ impl Display {
             let depth = if reordered {
                 let Some(d) = next
                     .plane_ids()
-                    .iter()
-                    .position(|k| *k == previous.plane_ids()[old])
+                    .position(|k| k == previous.planes()[old].id)
                 else {
                     continue;
                 };
@@ -172,8 +211,16 @@ impl Display {
             if old != depth || stream != &previous.planes()[old] {
                 changed.push((
                     depth,
-                    rows(stream),
-                    text_metadata(layer.tracker.0.entity_id.into(), stream)?,
+                    Placement {
+                        rows: rows(stream),
+                        width: stream.advance,
+                        image: stream.world_image,
+                        line_width: next.profile().line_width,
+                        ..layer.placement
+                    },
+                    (stream.runs != previous.planes()[old].runs)
+                        .then(|| text_metadata(layer.tracker.0.entity_id.into(), stream))
+                        .transpose()?,
                 ));
             }
         }
@@ -181,28 +228,22 @@ impl Display {
             self.focus.clear();
             self.layers = next
                 .plane_ids()
-                .iter()
                 .map(|key| {
                     previous
                         .plane_ids()
-                        .iter()
                         .position(|k| k == key)
                         .and_then(|old| self.layers[old].take())
                 })
                 .collect();
         }
-        for (depth, rows, payload) in changed {
+        for (depth, placement, payload) in changed {
             let Some(layer) = self.layers[depth].as_mut() else {
                 continue;
             };
-            if reordered || rows != layer.rows {
-                layer.rows = rows;
-                layer
-                    .text
-                    .display
-                    .set_translation(plane.translation(rows, depth));
-            }
+            layer.placement = placement;
+            placement.apply(&layer.text, plane, depth);
             layer.tracker.flush(false);
+            let Some(payload) = payload else { continue };
             layer
                 .tracker
                 .0
@@ -213,14 +254,15 @@ impl Display {
     }
     pub fn configure(&mut self, options: &Options, plane: Plane) {
         self.focus.clear();
-        for (depth, layer) in self.layers.iter().enumerate() {
+        for (depth, layer) in self.layers.iter_mut().enumerate() {
             let Some(layer) = layer else { continue };
             let entity = &layer.text.display.entity;
             let moved = entity.pos.load() != plane.origin;
             if moved {
                 entity.set_pos(plane.origin);
             }
-            pose(&layer.text, options, plane, layer.rows, depth);
+            layer.placement.opacity = options.opacity;
+            pose(&layer.text, options, plane, layer.placement, depth);
             let display = &layer.text.display;
             display.set_teleport_duration(options.interpolation);
             display.set_interpolation_duration(options.interpolation);
@@ -349,13 +391,15 @@ impl Display {
             .any(|hit| hit.0.entity_id == id && hit.0.is_seen_by(&player.gameprofile.id))
     }
 }
-fn pose(text: &TextDisplayEntity, options: &Options, plane: Plane, rows: usize, depth: usize) {
+fn pose(
+    text: &TextDisplayEntity,
+    options: &Options,
+    plane: Plane,
+    placement: Placement,
+    depth: usize,
+) {
     let display = &text.display;
-    text.set_text_opacity(options.opacity as i8);
-    let scale = (plane.unit / 0.025) as f32;
-    display.set_scale(Vector3::new(scale, scale, scale));
-    display.set_left_rotation(plane.rotation);
-    display.set_translation(plane.translation(rows, depth));
+    placement.apply(text, plane, depth);
     display.set_billboard(match options.facing {
         Facing::Fixed => 0,
         Facing::Vertical => 1,

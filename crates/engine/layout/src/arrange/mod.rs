@@ -7,6 +7,8 @@ use forma_scene::{Constraint, native_metrics};
 
 fn source_natural_size(source: &ImageSource) -> (i32, i32) {
     match source {
+        ImageSource::Native { .. } => (native_metrics::ASSET_SIZE, native_metrics::ASSET_SIZE),
+        ImageSource::Vector(g) => g.view_box_size().into(),
         ImageSource::Animated {
             sheet, cols, rows, ..
         } => (
@@ -141,12 +143,18 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
             };
             width = crate::rich::measure(self.engine, rich, &style.typography, constraint)?.width;
         } else if let Some(Paint::Image { source, style, .. }) = &view.paint {
-            let (img_w, _) = source_natural_size(source);
-            width = style.source.map_or(img_w, |r| r.width);
+            let (w, h) = style
+                .source
+                .map_or_else(|| source_natural_size(source), |r| (r.width, r.height));
+            width = match (view.style.width, view.style.height) {
+                (Size::Auto, Size::Px(height)) if h > 0 && w > 0 => {
+                    let inner = (i32::from(height) - view.style.padding.vertical()).max(0);
+                    (i64::from(inner) * i64::from(w) / i64::from(h)).min(i64::from(LIMIT)) as i32
+                }
+                _ => w,
+            };
         } else if let Some(Paint::Vector { graphic, .. }) = &view.paint {
             width = graphic.view_box_size()[0];
-        } else if matches!(view.paint, Some(Paint::Native(_))) {
-            width = native_metrics::ASSET_SIZE;
         } else if let Some(Paint::StaticLayer(layer)) = &view.paint {
             width = layer.width.into();
         }
@@ -224,7 +232,6 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
                                 | Paint::Image { .. }
                                 | Paint::Vector { .. }
                                 | Paint::StaticLayer(_)
-                                | Paint::Native(_)
                         )
                     )))
         {
@@ -269,8 +276,6 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
             } else {
                 nat_h
             };
-        } else if matches!(view.paint, Some(Paint::Native(_))) {
-            height = native_metrics::ASSET_SIZE;
         } else if let Some(Paint::StaticLayer(layer)) = &view.paint {
             height = layer.height.into();
         }

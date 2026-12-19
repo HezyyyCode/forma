@@ -19,7 +19,7 @@ const ITEMS: [(&str, forma::i18n::Key, u16); 4] = [
     ("minecraft:item/diamond", msg::diamond(), 6),
     ("minecraft:item/emerald", msg::emerald(), 12),
     ("minecraft:item/apple", msg::apple(), 18),
-    ("minecraft:item/compass", msg::compass(), 1),
+    ("minecraft:item/compass_16", msg::compass(), 1),
 ];
 
 impl Ui {

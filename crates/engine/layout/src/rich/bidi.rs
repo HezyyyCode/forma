@@ -18,7 +18,7 @@ fn representative(atom: &Atom<'_>) -> char {
                     .unwrap_or('\u{fffc}')
             }
         }
-        Atom::Asset(_) => '\u{fffc}',
+        Atom::Image(..) => '\u{fffc}',
         Atom::Newline => '\n',
     }
 }

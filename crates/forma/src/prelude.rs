@@ -36,14 +36,15 @@ pub use forma_model::{
     Accessibility, Activation, Affine2, Align, Animation, AnimationCommand, AnimationId,
     AnimationOutcome, Availability, Axis, Background, Capabilities, Color, Control, Corners,
     Cursor, CursorIcon, CursorPalette, CursorSize, CursorStyle, Decay, Direction, DragEvent,
-    DragPhase, Easing, EngineError, Font, FormField, FormValue, FormValues, Gap, ImageRef, Input,
-    Insets, Interpolation, Modifiers, Motion, MotionProperty, MotionSettings, MouseButton,
-    NativeAsset, NativeForm, NodeId, PlayerProfile, PointerSettings, Position, Profile, Progress,
-    Rect, Rgba, RichText, Role, ScrollAlign, ScrollAnchor, ScrollAxis, ScrollBehavior,
-    ScrollFollow, ScrollInput, ScrollPosition, ScrollRequest, ScrollSource, ScrollTarget,
-    Selection, SelectionChange, SelectionMode, Shape, Shortcut, Size, Spring, StaticLayerRef,
-    TextAlign, TextSpan, Theme, ThemeLayer, ThumbAxis, Tone, Typography, ValuePaint, ValueShape,
-    View, ViewportFit, VirtualList, VirtualWindow, Visual, ZLayer,
+    DragPhase, Easing, EngineError, Font, FormField, FormValue, FormValues, Gap, ImageFit,
+    ImageRef, ImageSpec, InlineAlign, InlineImage, Input, Insets, Interpolation, Modifiers, Motion,
+    MotionProperty, MotionSettings, MouseButton, NativeAsset, NativeForm, NodeId, PlayerProfile,
+    PointerSettings, Position, Profile, Progress, Rect, Rgba, RichText, Role, ScrollAlign,
+    ScrollAnchor, ScrollAxis, ScrollBehavior, ScrollFollow, ScrollInput, ScrollPosition,
+    ScrollRequest, ScrollSource, ScrollTarget, Selection, SelectionChange, SelectionMode, Shape,
+    Shortcut, Size, Spring, StaticLayerRef, TextAlign, TextSpan, Theme, ThemeLayer, ThumbAxis,
+    Tone, Typography, ValuePaint, ValueShape, View, ViewportFit, VirtualList, VirtualWindow,
+    Visual, ZLayer,
 };
 pub use forma_render::{Anchor, HudPlacement, motion::MotionPolicy};
 pub use forma_runtime::{
@@ -55,8 +56,9 @@ pub use forma_widgets::{
     accordion, alert, avatar, badge, button, canvas, card, checkbox, column, context_menu, divider,
     flow, grid, icon, icon_button, image, item_grid, item_slot, list, loading, menu, modal, panel,
     popover, progress_bar, progress_ring, radio_group, row, scroll_bar, scroll_indicator,
-    scroll_view, segmented_control, select, slider, spacer, split_pane, stack, static_layer,
-    stepper, switch, table, tabs, text, toast, toggle_button, tooltip, tree, virtual_list,
+    scroll_view, segmented_control, select, slider, slot, spacer, split_pane, stack, stack_count,
+    static_layer, stepper, switch, table, tabs, text, toast, toggle_button, tooltip, tree,
+    virtual_list,
 };
 
 pub use forma_i18n::{Catalog, LayoutDirection, LocalePreference, Localizer, catalog};

@@ -42,11 +42,11 @@ enum Msg { Buy, Details, OpenWallet }
 let player = PlayerProfile { name: Some("Alex".into()), ..Default::default() };
 let gem = NativeAsset::item("minecraft:item/diamond");
 let toolbar = row([
-    avatar(&player), icon(gem.clone()),
-    icon_button(NativeAsset::item("minecraft:item/emerald"), "Wallet")
+    avatar(&player).size(28, 28), image(gem.clone()).size(24, 24),
+    icon_button(image(NativeAsset::item("minecraft:item/emerald")), "Wallet")
         .on_press(Msg::OpenWallet),
 ]).gap(8);
-let stock = item_grid(48, [item_slot(gem, 3)
+let stock = item_grid(56, [item_slot(gem, 3).size(56, 56)
     .key("diamond").label("Buy three diamonds").description("Costs 12 coins")
     .on_press(Msg::Buy).on_secondary(Msg::Details)]).width(160);
 let screen = column([toolbar, stock]).key("shop").resolve(&Theme::dark())?;
@@ -55,6 +55,16 @@ assert_eq!(screen.tree().children.len(), 2);
 ```
 
 `item_grid` wraps slots as the available width changes. The slot draws the item and its quantity. The plugin still needs to check stock, price and permissions before transferring anything. Use the preview to verify names and hit regions, then verify heads and inventory art in Minecraft.
+
+### Choose the image box and the artwork separately
+
+Use the same `ImageSpec` in `image`, `Node::image`, `Painter::image`, `Background::Image` and `InlineImage::new`. The box controls layout and hit testing. The fit and anchor control where the artwork lands inside it. The default is centered `Contain`. Use `Cover` to crop, `Fill` to stretch, `ScaleDown` to prevent enlargement or `None` for intrinsic pixels. Providing one dimension lets layout infer the other from the source aspect ratio.
+
+A live item or head measures 8 × 8 without a size. On the HUD and world panels, a 56 × 56 default slot leaves three pixels of padding on each side and centers a 40 × 40 image in the remaining space. Use `slot(content, badge)` for arbitrary views and `ItemSlotStyle` to adjust padding, content size, badge anchor and offset. For inline text use `RichText::new().image(InlineImage::new(gem).size(16, 16).gap(3))`.
+
+Native dialogs use the client's 8 × 8 objects on its text grid. Supply `ImageSpec::native(asset, bitmap_or_vector)` for an alternative that can fill a larger dialog box. The same fallback handles a requested tint or an unsupported layout crop. Register bitmap pixels before compiling. A vector fallback also participates in painter path clips, transforms and opacity groups.
+
+HUD objects support rectangular sizing, square rotation and opacity up to 255 pixels per side, or a single clipped edge on a square up to 511 pixels per side. Rotation uses 64 steps per turn. A live texture cannot be sampled on the server. For arbitrary masks, multiple simultaneous effects or animated clipping, choose pack-owned artwork directly. The preview uses placeholders for live textures.
 
 ## Draw and hit-test a custom control
 

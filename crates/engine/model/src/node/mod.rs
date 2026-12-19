@@ -7,8 +7,8 @@ mod layout;
 pub use layout::{ScrollThumb, ScrollTrack, ThumbAxis};
 
 use crate::{
-    ActionId, Control, Draw, ImageFit, ImageRef, ImageSource, ImageStyle, Layer, Layout,
-    NativeAsset, Paint, Position, RichText, Role, Shape, Shortcut, SoundCue, Style, VectorGraphic,
+    ActionId, Control, Draw, ImageFit, Layer, Layout, NativeAsset, Paint, Position, RichText, Role,
+    Shape, Shortcut, SoundCue, Style, VectorGraphic,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -220,12 +220,8 @@ impl<A> Node<A> {
     }
 
     /// Create a static image with [`ImageFit::Contain`] sizing.
-    pub fn image(key: impl Into<String>, image: ImageRef) -> Self {
-        Self::new(key).role(Role::Image).paint(Paint::Image {
-            source: ImageSource::Static(image),
-            style: ImageStyle::default(),
-            fit: ImageFit::Contain,
-        })
+    pub fn image(key: impl Into<String>, image: impl Into<crate::ImageSpec>) -> Self {
+        Self::new(key).role(Role::Image).paint(image.into().paint())
     }
 
     /// Create a view backed by a shared vector graphic.
@@ -238,7 +234,7 @@ impl<A> Node<A> {
 
     /// Draw a native Minecraft asset.
     pub fn native(key: impl Into<String>, asset: NativeAsset) -> Self {
-        Self::new(key).paint(Paint::Native(asset))
+        Self::image(key, asset)
     }
 
     /// Append one child with the same action type.

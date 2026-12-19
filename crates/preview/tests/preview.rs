@@ -500,7 +500,7 @@ fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers(
                 .fit(ImageFit::Fill),
         )
         .child(Node::new("crop").at(10, 60).size(40, 20).draw(|p| {
-            p.image(
+            p.bitmap(
                 Rect::new(0, 0, 40, 20),
                 LARGE,
                 ImageStyle::default()
@@ -846,7 +846,7 @@ fn native_text_cjk_baked_assets_and_gradients_across_all_surfaces() {
     use forma_assets::{RunFont, VectorSupport};
     use forma_model::{
         Background, Font, Gradient, GradientStop, NativeAsset, PlayerProfile, RichText, TextAlign,
-        TextRun, TextSpan, Typography,
+        TextSpan, Typography,
     };
     use forma_render::{CanvasFrame, NativeDialogFrame, NativeDialogSpec, RunContent};
     use forma_scene::{Constraint, Paragraph, PreparedLine, TextKey};
@@ -892,20 +892,16 @@ fn native_text_cjk_baked_assets_and_gradients_across_all_surfaces() {
         );
     }
 
-    let rich = RichText {
-        alternatives: None,
-        runs: vec![
-            TextRun::Asset(NativeAsset::item("minecraft:item/diamond")),
-            TextRun::Span(TextSpan::new(" Hello 世界 ").bold().color(0xffd700)),
-            TextRun::Asset(NativeAsset::PlayerHead {
-                profile: PlayerProfile {
-                    uuid: None,
-                    name: Some("Alex".into()),
-                },
-                hat: true,
-            }),
-        ],
-    };
+    let rich = RichText::new()
+        .asset(NativeAsset::item("minecraft:item/diamond"))
+        .span(TextSpan::new(" Hello 世界 ").bold().color(0xffd700))
+        .asset(NativeAsset::PlayerHead {
+            profile: PlayerProfile {
+                uuid: None,
+                name: Some("Alex".into()),
+            },
+            hat: true,
+        });
 
     let root = Node::<u8>::column("panel")
         .size(200, 120)

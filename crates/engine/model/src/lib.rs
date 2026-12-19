@@ -51,7 +51,7 @@ pub use error::EngineError;
 pub use form::{FormField, FormValue, FormValues, NativeForm};
 pub use forma_i18n::{LayoutDirection, Localizer, literal_char};
 pub use geometry::{Corners, Gap, Insets, Rect, Rgba, Shape};
-pub use image::{ImageFit, ImageRef, ImageStyle};
+pub use image::{ImageFallback, ImageFit, ImageRef, ImageSpec, ImageStyle};
 pub use interaction::{Modifiers, MouseButton, SoundCue};
 pub use node::{Node, ScrollBinding, ScrollExtent, ScrollThumb, ScrollTrack, ThumbAxis};
 pub use paint::{
@@ -70,7 +70,8 @@ pub use style::{
     TrackLimit, Typography,
 };
 pub use text::{
-    Font, Label, NativeAsset, PlayerProfile, RichText, TextResources, TextRun, TextSpan,
+    Font, InlineAlign, InlineImage, Label, NativeAsset, PlayerProfile, RichText, TextResources,
+    TextRun, TextSpan,
 };
 pub use theme::{
     Accessibility, Color, ColorValue, ControlSize, Decoration, Feedback, FillValue, Metrics,

@@ -327,10 +327,37 @@ surface_styles!(
     BadgeStyle,
     AlertStyle,
     ToastStyle,
-    TooltipStyle,
-    ItemSlotStyle
+    TooltipStyle
 );
 
+/// Inventory content and decoration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemSlotStyle {
+    /// Interactive surface.
+    pub body: PartStyle,
+    /// Content inset.
+    pub padding: Option<Insets>,
+    /// Corner radius.
+    pub radius: Option<u16>,
+    /// Portion of the inner box reserved for the main view.
+    pub content_size: forma_model::Size,
+    /// Badge alignment.
+    pub badge_anchor: forma_model::Anchor,
+    /// Badge displacement.
+    pub badge_offset: [i16; 2],
+}
+impl Default for ItemSlotStyle {
+    fn default() -> Self {
+        Self {
+            body: PartStyle::default(),
+            padding: None,
+            radius: None,
+            content_size: forma_model::Size::Percent(80),
+            badge_anchor: forma_model::Anchor::BottomRight,
+            badge_offset: [0; 2],
+        }
+    }
+}
 /// Theme-aware modal backdrop. Does not participate in hit testing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scrim {

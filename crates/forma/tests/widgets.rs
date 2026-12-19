@@ -391,3 +391,27 @@ fn rtl_slider_uses_the_same_origin_for_pointer_drag_and_fill() {
             .unwrap();
     assert_eq!(action.dispatch(&input), Response::Message(0));
 }
+
+#[test]
+fn inventory_slot_scales_the_image_without_changing_hit_bounds() {
+    let view = stack([item_slot(NativeAsset::item("minecraft:item/diamond"), 64)
+        .size(56, 56)
+        .on_press("take")])
+    .resolve(&Theme::default().with_font(forma_model::Font::Native))
+    .unwrap();
+    let scene = Engine::default()
+        .project(view.tree(), Profile::new(120, 80))
+        .unwrap();
+    let image = scene
+        .display_list
+        .iter()
+        .find(|p| matches!(p.op, forma_scene::DrawOp::NativeAsset(_)))
+        .unwrap();
+    assert_eq!(image.bounds, forma_model::Rect::new(8, 8, 40, 40));
+    let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+    assert_eq!(
+        frame.action(frame.at(54., 28.).unwrap()).and_then(confirm),
+        Some("take")
+    );
+    assert!(frame.at(57., 28.).is_none());
+}

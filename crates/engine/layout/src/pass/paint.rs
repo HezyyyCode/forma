@@ -129,28 +129,14 @@ impl Pass<'_, '_, '_> {
                         },
                     );
                 }
-                Background::Image {
-                    image,
-                    style: img_style,
-                    fit,
-                } => {
-                    let (src_w, src_h) = img_style.source.map_or_else(
-                        || (i32::from(image.width), i32::from(image.height)),
-                        |r| (r.width, r.height),
-                    );
-                    let resolved = fit.resolve(bounds, src_w, src_h);
-                    push_primitive(
-                        &mut self.result.display_list,
-                        node,
-                        resolved,
-                        clip,
-                        DrawOp::Image {
-                            name: image.name.to_string(),
-                            source: img_style.source,
-                            tint: img_style.tint,
-                        },
-                    );
-                }
+                Background::Image(image) => project_image(
+                    self.result,
+                    node,
+                    bounds,
+                    clip,
+                    (&image.source, &image.style, &image.fit),
+                    self.solver.engine.surface,
+                )?,
                 Background::NineSlice {
                     source,
                     border,
@@ -262,57 +248,16 @@ impl Pass<'_, '_, '_> {
                     })?;
                 return layer.place(target, node, bounds, clip, &mut self.result.display_list);
             }
-            Paint::Image { source, style, fit } => match source {
-                ImageSource::Static(image) => {
-                    let (src_w, src_h) = style.source.map_or_else(
-                        || (i32::from(image.width), i32::from(image.height)),
-                        |r| (r.width, r.height),
-                    );
-                    bounds = fit.resolve(bounds, src_w, src_h);
-                    if bounds.intersect(clip).is_none() {
-                        return Ok(());
-                    }
-                    DrawOp::Image {
-                        name: image.name.to_string(),
-                        source: style.source,
-                        tint: style.tint,
-                    }
-                }
-                ImageSource::Sprite(name) => DrawOp::Sprite(name.clone(), style.tint),
-                ImageSource::NineSlice { source, border } => match source {
-                    NineSliceSource::Sprite(sprite) => DrawOp::NineSlice {
-                        sprite: sprite.clone(),
-                        border: *border,
-                        color: style.tint,
-                    },
-                    NineSliceSource::Image(image) => DrawOp::ImageNineSlice {
-                        name: image.name.to_string(),
-                        border: *border,
-                        tint: style.tint,
-                    },
-                },
-                ImageSource::Animated { sheet, .. } => {
-                    let mut frames = source.frames().ok_or_else(|| {
-                        EngineError::Layout(format!("invalid image frame grid for {}", sheet.name))
-                    })?;
-                    let first = frames
-                        .next()
-                        .ok_or(EngineError::InvalidState("empty image frame grid"))?;
-                    bounds = fit.resolve(bounds, first.width, first.height);
-                    if bounds.intersect(clip).is_none() {
-                        return Ok(());
-                    }
-                    let frame = |source| DrawOp::Image {
-                        name: sheet.name.to_string(),
-                        source: Some(source),
-                        tint: style.tint,
-                    };
-                    for crop in frames {
-                        push_primitive(&mut self.result.preload, node, bounds, clip, frame(crop));
-                    }
-                    frame(first)
-                }
-            },
+            Paint::Image { source, style, fit } => {
+                return project_image(
+                    self.result,
+                    node,
+                    bounds,
+                    clip,
+                    (source, style, fit),
+                    self.solver.engine.surface,
+                );
+            }
             Paint::Mask { alpha, color } => DrawOp::Mask {
                 alpha: Arc::clone(alpha),
                 color: *color,
@@ -332,20 +277,6 @@ impl Pass<'_, '_, '_> {
                         rounded_fill,
                     }
                 }
-            }
-            Paint::Native(asset) => {
-                let side = native_metrics::ASSET_SIZE;
-                let resolved = Rect::new(
-                    bounds.left + (bounds.width - side).max(0) / 2,
-                    bounds.top + (bounds.height - side).max(0) / 2,
-                    side,
-                    side,
-                );
-                if resolved.intersect(clip).is_none() {
-                    return Ok(());
-                }
-                bounds = resolved;
-                DrawOp::NativeAsset(asset.clone())
             }
             Paint::Text(rich) => {
                 return crate::rich::TextBox {
@@ -417,4 +348,136 @@ impl Pass<'_, '_, '_> {
         }
         Ok(states)
     }
+}
+
+pub(crate) fn project_image(
+    out: &mut forma_scene::Projection,
+    node: usize,
+    mut bounds: Rect,
+    clip: Rect,
+    (source, style, fit): (
+        &ImageSource,
+        &forma_model::ImageStyle,
+        &forma_model::ImageFit,
+    ),
+    surface: Option<forma_model::Capabilities>,
+) -> Result<(), EngineError> {
+    let Some(clip) = bounds.intersect(clip) else {
+        return Ok(());
+    };
+    let op = match source {
+        ImageSource::Native { asset, fallback } => {
+            bounds = style.place(
+                *fit,
+                bounds,
+                native_metrics::ASSET_SIZE,
+                native_metrics::ASSET_SIZE,
+            );
+            let Some(visible) = bounds.intersect(clip) else {
+                return Ok(());
+            };
+            let dialog = matches!(
+                surface,
+                Some(
+                    forma_model::Capabilities::NATIVE_DIALOG
+                        | forma_model::Capabilities::LIVE_NATIVE_DIALOG
+                )
+            );
+            let world = surface == Some(forma_model::Capabilities::WORLD_PANEL);
+            let cropped = visible != bounds;
+            let one_edge = (visible.width == bounds.width
+                && (visible.top == bounds.top || visible.bottom() == bounds.bottom()))
+                || (visible.height == bounds.height
+                    && (visible.left == bounds.left || visible.right() == bounds.right()));
+            let needs_artwork = style.tint != 0xffffff
+                || style.source.is_some()
+                || (dialog && (bounds.width != 8 || bounds.height != 8))
+                || (cropped
+                    && (world
+                        || dialog
+                        || !one_edge
+                        || bounds.width != bounds.height
+                        || bounds.width > 511));
+            if needs_artwork && let Some(art) = fallback {
+                let alternate = art.source();
+                return project_image(
+                    out,
+                    node,
+                    bounds,
+                    clip,
+                    (&alternate, style, &forma_model::ImageFit::Fill),
+                    surface,
+                );
+            }
+            if style.tint != 0xffffff || style.source.is_some() {
+                return Err(EngineError::Unavailable(
+                    "native image sampling requires fallback artwork",
+                ));
+            }
+            DrawOp::NativeAsset(asset.clone())
+        }
+        ImageSource::Vector(graphic) => {
+            let [w, h] = graphic.view_box_size();
+            bounds = style.place(*fit, bounds, w, h);
+            let mut graphic = Arc::clone(graphic);
+            if style.tint != 0xffffff {
+                Arc::make_mut(&mut graphic).multiply_tint(style.tint);
+            }
+            DrawOp::Vector {
+                graphic,
+                rounded_fill: None,
+            }
+        }
+        ImageSource::Static(image) => {
+            let (src_w, src_h) = style.source.map_or_else(
+                || (i32::from(image.width), i32::from(image.height)),
+                |r| (r.width, r.height),
+            );
+            bounds = style.place(*fit, bounds, src_w, src_h);
+            if bounds.intersect(clip).is_none() {
+                return Ok(());
+            }
+            DrawOp::Image {
+                name: image.name.to_string(),
+                source: style.source,
+                tint: style.tint,
+            }
+        }
+        ImageSource::Sprite(name) => DrawOp::Sprite(name.clone(), style.tint),
+        ImageSource::NineSlice { source, border } => match source {
+            NineSliceSource::Sprite(sprite) => DrawOp::NineSlice {
+                sprite: sprite.clone(),
+                border: *border,
+                color: style.tint,
+            },
+            NineSliceSource::Image(image) => DrawOp::ImageNineSlice {
+                name: image.name.to_string(),
+                border: *border,
+                tint: style.tint,
+            },
+        },
+        ImageSource::Animated { sheet, .. } => {
+            let mut frames = source.frames().ok_or_else(|| {
+                EngineError::Layout(format!("invalid image frame grid for {}", sheet.name))
+            })?;
+            let first = frames
+                .next()
+                .ok_or(EngineError::InvalidState("empty image frame grid"))?;
+            bounds = style.place(*fit, bounds, first.width, first.height);
+            if bounds.intersect(clip).is_none() {
+                return Ok(());
+            }
+            let frame = |source| DrawOp::Image {
+                name: sheet.name.to_string(),
+                source: Some(source),
+                tint: style.tint,
+            };
+            for crop in frames {
+                push_primitive(&mut out.preload, node, bounds, clip, frame(crop));
+            }
+            frame(first)
+        }
+    };
+    push_primitive(&mut out.display_list, node, bounds, clip, op);
+    Ok(())
 }

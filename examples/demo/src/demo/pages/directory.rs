@@ -53,12 +53,23 @@ impl Ui {
         let key = example.key;
         let center = height as i16 / 2;
         let mark = self.theme.color(Color::Accent);
+        // Short rows cannot fit the 76-pixel illustration and its margins.
+        let compact = height < 76;
+        let label_left = if compact { 68 } else { 186 };
         self.glass(key, Color::Surface)
             .named(self.locale.text(example.title))
             .role(Role::Button)
             .on_click(Action::Open(page))
             .draw(|p| {
-                p.translate(18, i32::from(center) - 38, |p| thumbnail(p, page));
+                if compact {
+                    p.sprite(
+                        Rect::new(26, i32::from(center) - 9, 18, 18),
+                        example.icon,
+                        mark,
+                    );
+                } else {
+                    p.translate(18, i32::from(center) - 38, |p| thumbnail(p, page));
+                }
                 p.rounded(
                     Rect::new(572, i32::from(center) - 20, 40, 40),
                     20,
@@ -69,7 +80,7 @@ impl Ui {
             .child(at(
                 self.heading(format!("{key}-title"), self.locale.text(example.title), 21)
                     .role(Role::Generic),
-                186,
+                label_left,
                 center - 29,
                 360,
                 30,
@@ -82,7 +93,7 @@ impl Ui {
                     14,
                     460,
                 ),
-                186,
+                label_left,
                 center + 3,
                 372,
                 26,
@@ -265,7 +276,7 @@ fn thumbnail(p: &mut Painter<'_>, page: DemoPage) {
             p.rounded(Rect::new(51, 19, 38, 14), 6, ink);
             p.sprite(Rect::new(100, 18, 16, 16), "orb", 0xee6950);
         }
-        DemoPage::Vectors | DemoPage::Market => {
+        DemoPage::Images | DemoPage::Vectors | DemoPage::Market => {
             p.rounded(Rect::new(26, 18, 40, 40), 20, ink);
             p.rounded(Rect::new(56, 22, 58, 32), 8, white);
             p.rounded(Rect::new(78, 28, 24, 20), 6, ink);

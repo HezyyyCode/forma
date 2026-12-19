@@ -95,11 +95,43 @@ void main() {
             }
         } else {
             vec2 coord = pixel * 0.25;
-            float row = floor(coord.x / formaStride);
+            // Use the same rounded GUI coordinate for both halves of the quad address.
+            float guiX = view.x - floor(-ProjMat[3].x / unit.x + 0.001);
+            float address = round(guiX * 0.25);
+            int col = int(mod(address, formaStride)) - 1536;
+            float row = floor((col >= 0 ? address : coord.x) / formaStride);
             anchor = formaAnchor(row, ink);
             if (anchor < 0) return;
-            pos = vec2(mod(coord.x, formaStride), coord.y + 10.0 - row) - formaOrigin;
-            distances = vec4(1.0);
+            int packedRow = int(-row) - 32;
+            if (col >= 0 && packedRow >= 0 && packedRow < 768) {
+                int bits = formaBits(Color.rgb);
+                int data = ((packedRow & 255) << 12) | ((col / 16 * 8 + (col & 7)) << 4) | (bits >> 20);
+                vec2 origin = vec2(bits & 1023, (bits >> 10) & 1023);
+                vec2 corner = vec2(float((col >> 3) & 1), step(-7.0, coord.y));
+                ink.rgb = vec3(1.0);
+                distances = vec4(1.0);
+                if (packedRow < 256) {
+                    pos = origin + corner * vec2(data & 1023, data >> 10);
+                } else if (packedRow < 512) {
+                    float side = float(data & 255);
+                    float angle = float((data >> 8) & 63) * 0.09817477042;
+                    float c = cos(angle), s = sin(angle);
+                    pos = origin + 0.5 * side + mat2(c,s,-s,c) * ((corner - 0.5) * side);
+                    ink.a *= float(data >> 14) / 63.0;
+                } else {
+                    float side = float(data & 511);
+                    float cut = float((data >> 9) & 511);
+                    int edge = data >> 18;
+                    pos = origin + corner * side;
+                    if (edge == 0) pos.x -= cut;
+                    if (edge == 1) pos.y -= cut;
+                    distances = vec4(corner,1.0-corner) * side;
+                    distances[edge] -= cut;
+                }
+            } else {
+                pos = vec2(mod(coord.x, formaStride), coord.y + 10.0 - row) - formaOrigin;
+                distances = vec4(1.0);
+            }
         }
         const vec2 edges[9] = vec2[9](vec2(0), vec2(-1,1), vec2(1,1), vec2(-1,-1),
             vec2(1,-1), vec2(0,1), vec2(0,-1), vec2(-1,0), vec2(1,0));

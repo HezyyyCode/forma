@@ -467,3 +467,161 @@ fn page_opacity_never_changes_the_reconstructed_tint() {
         }
     }
 }
+
+/// A client sprite after layout, before title encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectQuad {
+    /// Full logical destination.
+    pub bounds: Rect,
+    /// Visible destination.
+    pub visible: Rect,
+    /// Clockwise rotation in 64ths of a turn.
+    pub angle: u8,
+    /// Opacity byte.
+    pub alpha: u8,
+}
+impl ObjectQuad {
+    /// Reserve columns 1536..2048 of each anchor bank. Every 16 columns
+    /// hold eight origins and their corresponding right vertices.
+    /// # Errors
+    /// Reject combinations that cannot be represented by a client quad.
+    pub fn encode(self) -> Result<(i32, u32), EngineError> {
+        let b = self.bounds;
+        let v = self.visible;
+        let unsupported = EngineError::Unavailable("native image geometry requires a fallback");
+        if v.left < 0
+            || v.top < 0
+            || v.right() > 960
+            || v.bottom() > 540
+            || b.intersect(v) != Some(v)
+        {
+            return Err(unsupported);
+        }
+        let (mode, data) = if self.angle != 0 || self.alpha != 255 {
+            if b != v || b.width != b.height || b.width > 255 {
+                return Err(unsupported);
+            }
+            (
+                1,
+                b.width
+                    | (i32::from(self.angle & 63) << 8)
+                    | (((i32::from(self.alpha) * 63 + 127) / 255) << 14),
+            )
+        } else if b == v {
+            (0, b.width | (b.height << 10))
+        } else {
+            let cuts = [
+                v.left - b.left,
+                v.top - b.top,
+                b.right() - v.right(),
+                b.bottom() - v.bottom(),
+            ];
+            if b.width != b.height || b.width > 511 || cuts.iter().filter(|&&x| x > 0).count() != 1
+            {
+                return Err(unsupported);
+            }
+            let edge = cuts.iter().position(|&x| x > 0).ok_or(unsupported)?;
+            (2, b.width | (cuts[edge] << 9) | ((edge as i32) << 18))
+        };
+        let row = 32 + mode * 256 + (data >> 12);
+        let column = (data >> 4) & 255;
+        Ok((
+            1536 + (column / 8) * 16 + column % 8 - row * STRIDE,
+            (v.left | (v.top << 10) | ((data & 15) << 20)) as u32,
+        ))
+    }
+    /// Decode the unanchored pen and component RGB for preview.
+    pub fn decode(pen: i32, rgb: u32) -> Option<Self> {
+        let col = pen.rem_euclid(STRIDE) - 1536;
+        let row = -pen.div_euclid(STRIDE) - 32;
+        if col < 0 || col % 16 >= 8 || !(0..768).contains(&row) {
+            return None;
+        }
+        let data =
+            ((row % 256) << 12) | ((col / 16 * 8 + col % 8) << 4) | ((rgb >> 20) as i32 & 15);
+        let mut b = Rect::new(
+            (rgb & 1023) as i32,
+            ((rgb >> 10) & 1023) as i32,
+            data & 1023,
+            data >> 10,
+        );
+        let (mut angle, mut alpha) = (0, 255);
+        let mut v = b;
+        match row / 256 {
+            1 => {
+                b.width = data & 255;
+                b.height = b.width;
+                v = b;
+                angle = ((data >> 8) & 63) as u8;
+                alpha = (((data >> 14) * 255 + 31) / 63) as u8;
+            }
+            2 => {
+                b.width = data & 511;
+                b.height = b.width;
+                v = b;
+                let cut = (data >> 9) & 511;
+                match data >> 18 {
+                    0 => {
+                        b.left -= cut;
+                        v.width -= cut
+                    }
+                    1 => {
+                        b.top -= cut;
+                        v.height -= cut
+                    }
+                    2 => v.width -= cut,
+                    _ => v.height -= cut,
+                }
+            }
+            _ => {}
+        }
+        Some(Self {
+            bounds: b,
+            visible: v,
+            angle,
+            alpha,
+        })
+    }
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+
+    #[test]
+    fn native_quad_round_trips_size_pose_and_each_clip_edge() {
+        for bounds in [
+            Rect::new(0, 0, 960, 540),
+            Rect::new(932, 512, 28, 28),
+            Rect::new(13, 19, 40, 40),
+        ] {
+            let quad = ObjectQuad {
+                bounds,
+                visible: bounds,
+                angle: 0,
+                alpha: 255,
+            };
+            let (pen, rgb) = quad.encode().unwrap();
+            assert_eq!(ObjectQuad::decode(pen, rgb), Some(quad));
+        }
+        let bounds = Rect::new(10, 10, 40, 40);
+        for visible in [
+            Rect::new(15, 10, 35, 40),
+            Rect::new(10, 15, 40, 35),
+            Rect::new(10, 10, 35, 40),
+            Rect::new(10, 10, 40, 35),
+            bounds,
+        ] {
+            let pose = visible == bounds;
+            let quad = ObjectQuad {
+                bounds,
+                visible,
+                angle: if pose { 63 } else { 0 },
+                alpha: if pose { 85 } else { 255 },
+            };
+            let (pen, rgb) = quad.encode().unwrap();
+            assert_eq!(ObjectQuad::decode(pen, rgb), Some(quad));
+            assert!(ObjectQuad::decode(pen + 8, rgb).is_none());
+        }
+    }
+}

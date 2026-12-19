@@ -25,6 +25,29 @@ impl WorldPlaneId {
     }
 }
 
+/// A single display in paint order. Identity travels with the stream across patches.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct WorldPlane {
+    /// Stable key for client display reuse.
+    #[serde(skip)]
+    pub id: WorldPlaneId,
+    /// Shared drawing and its placement.
+    pub stream: Arc<GlyphStream>,
+}
+
+impl std::ops::Deref for WorldPlane {
+    type Target = Arc<GlyphStream>;
+    fn deref(&self) -> &Self::Target {
+        &self.stream
+    }
+}
+impl AsRef<GlyphStream> for WorldPlane {
+    fn as_ref(&self) -> &GlyphStream {
+        &self.stream
+    }
+}
+
 /// A planar surface. It carries geometry for server-side picking, without dialog hotspots.
 #[derive(Clone, Debug)]
 pub struct WorldPanelFrame<A> {
@@ -33,8 +56,7 @@ pub struct WorldPanelFrame<A> {
     pub cursor_palette: forma_model::CursorPalette,
     hovered_tooltip: Option<String>,
     plan: Option<RenderPlan>,
-    planes: Arc<[Arc<GlyphStream>]>,
-    ids: Arc<[WorldPlaneId]>,
+    planes: Arc<[WorldPlane]>,
     static_count: usize,
     targets: Arc<crate::bindings::Targets>,
     boxes: Arc<[forma_scene::BoxInfo]>,
@@ -105,10 +127,9 @@ impl<A> WorldPanelFrame<A> {
         let profile = scene.layout.profile;
         // Every depth and both kinds of ink draw from a single panel budget.
         let mut remaining = profile.budget;
-        let mut planes: Vec<_> = planes.into_iter().map(Arc::new).collect();
-        let mut ids = Vec::with_capacity(planes.len() + 2);
+        let mut displays = Vec::with_capacity(planes.len() + 2);
         let mut counts = [0; 2];
-        for stream in &planes {
+        for stream in planes {
             let native = stream.runs.iter().any(|r| {
                 matches!(
                     r.font,
@@ -116,11 +137,11 @@ impl<A> WorldPanelFrame<A> {
                 )
             });
             let ordinal = &mut counts[usize::from(native)];
-            ids.push(WorldPlaneId {
+            let id = WorldPlaneId {
                 dynamic: false,
                 native,
                 ordinal: *ordinal,
-            });
+            };
             *ordinal += 1;
             profile.check_budget("world glyphs", stream.glyphs, remaining.glyphs)?;
             profile.check_budget(
@@ -130,22 +151,22 @@ impl<A> WorldPanelFrame<A> {
             )?;
             remaining.glyphs -= stream.glyphs;
             remaining.component_bytes -= stream.bytes;
+            displays.push(WorldPlane {
+                id,
+                stream: Arc::new(stream),
+            });
         }
-        let static_count = planes.len();
+        let static_count = displays.len();
         if let Some(plan) = &mut plan {
             plan.profile.budget = remaining;
-            for (id, stream) in overlays(index, plan, &[], &[])? {
-                ids.push(id);
-                planes.push(stream);
-            }
+            displays.extend(overlays(index, plan, &[])?);
         }
         Ok(Self {
             profile,
             hovered_tooltip: None,
             cursor_palette: Default::default(),
             plan,
-            planes: planes.into(),
-            ids: ids.into(),
+            planes: displays.into(),
             static_count,
             targets: crate::bindings::Targets::shared(forma_scene::ResolvedHits {
                 targets: scene.targets,
@@ -157,13 +178,13 @@ impl<A> WorldPanelFrame<A> {
         })
     }
     /// Text displays in back-to-front order. Unchanged planes survive a patch.
-    pub fn planes(&self) -> &[Arc<GlyphStream>] {
+    pub fn planes(&self) -> &[WorldPlane] {
         &self.planes
     }
 
-    /// Identities in the same order as the visible drawing planes.
-    pub fn plane_ids(&self) -> &[WorldPlaneId] {
-        &self.ids
+    /// Stable display identities in paint order.
+    pub fn plane_ids(&self) -> impl ExactSizeIterator<Item = WorldPlaneId> + '_ {
+        self.planes.iter().map(|plane| plane.id)
     }
 
     fn refresh_planes(&mut self, index: &GlyphIndex) -> Result<(), EngineError> {
@@ -171,40 +192,28 @@ impl<A> WorldPanelFrame<A> {
             return Ok(());
         };
         let n = self.static_count;
-        let layers = overlays(index, plan, &self.ids[n..], &self.planes[n..])?;
+        let layers = overlays(index, plan, &self.planes[n..])?;
         self.replace_overlays(layers);
         Ok(())
     }
 
-    fn replace_overlays(&mut self, layers: Vec<(WorldPlaneId, Arc<GlyphStream>)>) {
+    fn replace_overlays(&mut self, layers: Vec<WorldPlane>) {
         let n = self.static_count;
-        if self.ids[n..].iter().copied().eq(layers.iter().map(|l| l.0)) {
+        if self.planes[n..].len() == layers.len() {
             if self.planes[n..]
                 .iter()
                 .zip(&layers)
-                .all(|(old, (_, new))| Arc::ptr_eq(old, new))
+                .all(|(old, new)| old.id == new.id && Arc::ptr_eq(old, new))
             {
                 return;
             }
-            let planes = Arc::make_mut(&mut self.planes);
-            for (dst, (_, src)) in planes[n..].iter_mut().zip(layers) {
-                *dst = src;
-            }
+            Arc::make_mut(&mut self.planes)[n..].clone_from_slice(&layers);
         } else {
-            self.ids = self.ids[..n]
-                .iter()
-                .copied()
-                .chain(layers.iter().map(|l| l.0))
-                .collect();
-            self.planes = self.planes[..n]
-                .iter()
-                .cloned()
-                .chain(layers.into_iter().map(|l| l.1))
-                .collect();
+            self.planes = self.planes[..n].iter().cloned().chain(layers).collect();
         }
     }
     /// Share all drawing planes in paint order, independently of the live frame.
-    pub fn shared_planes(&self) -> Arc<[Arc<GlyphStream>]> {
+    pub fn shared_planes(&self) -> Arc<[WorldPlane]> {
         Arc::clone(&self.planes)
     }
 
@@ -615,7 +624,7 @@ impl<A> WorldPanelFrame<A> {
             let mut semantics = Arc::clone(&self.semantics);
             let targets = crate::bindings::Targets::shared(plan.targets(&mut semantics)?);
             let n = self.static_count;
-            let layers = overlays(index, &plan, &self.ids[n..], &self.planes[n..])?;
+            let layers = overlays(index, &plan, &self.planes[n..])?;
             self.replace_overlays(layers);
             self.semantics = semantics;
             self.targets = targets;
@@ -656,9 +665,8 @@ impl<A> WorldPanelFrame<A> {
 fn overlays(
     index: &GlyphIndex,
     plan: &RenderPlan,
-    ids: &[WorldPlaneId],
-    previous: &[Arc<GlyphStream>],
-) -> Result<Vec<(WorldPlaneId, Arc<GlyphStream>)>, EngineError> {
+    previous: &[WorldPlane],
+) -> Result<Vec<WorldPlane>, EngineError> {
     let visual = plan.visual_opacity()?;
     let mut profile = plan.profile;
     let mut counts = [0; 2];
@@ -673,7 +681,7 @@ fn overlays(
             ordinal: *ordinal,
         };
         *ordinal += 1;
-        let old = ids.iter().position(|v| *v == id).map(|i| &previous[i]);
+        let old = previous.iter().find(|p| p.id == id).map(|p| &p.stream);
         let stream = flat::append(
             index,
             profile,
@@ -695,7 +703,7 @@ fn overlays(
             Some(old) if **old == stream => Arc::clone(old),
             _ => Arc::new(stream),
         };
-        result.push((id, stream));
+        result.push(WorldPlane { id, stream });
     }
     Ok(result)
 }

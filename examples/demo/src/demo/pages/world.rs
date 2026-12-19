@@ -21,7 +21,7 @@ pub(super) fn terrain(p: &mut Painter<'_>, world: &Simulation) {
                 tile,
                 tile,
             );
-            p.image(
+            p.bitmap(
                 Rect::new(x, y, tile, tile),
                 ImageRef::new("archipelago", width, height),
                 ImageStyle::default().source(crop),

@@ -141,6 +141,24 @@ impl Plane {
         ];
         self
     }
+    /// Offset a single native row, compensating TextDisplay centering and
+    /// the one-pixel ascent above the client's text origin.
+    pub fn image_translation(
+        self,
+        b: Rect,
+        width: i32,
+        angle: u8,
+        depth: usize,
+    ) -> pumpkin_util::math::vector3::Vector3<f32> {
+        let sx = f64::from(b.width) / 8.;
+        let sy = f64::from(b.height) / 8.;
+        let (s, c) = (f64::from(angle) * std::f64::consts::TAU / 64.).sin_cos();
+        let x = (5. - f64::from(width) / 2.) * sx;
+        let y = -6. * sy;
+        let dx = (f64::from(b.left) + 4. * sx - c * x + s * y) * self.unit - self.size[0] / 2.;
+        let dy = self.size[1] / 2. - (f64::from(b.top) + 4. * sy - s * x - c * y) * self.unit;
+        (self.right * dx + self.up * dy + self.normal * (depth as f64 / 1024.)).to_f32_lossy()
+    }
     pub fn translation(
         &self,
         rows: usize,

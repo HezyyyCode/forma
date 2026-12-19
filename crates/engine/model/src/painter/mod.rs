@@ -124,6 +124,16 @@ impl<'list> Painter<'list> {
         });
     }
     fn push(&mut self, bounds: Rect, paint: Paint, typography: Option<Typography>) {
+        let mut paint = paint;
+        if self.scope.effect.animated()
+            && let Paint::Image { source, .. } = &mut paint
+            && let ImageSource::Native {
+                fallback: Some(art),
+                ..
+            } = source
+        {
+            *source = art.source();
+        }
         self.draws.push(Draw {
             bounds: self.resolve(bounds),
             paint,
@@ -361,7 +371,7 @@ impl<'list> Painter<'list> {
     }
     /// Place a native item or player head.
     pub fn native(&mut self, bounds: Rect, asset: NativeAsset) {
-        self.paint(bounds, Paint::Native(asset));
+        self.image(bounds, asset);
     }
 
     /// Place a precomputed layer at its original logical size.
@@ -372,8 +382,12 @@ impl<'list> Painter<'list> {
         );
     }
 
+    /// Draw an image with the same fitting rules as an image view.
+    pub fn image(&mut self, bounds: Rect, source: impl Into<crate::ImageSpec>) {
+        self.paint(bounds, source.into().paint());
+    }
     /// Stretch a registered bitmap to fill the destination.
-    pub fn image(&mut self, bounds: Rect, image: ImageRef, style: ImageStyle) {
+    pub fn bitmap(&mut self, bounds: Rect, image: ImageRef, style: ImageStyle) {
         self.paint(
             bounds,
             Paint::Image {

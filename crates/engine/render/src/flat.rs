@@ -22,6 +22,8 @@ pub(super) fn project<A>(
 ) -> Result<(Projection, Bindings<A>), EngineError> {
     let (tree, actions) = view.into().into_shared_parts();
     capabilities.validate(&tree)?;
+    let mut engine = engine.clone();
+    engine.surface = Some(capabilities);
     let scene = if capabilities.tooltip {
         engine.project_with_tooltips(&tree, profile)?
     } else {

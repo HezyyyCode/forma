@@ -1,6 +1,7 @@
 use crate::positioning::Material;
 use crate::{GLYPH_START, Glyph, GlyphPlacement, Ink, LIMIT, MaterialId, VectorSupport};
 use forma_model::{EngineError, Insets, Rect};
+use forma_scene::native_metrics::TEXT_FORMAT;
 use forma_scene::{Paragraph, TextCatalog, TextKey};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -8,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const INDEX_VERSION: u8 = 1;
-const TEXT_FORMAT: &str = "native-26.4-fixed-1";
 const CURSOR_FORMAT: &str = "tip-half-pixel";
 
 /// Pixel data retained for runtime composition.

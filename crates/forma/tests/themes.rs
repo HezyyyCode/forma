@@ -415,15 +415,11 @@ fn feedback_tracks_the_control_key_across_relayout_and_ignores_disabled_controls
 #[test]
 fn inactive_preset_and_hover_only_image_are_included_in_pack_discovery() {
     use forma::{
-        drawing::{Image, ImageFit, ImageStyle},
+        drawing::{Image, ImageFit, ImageSpec},
         preview::Workbench,
     };
     const TILE: ImageRef = ImageRef::new("test:tile", 2, 2);
-    let image = Background::Image {
-        image: TILE,
-        fit: ImageFit::Fill,
-        style: ImageStyle::default(),
-    };
+    let image = Background::Image(ImageSpec::new(TILE).fit(ImageFit::Fill));
     let alt = Theme::light()
         .with_style(ButtonStyle::default().hovered(PaintPatch::default().background(image)));
     let bench = Workbench::program(

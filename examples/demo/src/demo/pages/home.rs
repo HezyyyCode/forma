@@ -43,7 +43,7 @@ fn island(page: DemoPage, animate: bool) -> Widget {
         } else {
             p.sprite(Rect::new(0, 0, 162, size), "contours", tint);
         }
-        p.image(
+        p.bitmap(
             Rect::new(size * 3 / 8, 0, size, size),
             ImageRef::new("destinations", art::ISLAND_SIDE * 3, art::ISLAND_SIDE),
             ImageStyle::default().source(Rect::new(cell * side, 0, side, side)),

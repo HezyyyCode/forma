@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 pub struct Affine2([f64; 6]);
 
 impl Eq for Affine2 {}
+impl std::hash::Hash for Affine2 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for n in self.0 {
+            (if n == 0.0 { 0 } else { n.to_bits() }).hash(state);
+        }
+    }
+}
 
 impl Default for Affine2 {
     fn default() -> Self {

@@ -42,6 +42,8 @@ pub enum ImageFit {
     /// Stretch both dimensions to fill the destination.
     #[default]
     Fill,
+    /// Fit without enlarging.
+    ScaleDown,
     /// Preserve the aspect ratio and show the entire source.
     Contain,
     /// Preserve the aspect ratio and crop excess content to fill the box.
@@ -64,10 +66,11 @@ impl ImageFit {
                 width,
                 height,
             ),
-            Self::Contain | Self::Cover => {
+            Self::Contain | Self::Cover | Self::ScaleDown => {
                 let scale_x = f64::from(bounds.width) / f64::from(width);
                 let scale_y = f64::from(bounds.height) / f64::from(height);
                 let scale = match self {
+                    Self::ScaleDown => scale_x.min(scale_y).min(1.),
                     Self::Contain => scale_x.min(scale_y),
                     Self::Cover => scale_x.max(scale_y),
                     _ => 1.0,
@@ -88,6 +91,8 @@ impl ImageFit {
 /// Source crop and tint applied when drawing a pre-embedded bitmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ImageStyle {
+    /// Alignment in the content box.
+    pub anchor: crate::Anchor,
     /// Optional crop in source pixels.
     pub source: Option<Rect>,
     /// RGB multiplier applied to the image.
@@ -97,6 +102,7 @@ pub struct ImageStyle {
 impl Default for ImageStyle {
     fn default() -> Self {
         Self {
+            anchor: Default::default(),
             source: None,
             tint: 0x00ff_ffff,
         }
@@ -116,5 +122,122 @@ impl ImageStyle {
     pub const fn tint(mut self, rgb: u32) -> Self {
         self.tint = rgb & 0x00ff_ffff;
         self
+    }
+}
+
+use crate::{ImageSource, NativeAsset, Paint, VectorGraphic};
+use std::sync::Arc;
+
+/// Pack-owned artwork used when a surface cannot draw the requested native image.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ImageFallback {
+    /// Registered bitmap.
+    Bitmap(ImageRef),
+    /// Shared paths.
+    Vector(Arc<VectorGraphic>),
+}
+impl From<ImageRef> for ImageFallback {
+    fn from(value: ImageRef) -> Self {
+        Self::Bitmap(value)
+    }
+}
+impl From<Arc<VectorGraphic>> for ImageFallback {
+    fn from(value: Arc<VectorGraphic>) -> Self {
+        Self::Vector(value)
+    }
+}
+
+/// Reusable image declaration shared by views and the painter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[must_use]
+pub struct ImageSpec {
+    /// Source artwork.
+    pub source: ImageSource,
+    /// Sampling and alignment.
+    pub style: ImageStyle,
+    /// Placement inside the content box.
+    pub fit: ImageFit,
+}
+impl ImageSpec {
+    /// Center the whole source in the available space.
+    pub fn new(source: impl Into<ImageSource>) -> Self {
+        Self {
+            source: source.into(),
+            style: ImageStyle::default(),
+            fit: ImageFit::Contain,
+        }
+    }
+    /// Prefer a live object and use the supplied artwork when its geometry is unsupported.
+    pub fn native(asset: NativeAsset, fallback: impl Into<ImageFallback>) -> Self {
+        Self::new(ImageSource::Native {
+            asset,
+            fallback: Some(fallback.into()),
+        })
+    }
+    /// Set the scaling rule.
+    pub fn fit(mut self, value: ImageFit) -> Self {
+        self.fit = value;
+        self
+    }
+    /// Align the fitted image.
+    pub fn anchor(mut self, value: crate::Anchor) -> Self {
+        self.style.anchor = value;
+        self
+    }
+    /// Set the tint.
+    pub fn tint(mut self, value: u32) -> Self {
+        self.style = self.style.tint(value);
+        self
+    }
+    /// Convert into a paint command.
+    pub fn paint(self) -> Paint {
+        Paint::Image {
+            source: self.source,
+            style: self.style,
+            fit: self.fit,
+        }
+    }
+}
+impl<T: Into<ImageSource>> From<T> for ImageSpec {
+    fn from(t: T) -> Self {
+        Self::new(t)
+    }
+}
+impl From<ImageRef> for ImageSource {
+    fn from(t: ImageRef) -> Self {
+        Self::Static(t)
+    }
+}
+impl From<NativeAsset> for ImageSource {
+    fn from(t: NativeAsset) -> Self {
+        Self::Native {
+            asset: t,
+            fallback: None,
+        }
+    }
+}
+impl From<Arc<VectorGraphic>> for ImageSource {
+    fn from(t: Arc<VectorGraphic>) -> Self {
+        Self::Vector(t)
+    }
+}
+impl ImageStyle {
+    /// Place the source relative to its alignment point.
+    pub fn place(self, fit: ImageFit, b: Rect, w: i32, h: i32) -> Rect {
+        let mut target = fit.resolve(b, w, h);
+        let [x, y] = self.anchor.axes();
+        target.left = b.left + (b.width - target.width) * (x + 1) / 2;
+        target.top = b.top + (b.height - target.height) * (y + 1) / 2;
+        target
+    }
+}
+
+impl ImageFallback {
+    /// Resolve to pack-owned content without changing the layout box.
+    pub fn source(&self) -> ImageSource {
+        match self {
+            Self::Bitmap(image) => ImageSource::Static(image.clone()),
+            Self::Vector(graphic) => ImageSource::Vector(Arc::clone(graphic)),
+        }
     }
 }

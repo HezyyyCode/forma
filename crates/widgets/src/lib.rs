@@ -58,7 +58,7 @@ pub use containers::{
 pub use content::{canvas, image, static_layer, text};
 pub use controls::{button, checkbox, icon_button, slider, stepper, switch, toggle_button};
 pub use feedback::{alert, badge, loading, toast, tooltip};
-pub use minecraft::{avatar, icon, item_grid, item_slot};
+pub use minecraft::{avatar, icon, item_grid, item_slot, slot, stack_count};
 pub use progress::{progress_bar, progress_ring};
 pub use selection::{radio_group, segmented_control, tabs};
 pub use virtual_list::virtual_list;

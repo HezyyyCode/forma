@@ -34,7 +34,14 @@ impl TextBox {
             }
             Layout::Inline { atoms, lines } => {
                 for line in lines {
-                    self.inline(out, &atoms[line.range.clone()], &line, top, style.align);
+                    self.inline(
+                        engine,
+                        out,
+                        &atoms[line.range.clone()],
+                        &line,
+                        top,
+                        style.align,
+                    )?;
                     top += line.height;
                 }
             }
@@ -95,7 +102,7 @@ impl TextBox {
             .iter()
             .filter_map(|r| match r {
                 TextRun::Span(s) => Some(s),
-                TextRun::Asset(_) => None,
+                TextRun::Image(_) => None,
             })
             .chain(extra.as_ref())
         {
@@ -171,12 +178,13 @@ impl TextBox {
 
     fn inline(
         &self,
+        engine: &Engine<'_>,
         out: &mut Projection,
         atoms: &[Atom<'_>],
         line: &Line,
         top: i32,
         align: TextAlign,
-    ) {
+    ) -> Result<(), EngineError> {
         let slack = (self.bounds.width - line.width).max(0);
         let left = self.bounds.left
             + match align {
@@ -244,17 +252,21 @@ impl TextBox {
                     }
                     pen += native_metrics::TextAdvance::pixels(para.width);
                 }
-                Atom::Asset(asset) => {
-                    let side = native_metrics::ASSET_SIZE;
-                    let bounds = Rect::new(pen.round(), y, side, side);
-                    if bounds.intersect(self.clip).is_some() {
-                        out.display_list
-                            .push(self.primitive(bounds, DrawOp::NativeAsset((*asset).clone())));
-                    }
-                    pen += native_metrics::TextAdvance::pixels(native_metrics::ASSET_ADVANCE);
+                Atom::Image(i, _) => {
+                    let [w, h] = i.dimensions.map(i32::from);
+                    crate::pass::paint::project_image(
+                        out,
+                        self.node,
+                        Rect::new(pen.round(), y, w, h),
+                        self.clip,
+                        (&i.image.source, &i.image.style, &i.image.fit),
+                        engine.surface,
+                    )?;
+                    pen += native_metrics::TextAdvance::pixels(w + i32::from(i.gap));
                 }
                 Atom::Newline => {}
             }
         }
+        Ok(())
     }
 }

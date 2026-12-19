@@ -261,17 +261,76 @@ impl TextSpan {
     }
 }
 
+/// Vertical alignment relative to the surrounding text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InlineAlign {
+    /// Bottom edge on the baseline.
+    Baseline,
+    /// Center on the native line.
+    Center,
+    /// Align to the ascent.
+    Top,
+    /// Align to the descent.
+    Bottom,
+}
+/// An indivisible image box in the text flow.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[must_use]
+pub struct InlineImage {
+    /// Artwork and fit.
+    pub image: crate::ImageSpec,
+    /// Logical box dimensions.
+    pub dimensions: [u16; 2],
+    /// Vertical alignment.
+    pub alignment: InlineAlign,
+    /// Space after the image.
+    pub gap: u16,
+    /// Baseline correction.
+    pub offset: i16,
+}
+impl InlineImage {
+    /// Start with one native cell.
+    pub fn new(image: impl Into<crate::ImageSpec>) -> Self {
+        Self {
+            image: image.into(),
+            dimensions: [8, 8],
+            alignment: InlineAlign::Top,
+            gap: 1,
+            offset: 0,
+        }
+    }
+    /// Set logical dimensions.
+    pub fn size(mut self, w: u16, h: u16) -> Self {
+        self.dimensions = [w, h];
+        self
+    }
+    /// Set vertical alignment.
+    pub fn align(mut self, v: InlineAlign) -> Self {
+        self.alignment = v;
+        self
+    }
+    /// Set trailing space.
+    pub fn gap(mut self, v: u16) -> Self {
+        self.gap = v;
+        self
+    }
+    /// Shift the image up by a signed pixel count.
+    pub fn baseline_offset(mut self, v: i16) -> Self {
+        self.offset = v;
+        self
+    }
+}
 /// Atomic inline element inside a [`RichText`] paragraph.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextRun {
     /// A run of text with optional style overrides.
     Span(TextSpan),
-    /// An inline Minecraft sprite or player head.
-    Asset(NativeAsset),
+    /// A sized image in the text flow.
+    Image(Box<InlineImage>),
 }
 
 /// Additional resources needed by unselected message alternatives at build time.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextResources {
     /// Additional shapeable fragments.
     pub literals: Vec<&'static str>,
@@ -280,7 +339,7 @@ pub struct TextResources {
 }
 
 /// Inline rich-text sequence mixing [`Font::Native`], [`Font::Baked`], and [`NativeAsset`] objects.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub struct RichText {
     /// Text and asset runs in reading order.
     pub runs: Vec<TextRun>,
@@ -321,11 +380,17 @@ impl RichText {
         self
     }
 
+    /// Insert a measured inline image.
+    #[must_use]
+    pub fn image(mut self, image: InlineImage) -> Self {
+        self.runs.push(TextRun::Image(Box::new(image)));
+        self
+    }
+
     /// Insert a native asset at the end of the paragraph.
     #[must_use]
-    pub fn asset(mut self, asset: NativeAsset) -> Self {
-        self.runs.push(TextRun::Asset(asset));
-        self
+    pub fn asset(self, asset: NativeAsset) -> Self {
+        self.image(InlineImage::new(asset))
     }
 
     /// Whether the paragraph contains no runs.

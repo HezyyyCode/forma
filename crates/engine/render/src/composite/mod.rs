@@ -79,15 +79,9 @@ fn stamp_source<'a>(
             StampSource::Uniform(*alpha),
             forma_assets::positioning::Material::default().clip,
         )),
-        (StampKind::Asset(_), _) => Ok((
-            StampSource::Solid,
-            Rect::new(
-                stamp.left,
-                stamp.top,
-                native_metrics::ASSET_SIZE,
-                native_metrics::ASSET_SIZE,
-            ),
-        )),
+        (StampKind::Asset { size: [w, h], .. }, _) => {
+            Ok((StampSource::Solid, Rect::new(stamp.left, stamp.top, *w, *h)))
+        }
         (StampKind::Char(_), RunFont::Native | RunFont::Uniform) => {
             Err(EngineError::InvalidState("missing native metrics"))
         }
@@ -289,13 +283,34 @@ impl<'a> Raster<'a> {
             Native(Stamp),
         }
         let mut add = |area: Rect, ink: Ink<'a>| {
+            let image = match &ink {
+                Ink::Native(stamp) => stamp.world_image(),
+                Ink::Graphic(_) => None,
+            };
             let native = matches!(ink, Ink::Native(_));
             let min = planes
                 .iter()
-                .rposition(|(bounds, kind, _)| *kind != native && area.intersect(*bounds).is_some())
+                .rposition(|(bounds, kind, p)| {
+                    (*kind != native
+                        || image.is_some()
+                        || p.native.first().and_then(Stamp::world_image).is_some())
+                        && area.intersect(*bounds).is_some()
+                })
                 .map_or(0, |d| d + 1);
             let depth = (min..planes.len())
-                .find(|&i| planes[i].1 == native)
+                .find(|&i| {
+                    let (_, is_native, plane) = &planes[i];
+                    if *is_native != native {
+                        return false;
+                    }
+                    match (plane.native.first().and_then(Stamp::world_image), image) {
+                        (None, None) => true,
+                        (Some((first, 0, a)), Some((next, 0, b))) => {
+                            a == b && forma_font_compiler::same_image_row(first, next)
+                        }
+                        _ => false,
+                    }
+                })
                 .unwrap_or(planes.len());
             if depth == planes.len() {
                 planes.push((
@@ -413,6 +428,66 @@ impl<'a> Raster<'a> {
                     if matches!(stamp.font, RunFont::Native | RunFont::Uniform) {
                         let original = world.matrix.bounds(bounds)?;
                         let mut projected = original;
+                        if let StampKind::Asset {
+                            asset,
+                            crop: [l, t, r, bottom],
+                            ..
+                        } = &stamp.kind
+                        {
+                            if grid.is_none()
+                                || (grid == Some(forma_font_compiler::FlatMetrics::World)
+                                    && [bounds.width, bounds.height] != [8, 8])
+                            {
+                                let cropped = Rect::new(
+                                    bounds.left + l,
+                                    bounds.top + t,
+                                    bounds.width - l - r,
+                                    bounds.height - t - bottom,
+                                );
+                                let Some(shown) = world.matrix.bounds(cropped)?.intersect(area)
+                                else {
+                                    continue;
+                                };
+                                if grid.is_some() && shown != original {
+                                    continue;
+                                }
+                                let [a, b, c, d, ..] = world.matrix.coefficients();
+                                let w = (a.hypot(b) * f64::from(bounds.width)).round() as i32;
+                                let h = (c.hypot(d) * f64::from(bounds.height)).round() as i32;
+                                let angle =
+                                    ((b.atan2(a) / std::f64::consts::TAU * 64.).round() as i32)
+                                        .rem_euclid(64) as u8;
+                                let mut alpha = 255u16;
+                                let mut parent = Some(layer);
+                                while let Some(i) = parent {
+                                    alpha = (alpha * u16::from(plan.layer_states[i].pose.opacity)
+                                        + 127)
+                                        / 255;
+                                    parent = plan.nodes[i].parent;
+                                }
+                                before_native(draws.len());
+                                start = draws.len();
+                                native.push(Stamp {
+                                    left: original.left + (original.width - w) / 2,
+                                    top: original.top + (original.height - h) / 2,
+                                    kind: StampKind::Asset {
+                                        asset: asset.clone(),
+                                        size: [w, h],
+                                        angle,
+                                        alpha: alpha as u8,
+                                        crop: [
+                                            shown.left - original.left,
+                                            shown.top - original.top,
+                                            original.right() - shown.right(),
+                                            original.bottom() - shown.bottom(),
+                                        ],
+                                    },
+                                    ..stamp.clone()
+                                });
+                                continue;
+                            }
+                            projected = forma_model::ImageFit::None.resolve(original, 8, 8);
+                        }
                         if let Some(grid) = grid {
                             projected.top =
                                 i32::from(grid.native_row(projected.top, plan.profile.height))

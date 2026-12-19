@@ -3,6 +3,9 @@ use forma_model::EngineError;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// Version of the font metrics and HUD positioning protocol shared by pack and verifier.
+pub const TEXT_FORMAT: &str = "native-26.4-images-2";
+
 /// Native line height in logical pixels.
 pub const LINE_HEIGHT: i32 = 9;
 /// Baseline from the top of a native line.

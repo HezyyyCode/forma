@@ -126,6 +126,9 @@ impl GlyphRun {
 /// An ordered client drawing with cursor metrics and resource usage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlyphStream {
+    /// First glyph of a separately positioned world image row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_image: Option<(forma_model::Rect, u8, u8)>,
     /// Text and native object components in drawing order.
     pub runs: Vec<GlyphRun>,
     /// Final signed position of the horizontal cursor.
