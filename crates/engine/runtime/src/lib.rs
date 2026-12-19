@@ -1,0 +1,575 @@
+//! Application state, surface registration and input routing shared by Forma hosts.
+//!
+//! [`Program`] holds the initializer, update function and surface declarations.
+//! Each call to [`Program::store`] creates an independent model. Use one store
+//! for shared data or separate stores for personal settings. Each mounted
+//! surface has a [`Session`] for its own focus requests and scroll positions.
+//!
+//! # Processing a message
+//!
+//! A host calls [`Store::update`], checks [`Effects::validate`] against the
+//! originating surface, then executes the [`Command`]s in order. A host that
+//! needs rollback can stage the update on a clone before publishing it.
+//!
+//! ```
+//! use forma_runtime::{Command, Effects, Program};
+//! use forma_model::{EngineError, NativeForm};
+//!
+//! let app: Program<String, Option<String>> = Program::new(String::new, |name, value| {
+//!     if let Some(value) = value {
+//!         *name = value;
+//!     }
+//!     Effects::none().then(Command::Back)
+//! }).native_form("edit",
+//!     |name| NativeForm::new("Profile").text("name", "Name", name, 24),
+//!     |values| values.and_then(|v| v.text("name").ok().map(str::to_owned)),
+//! );
+//! app.validate()?;
+//! let mut store = app.store();
+//! let effects = store.update(&app, Some("Alex".into()));
+//! effects.validate(&app, app.surface("edit")?.id())?;
+//! assert_eq!(store.model(), "Alex");
+//! # Ok::<(), EngineError>(())
+//! ```
+//!
+//! See [`Navigator`] for page history and [`Timers`] for delayed messages.
+mod context;
+pub use context::{ConnectionId, PlayerId, UpdateContext, UpdateSource, Viewer};
+pub use forma_model::SessionId;
+mod effects;
+pub mod input;
+mod navigation;
+pub mod pointer;
+mod session;
+mod store;
+mod surface;
+mod timers;
+
+pub use effects::{Command, Effects};
+pub use navigation::Navigator;
+pub use session::{FocusMemory, FocusState, MountId, Revision, Session, SessionDiagnostic};
+pub use store::Store;
+pub use surface::{
+    NativeDialogMode, ScrollScope, Surface, SurfaceId, SurfaceKind, SurfaceSpec, WorldPanelOptions,
+};
+pub use timers::Timers;
+
+use forma_model::{EngineError, FormValues, NativeForm, Theme, View, Visual};
+use forma_render::HudPlacement;
+use std::{convert::Infallible, sync::Arc};
+
+/// A non-capturing factory evaluated only when preparing a pack.
+pub type StaticVisual = fn() -> Visual<'static>;
+
+type Update<S, M, E> = dyn Fn(&mut S, M, UpdateContext) -> Effects<M, E> + Send + Sync;
+
+/// A specific state and scroll position to exercise during resource checks.
+pub struct ViewportSample<S> {
+    /// Surface containing the viewport.
+    pub surface: SurfaceId,
+    /// Snapshot for this scenario.
+    pub model: S,
+    /// Encoded path including ancestor keys.
+    pub viewport: forma_model::NodeId,
+    /// Document position or keyed row.
+    pub position: forma_model::ScrollTarget,
+}
+
+type Preferences<S> = dyn Fn(&S, Viewer) -> forma_model::ThemePreferences + Send + Sync;
+
+/// An immutable application description shared by one or more hosts.
+///
+/// `S` is the model, `M` is the message type and `E` is the optional external
+/// effect type. Return `()` for a model-only update or [`Effects`] to ask the
+/// host to act. Surface names must be unique across all registrations.
+///
+/// | Method | Content | Input |
+/// | --- | --- | --- |
+/// | [`Self::screen`] | [`View`] | Pointer, keyboard, drag and scroll |
+/// | [`Self::hud`] | [`Visual`] | Passive HUD |
+/// | [`Self::world_panel`] | [`View`] | Pointer activation, hints and scrolling on fixed panels |
+/// | [`Self::native_dialog`] | [`View`] | Primary activation |
+/// | [`Self::native_form`] | [`NativeForm`] | Native fields, submission and cancellation |
+///
+/// Register alternate resource states with [`Self::sample`]. Use
+/// [`SurfaceSpec::memoized`] for a pure view that a host may reuse across mounts.
+#[must_use]
+pub struct Program<S, M, E = Infallible> {
+    init: Arc<dyn Fn() -> S + Send + Sync>,
+    update: Arc<Update<S, M, E>>,
+    surfaces: Vec<Surface<S, M>>,
+    localization: Option<&'static forma_i18n::Catalog>,
+    theme: Theme,
+    presets: Vec<(forma_model::ThemeId, Theme)>,
+    preferences: Option<Arc<Preferences<S>>>,
+    pointer: forma_model::PointerSettings,
+    samples: Vec<S>,
+    viewport_samples: Vec<ViewportSample<S>>,
+    layers: Vec<(forma_model::StaticLayerRef, StaticVisual)>,
+}
+
+impl<S: 'static, M: 'static, E> Program<S, M, E> {
+    /// Define the initial state and reducer. Return `()` for a pure state update.
+    pub fn new<R: Into<Effects<M, E>>>(
+        init: impl Fn() -> S + Send + Sync + 'static,
+        update: impl Fn(&mut S, M) -> R + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_context(init, move |s, m, _| update(s, m))
+    }
+    /// Build a program whose reducer can distinguish actors, mounts and timers.
+    pub fn with_context<R: Into<Effects<M, E>>>(
+        init: impl Fn() -> S + Send + Sync + 'static,
+        update: impl Fn(&mut S, M, UpdateContext) -> R + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            init: Arc::new(init),
+            update: Arc::new(move |s, m, ctx| update(s, m, ctx).into()),
+            surfaces: Vec::new(),
+            localization: None,
+            theme: Theme::dark(),
+            presets: Vec::new(),
+            preferences: None,
+            pointer: Default::default(),
+            samples: Vec::new(),
+            viewport_samples: Vec::new(),
+            layers: Vec::new(),
+        }
+    }
+
+    /// Enable per-connection locale negotiation and sample every declared resource.
+    pub fn localization(mut self, catalog: &'static forma_i18n::Catalog) -> Self {
+        self.localization = Some(catalog);
+        self
+    }
+    /// The catalog selected for this application.
+    pub fn catalog(&self) -> Option<&'static forma_i18n::Catalog> {
+        self.localization
+    }
+    /// Shared world panels use one fixed language. Viewer surfaces, screens
+    /// and HUDs use the per-connection language.
+    pub fn localizer(
+        &self,
+        surface: &Surface<S, M>,
+        preference: &forma_i18n::LocalePreference,
+        client: &str,
+    ) -> Option<forma_i18n::Localizer> {
+        let catalog = self.localization?;
+        Some(
+            if matches!(surface.kind(), SurfaceKind::WorldPanel(_)) && !surface.is_personal() {
+                catalog.default_locale()
+            } else {
+                catalog.select(preference, client)
+            },
+        )
+    }
+    /// Register a fixed decorative subtree for ahead-of-time layout.
+    /// The factory uses the final program theme and never runs on player mounts.
+    pub fn static_layer(
+        mut self,
+        target: &forma_model::StaticLayerRef,
+        draw: StaticVisual,
+    ) -> Self {
+        self.layers.push((target.clone(), draw));
+        self
+    }
+
+    /// Build-time resources in registration order.
+    pub fn static_layers(&self) -> &[(forma_model::StaticLayerRef, StaticVisual)] {
+        &self.layers
+    }
+
+    /// Set the rotation sensitivity for screen pointers.
+    pub fn pointer(mut self, settings: forma_model::PointerSettings) -> Self {
+        self.pointer = settings;
+        self
+    }
+
+    /// Input defaults used by screen hosts.
+    pub fn pointer_settings(&self) -> forma_model::PointerSettings {
+        self.pointer
+    }
+
+    /// Register an alternate theme for resource discovery and live selection.
+    pub fn theme_preset(mut self, id: impl Into<forma_model::ThemeId>, theme: Theme) -> Self {
+        self.presets.push((id.into(), theme));
+        self
+    }
+    /// Select preferences from the model on each presentation. Shared world content
+    /// always uses the default theme, even with independent scroll positions.
+    pub fn theme_for_viewer(
+        mut self,
+        choose: impl Fn(&S, Viewer) -> forma_model::ThemePreferences + Send + Sync + 'static,
+    ) -> Self {
+        self.preferences = Some(Arc::new(choose));
+        self
+    }
+    /// Whether this surface needs an identity to select its theme.
+    pub fn uses_viewer_theme(&self, surface: &Surface<S, M>) -> bool {
+        self.preferences.is_some()
+            && match surface.kind() {
+                SurfaceKind::WorldPanel(_) => surface.is_personal(),
+                SurfaceKind::NativeForm => false,
+                _ => true,
+            }
+    }
+    /// Pure theme inputs, suitable for a declaration cache key.
+    pub fn preferences(
+        &self,
+        surface: &Surface<S, M>,
+        model: &S,
+        viewer: Option<Viewer>,
+    ) -> forma_model::ThemePreferences {
+        if self.uses_viewer_theme(surface)
+            && let (Some(choose), Some(viewer)) = (&self.preferences, viewer)
+        {
+            return choose(model, viewer);
+        }
+        Default::default()
+    }
+    /// Registered preset names and themes in declaration order.
+    pub fn theme_presets(&self) -> &[(forma_model::ThemeId, Theme)] {
+        &self.presets
+    }
+    /// Look up a named preset. This also lets callers diagnose stale saved names.
+    pub fn preset(&self, id: &forma_model::ThemeId) -> Option<&Theme> {
+        self.presets
+            .iter()
+            .find(|(name, _)| name == id)
+            .map(|(_, theme)| theme)
+    }
+    /// Check saved player choices before applying them.
+    ///
+    /// # Errors
+    ///
+    /// Identifies a missing preset by name. Hosts use [`Self::resolve_theme`]
+    /// to keep a stale preference from preventing a surface from opening.
+    pub fn try_resolve_theme(
+        &self,
+        p: &forma_model::ThemePreferences,
+    ) -> Result<Theme, EngineError> {
+        let base = match &p.preset {
+            Some(id) => self
+                .preset(id)
+                .ok_or_else(|| EngineError::Field(format!("unknown theme preset '{}'", id.0)))?,
+            None => &self.theme,
+        };
+        Ok(base.clone().with_preferences(p))
+    }
+    /// Resolve player preferences, falling back to the default for a removed preset.
+    pub fn resolve_theme(&self, p: &forma_model::ThemePreferences) -> Theme {
+        self.try_resolve_theme(p)
+            .unwrap_or_else(|_| self.theme.clone().with_preferences(p))
+    }
+    /// Set the root theme for all surfaces.
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Add an alternate state for resource discovery without running the reducer.
+    pub fn sample(mut self, state: S) -> Self {
+        self.samples.push(state);
+        self
+    }
+
+    /// Include one explicit viewport scenario in both quick and full resource checks.
+    pub fn sample_viewport(
+        mut self,
+        surface: impl Into<SurfaceId>,
+        model: S,
+        viewport: forma_model::NodeId,
+        position: forma_model::ScrollTarget,
+    ) -> Self {
+        self.viewport_samples.push(ViewportSample {
+            surface: surface.into(),
+            model,
+            viewport,
+            position,
+        });
+        self
+    }
+    /// Surface-specific resource samples.
+    pub fn viewport_samples(&self) -> &[ViewportSample<S>] {
+        &self.viewport_samples
+    }
+
+    /// Resource states beyond the initial state.
+    pub fn samples(&self) -> &[S] {
+        &self.samples
+    }
+
+    /// Create a fresh model at revision zero using this program's initializer.
+    ///
+    /// Keep one store per player for personal settings. Share one store across
+    /// mounts when changes should be visible to every viewer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use forma_runtime::Program;
+    ///
+    /// let app: Program<bool, bool> = Program::new(|| false, |muted, value| *muted = value);
+    /// let mut alex = app.store();
+    /// let steve = app.store();
+    /// let _ = alex.update(&app, true);
+    /// assert!(*alex.model());
+    /// assert!(!*steve.model());
+    /// assert_eq!((alex.revision(), steve.revision()), (1, 0));
+    /// ```
+    pub fn store(&self) -> Store<S> {
+        Store::new((self.init)())
+    }
+
+    /// Declare a full-screen interactive page.
+    pub fn screen(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        view: impl for<'a> Fn(&'a S) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces
+            .push(Surface::view(id.into(), SurfaceKind::Screen, view));
+        self
+    }
+
+    /// Declare an interactive world panel of a fixed logical size.
+    pub fn world_panel(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        options: impl Into<WorldPanelOptions>,
+        view: impl for<'a> Fn(&'a S) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::view(
+            id.into(),
+            SurfaceKind::WorldPanel(options.into()),
+            view,
+        ));
+        self
+    }
+
+    /// Declare a passive viewport-anchored layer.
+    pub fn hud(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        layout: HudPlacement,
+        view: impl for<'a> Fn(&'a S) -> Visual<'a> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::view(
+            id.into(),
+            SurfaceKind::Hud(layout),
+            move |s| view(s).into_view(),
+        ));
+        self
+    }
+
+    /// Declare a native dialog with an explicit snapshot or live mode.
+    pub fn native_dialog(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        mode: NativeDialogMode,
+        view: impl for<'a> Fn(&'a S) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::view(
+            id.into(),
+            SurfaceKind::NativeDialog(mode),
+            view,
+        ));
+        self
+    }
+
+    /// Register typed submission and cancellation for native fields.
+    ///
+    /// `build` reads the current model when the form opens. The host calls
+    /// `submit` with validated values on confirmation or `None` on cancellation.
+    /// Both paths produce a message for the update function.
+    pub fn native_form(
+        mut self,
+        id: impl Into<SurfaceId>,
+        build: impl Fn(&S) -> NativeForm + Send + Sync + 'static,
+        submit: impl Fn(Option<FormValues>) -> M + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces
+            .push(Surface::form(id.into(), move |s, _| build(s), submit));
+        self
+    }
+
+    /// Build an immutable native form snapshot in the language active when opened.
+    pub fn native_form_localized(
+        mut self,
+        id: impl Into<SurfaceId>,
+        build: impl Fn(&S, forma_i18n::Localizer) -> NativeForm + Send + Sync + 'static,
+        submit: impl Fn(Option<FormValues>) -> M + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::form(id.into(), build, submit));
+        self
+    }
+    /// Build viewer-specific native form fields with a resolved localizer.
+    pub fn native_form_localized_for_viewer(
+        mut self,
+        id: impl Into<SurfaceId>,
+        build: impl Fn(&S, Viewer, forma_i18n::Localizer) -> NativeForm + Send + Sync + 'static,
+        submit: impl Fn(Option<FormValues>) -> M + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces
+            .push(Surface::personal_form(id.into(), build, submit));
+        self
+    }
+    /// Declare a viewer-specific full-screen interactive page.
+    pub fn screen_for_viewer(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        view: impl for<'a> Fn(&'a S, Viewer) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces
+            .push(Surface::personal(id.into(), SurfaceKind::Screen, view));
+        self
+    }
+
+    /// Declare a viewer-specific interactive world panel of a fixed logical size.
+    pub fn world_panel_for_viewer(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        options: WorldPanelOptions,
+        view: impl for<'a> Fn(&'a S, Viewer) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::personal(
+            id.into(),
+            SurfaceKind::WorldPanel(options),
+            view,
+        ));
+        self
+    }
+
+    /// Declare a viewer-specific passive viewport-anchored layer.
+    pub fn hud_for_viewer(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        layout: HudPlacement,
+        view: impl for<'a> Fn(&'a S, Viewer) -> Visual<'a> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::personal(
+            id.into(),
+            SurfaceKind::Hud(layout),
+            move |s, v| view(s, v).into_view(),
+        ));
+        self
+    }
+
+    /// Declare a viewer-specific native dialog with an explicit snapshot or live mode.
+    pub fn native_dialog_for_viewer(
+        mut self,
+        id: impl Into<SurfaceSpec>,
+        mode: NativeDialogMode,
+        view: impl for<'a> Fn(&'a S, Viewer) -> View<'a, M> + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::personal(
+            id.into(),
+            SurfaceKind::NativeDialog(mode),
+            view,
+        ));
+        self
+    }
+
+    /// Register viewer-specific fields with typed submission and cancellation for native fields.
+    ///
+    /// `build` reads the current model when the form opens. The host calls
+    /// `submit` with validated values on confirmation or `None` on cancellation.
+    /// Both paths produce a message for the update function.
+    pub fn native_form_for_viewer(
+        mut self,
+        id: impl Into<SurfaceId>,
+        build: impl Fn(&S, Viewer) -> NativeForm + Send + Sync + 'static,
+        submit: impl Fn(Option<FormValues>) -> M + Send + Sync + 'static,
+    ) -> Self {
+        self.surfaces.push(Surface::personal_form(
+            id.into(),
+            move |s, v, _| build(s, v),
+            submit,
+        ));
+        self
+    }
+
+    /// Root appearance used when resolving this program.
+    pub fn appearance(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// Registered surfaces in declaration order.
+    pub fn surfaces(&self) -> &[Surface<S, M>] {
+        &self.surfaces
+    }
+
+    /// Find a unique surface by its public identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for ambiguous, empty or unknown identifiers.
+    pub fn surface(&self, id: &str) -> Result<&Surface<S, M>, EngineError> {
+        let mut found = self.surfaces.iter().filter(|s| s.id().as_str() == id);
+        match (found.next(), found.next()) {
+            (Some(surface), None) if !id.trim().is_empty() => Ok(surface),
+            _ => Err(EngineError::Field(format!(
+                "expected one surface named '{id}'"
+            ))),
+        }
+    }
+
+    /// Check surface names and static layers before attaching a host.
+    ///
+    /// This check leaves the model uninitialized. A host checks each view or
+    /// form against the current model when it builds that surface.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty programs, blank or duplicate surface names, invalid static
+    /// layer declarations and duplicate layer names.
+    pub fn validate(&self) -> Result<(), EngineError> {
+        for (i, (name, _)) in self.presets.iter().enumerate() {
+            if name.0.trim().is_empty() || self.presets[..i].iter().any(|(id, _)| id == name) {
+                return Err(EngineError::Field(format!(
+                    "blank or duplicate theme preset '{}'",
+                    name.0
+                )));
+            }
+        }
+        if self.surfaces.is_empty() {
+            return Err(EngineError::InvalidState("program has no surfaces"));
+        }
+        for (i, (target, _)) in self.layers.iter().enumerate() {
+            target.validate()?;
+            if self.layers[..i]
+                .iter()
+                .any(|(other, _)| other.name == target.name)
+            {
+                return Err(EngineError::Field(format!(
+                    "duplicate static layer '{}'",
+                    target.name
+                )));
+            }
+        }
+        for sample in &self.viewport_samples {
+            if !self
+                .surface(sample.surface.as_str())?
+                .kind()
+                .capabilities()
+                .scroll
+            {
+                return Err(EngineError::Field(format!(
+                    "{} does not support viewport samples",
+                    sample.surface
+                )));
+            }
+        }
+        for surface in &self.surfaces {
+            self.surface(surface.id().as_str())?;
+            if surface.is_personal()
+                && matches!(surface.kind(),SurfaceKind::WorldPanel(o) if o.scroll_scope()==Some(ScrollScope::Shared))
+            {
+                return Err(EngineError::Field(format!(
+                    "{} requires per-viewer scrolling or read-only display",
+                    surface.id().as_str()
+                )));
+            }
+        }
+        Ok(())
+    }
+}

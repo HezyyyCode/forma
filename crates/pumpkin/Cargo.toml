@@ -1,0 +1,31 @@
+[package]
+name = "forma-pumpkin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pumpkin server integration for Forma"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+forma-i18n.workspace = true
+bytes.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+forma.workspace = true
+forma-render.workspace = true
+forma-runtime.workspace = true
+forma-model.workspace = true
+thiserror.workspace = true
+pumpkin.workspace = true
+pumpkin-world.workspace = true
+pumpkin-data.workspace = true
+pumpkin-nbt.workspace = true
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+url.workspace = true
+uuid.workspace = true

@@ -1,0 +1,323 @@
+//! Runtime assets for native and offline previews.
+mod codec;
+
+use crate::PreviewError;
+use forma_assets::{Atlas, DENSITY, Glyph, GlyphIndex, GlyphPlacement, Ink};
+use forma_model::EngineError;
+use std::sync::Arc;
+
+// Native textures share atlas data. Packed textures inflate into their final storage.
+#[derive(Debug)]
+enum Pixels {
+    Shared(Arc<[u8]>),
+    Owned(Box<[u8]>),
+    Uniform(u8),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Samples<'a> {
+    Alpha(&'a [u8]),
+    Rgba(&'a [u8]),
+    Uniform(u8),
+}
+
+fn uniform(ink: &Ink) -> Option<u8> {
+    match ink {
+        Ink::Solid => Some(255),
+        Ink::Coverage(alpha) => Some(*alpha),
+        _ => None,
+    }
+}
+
+fn stored_size(glyph: &Glyph, density: u16, rgba: bool) -> usize {
+    usize::from(glyph.width * density)
+        * usize::from(glyph.texture_height() * density)
+        * if rgba { 4 } else { 1 }
+}
+
+#[derive(Debug)]
+pub(crate) struct Texture {
+    pub width: u16,
+    pub height: u16,
+    pub placement: GlyphPlacement,
+    pub density: u16,
+    rgba: bool,
+    pub advance: i32,
+    pixels: Pixels,
+}
+
+/// Decoded glyph index and sample textures for offline or native rasterization.
+#[derive(Debug)]
+pub struct PreviewBundle {
+    index: Arc<GlyphIndex>,
+    textures: Vec<Texture>,
+}
+
+impl PreviewBundle {
+    /// Stream the index and texture records into a compressed offline bundle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization or compression fails, or if the
+    /// uncompressed records exceed the decoder's 128 MiB limit.
+    pub fn encode(atlas: &Atlas) -> Result<Vec<u8>, EngineError> {
+        let index = atlas.index().encode()?;
+        let mut encoder = codec::Encoder::new();
+        let len = u32::try_from(index.len())
+            .map_err(|_| EngineError::Unavailable("preview index size overflow"))?;
+        encoder.write(&len.to_le_bytes())?;
+        encoder.write(&index)?;
+        drop(index);
+        let mut fill = Vec::new();
+        for glyph in atlas.glyphs() {
+            let density = atlas.density(glyph);
+            let is_rgba = glyph.ink.is_rgba();
+            encoder.write(&[density as u8 | if is_rgba { 0x80 } else { 0 }])?;
+            if let Some(value) = uniform(&glyph.ink) {
+                fill.clear();
+                fill.resize(usize::from(glyph.width) * usize::from(glyph.height), value);
+                fill.resize(stored_size(glyph, density, is_rgba), 0);
+                encoder.write(&fill)?;
+            } else if is_rgba {
+                encoder.write(&atlas.rgba(glyph))?;
+            } else {
+                encoder.write(&atlas.texture(glyph))?;
+            }
+        }
+        encoder.finish()
+    }
+
+    /// Share the atlas index and source textures with a native preview.
+    /// The bundle remains valid after the atlas is changed or dropped.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid atlas entries, glyph data or unavailable resources.
+    pub fn from_atlas(atlas: &Atlas) -> Result<Self, PreviewError> {
+        let index = atlas.shared_index();
+        let mut textures = Vec::with_capacity(atlas.glyphs().len());
+        for (glyph, (_, advance)) in atlas.glyphs().iter().zip(index.ordered()) {
+            let density = atlas.density(glyph);
+            let is_rgba = glyph.ink.is_rgba();
+            // The rasterizer reads the logical glyph height, excluding the
+            // extra transparent rows required by the packaged font format.
+            let pixels = match &glyph.ink {
+                Ink::Mask(data) | Ink::Dense(data) | Ink::Rgba(data) | Ink::DenseRgba(data) => {
+                    Pixels::Shared(Arc::clone(data))
+                }
+                Ink::Solid => Pixels::Uniform(255),
+                Ink::Coverage(value) => Pixels::Uniform(*value),
+                Ink::Sprite(_) | Ink::Hit | Ink::RoundEdge { .. } => {
+                    Pixels::Owned(atlas.texture(glyph).into_owned().into_boxed_slice())
+                }
+            };
+            textures.push(Texture {
+                width: glyph.width,
+                height: glyph.height,
+                placement: glyph.placement,
+                density,
+                rgba: is_rgba,
+                advance,
+                pixels,
+            });
+        }
+        Ok(Self { index, textures })
+    }
+
+    /// Load a compressed bundle without retaining the raw archive.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed records, trailing input and streams above 128 MiB
+    /// of uncompressed data.
+    pub fn decode(bundle: &[u8]) -> Result<Self, PreviewError> {
+        let mut decoder = codec::Decoder::new(bundle);
+        let index = Arc::new(GlyphIndex::decode(&decoder.index()?)?);
+        let mut scratch = Vec::new();
+        let ordered = index.ordered();
+        let mut textures = Vec::with_capacity(ordered.len());
+        for (glyph, advance) in ordered {
+            let mut tag = [0];
+            decoder.fill(&mut tag)?;
+            let [flags] = tag;
+            let is_rgba = (flags & 0x80) != 0;
+            let density = u16::from(flags & 0x7f);
+            if !matches!(density, 1 | DENSITY) {
+                return Err(PreviewError::InvalidBundle);
+            }
+            let size = stored_size(glyph, density, is_rgba);
+            let storage = if density == 1 && !is_rgba && uniform(&glyph.ink).is_some() {
+                // Preserve the actual payload even for a nonuniform external texture.
+                scratch.resize(size, 0);
+                decoder.fill(&mut scratch)?;
+                let logical = usize::from(glyph.width) * usize::from(glyph.height);
+                if scratch[..logical].iter().all(|&value| value == scratch[0]) {
+                    Pixels::Uniform(scratch[0])
+                } else {
+                    Pixels::Owned(std::mem::take(&mut scratch).into_boxed_slice())
+                }
+            } else {
+                let mut pixels = vec![0; size].into_boxed_slice();
+                decoder.fill(&mut pixels)?;
+                Pixels::Owned(pixels)
+            };
+            textures.push(Texture {
+                width: glyph.width,
+                height: glyph.height,
+                placement: glyph.placement,
+                density,
+                rgba: is_rgba,
+                advance,
+                pixels: storage,
+            });
+        }
+        decoder.finish()?;
+        Ok(Self { index, textures })
+    }
+
+    /// Borrow the glyph and text index used to render this bundle.
+    pub fn index(&self) -> &GlyphIndex {
+        &self.index
+    }
+
+    pub(crate) fn texture(&self, index: usize) -> Option<(&Texture, Samples<'_>)> {
+        let entry = self.textures.get(index)?;
+        let bytes = match &entry.pixels {
+            Pixels::Shared(data) => data.as_ref(),
+            Pixels::Owned(data) => data.as_ref(),
+            Pixels::Uniform(value) => return Some((entry, Samples::Uniform(*value))),
+        };
+        Some((
+            entry,
+            if entry.rgba {
+                Samples::Rgba(bytes)
+            } else {
+                Samples::Alpha(bytes)
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_texture_outlives_the_atlas_without_copying_its_pixels() {
+        let data: Arc<[u8]> = Arc::from([255, 90, 175, 210]);
+        let mut atlas = Atlas::default();
+        atlas
+            .intern(Glyph {
+                ink: Ink::Rgba(Arc::clone(&data)),
+                width: 1,
+                height: 1,
+                placement: GlyphPlacement::Flat(0),
+            })
+            .unwrap();
+        let direct = PreviewBundle::from_atlas(&atlas).unwrap();
+        let encoded = PreviewBundle::encode(&atlas).unwrap();
+        drop(atlas);
+        let (_, Samples::Rgba(native)) = direct.texture(0).unwrap() else {
+            unreachable!()
+        };
+        assert!(std::ptr::eq(native, data.as_ref()));
+        let decoded = PreviewBundle::decode(&encoded).unwrap();
+        let (_, Samples::Rgba(packed)) = decoded.texture(0).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(packed.len(), 7 * 4);
+        assert_eq!(&packed[..4], native);
+        assert!(packed[4..].iter().all(|&value| value == 0));
+    }
+
+    #[test]
+    fn index_and_samples_are_shared_until_an_atlas_mutation() {
+        let mut atlas = Atlas::default();
+        let data: Arc<[u8]> = Arc::from([80, 255]);
+        let glyph = Glyph {
+            ink: Ink::Mask(Arc::clone(&data)),
+            width: 2,
+            height: 1,
+            placement: GlyphPlacement::Flat(0),
+        };
+        let code = atlas.intern(glyph).unwrap();
+        atlas.transaction(|tx| tx.retain_sample(code)).unwrap();
+        let direct = PreviewBundle::from_atlas(&atlas).unwrap();
+        assert!(std::ptr::eq(atlas.index(), direct.index()));
+        let sample = direct.index().sample(code).unwrap();
+        let Some(forma_assets::SamplePixels::Alpha(stored)) = &sample.pixels else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(stored, &data));
+        atlas.transaction(|tx| tx.retain_sample(code)).unwrap();
+        assert!(std::ptr::eq(atlas.index(), direct.index()));
+        let extra = Glyph {
+            ink: Ink::Solid,
+            width: 3,
+            height: 4,
+            placement: GlyphPlacement::Flat(0),
+        };
+        let result = atlas.transaction(|tx| {
+            tx.intern(extra.clone())?;
+            Err::<(), _>(EngineError::InvalidState("rollback"))
+        });
+        assert!(result.is_err());
+        assert!(!atlas.index().contains(&extra));
+        atlas.intern(extra.clone()).unwrap();
+        assert!(atlas.index().contains(&extra));
+        assert!(!direct.index().contains(&extra));
+    }
+
+    #[test]
+    fn streaming_decoder_rejects_truncation_extra_records_and_oversized_headers() {
+        let atlas = Atlas::default();
+        let encoded = PreviewBundle::encode(&atlas).unwrap();
+        let mut raw = miniz_oxide::inflate::decompress_to_vec(&encoded).unwrap();
+        assert!(PreviewBundle::decode(&encoded).is_ok());
+        for end in [0, 1, encoded.len() / 2, encoded.len() - 1] {
+            assert!(PreviewBundle::decode(&encoded[..end]).is_err());
+        }
+        raw.push(0);
+        let compress = |raw: &[u8]| miniz_oxide::deflate::compress_to_vec(raw, 6);
+        assert!(PreviewBundle::decode(&compress(&raw)).is_err());
+        assert!(PreviewBundle::decode(&compress(&u32::MAX.to_le_bytes())).is_err());
+        let mut trailing = encoded;
+        trailing.extend_from_slice(&[0xde, 0xad]);
+        assert!(PreviewBundle::decode(&trailing).is_err());
+    }
+
+    #[test]
+    fn long_sample_runs_keep_the_wire_format_and_uniform_texture_padding() {
+        let mut atlas = Atlas::default();
+        let data: Arc<[u8]> = vec![91; 256 * 256].into();
+        let code = atlas
+            .intern(Glyph {
+                ink: Ink::Mask(Arc::clone(&data)),
+                width: 256,
+                height: 256,
+                placement: GlyphPlacement::Flat(0),
+            })
+            .unwrap();
+        atlas.transaction(|tx| tx.retain_sample(code)).unwrap();
+        atlas
+            .intern(Glyph {
+                ink: Ink::Coverage(88),
+                width: 3,
+                height: 1,
+                placement: GlyphPlacement::Flat(0),
+            })
+            .unwrap();
+        let encoded = PreviewBundle::encode(&atlas).unwrap();
+        let raw = miniz_oxide::inflate::decompress_to_vec(&encoded).unwrap();
+        let mut expected = vec![1, 88, 88, 88];
+        expected.resize(22, 0);
+        assert!(raw.ends_with(&expected));
+        let decoded = PreviewBundle::decode(&encoded).unwrap();
+        let sample = decoded.index().sample(code).unwrap();
+        assert_eq!(sample.pixels, Some(forma_assets::SamplePixels::Alpha(data)));
+        assert!(matches!(
+            decoded.texture(1).unwrap().1,
+            Samples::Uniform(88)
+        ));
+    }
+}

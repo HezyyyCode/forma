@@ -1,0 +1,360 @@
+use super::{FlatMetrics, Glyphs, Output, Pen, Stamp, StampKind, TILE_SIZES};
+use crate::GlyphStream;
+use forma_assets::{Atlas, Glyph, GlyphIndex, GlyphPlacement, GlyphTransaction, Ink, RunFont};
+use forma_model::{EngineError, Profile, Rect};
+use forma_scene::StaticBatch;
+
+/// Compile static drawing within an existing glyph transaction.
+///
+/// # Errors
+///
+/// Reports invalid primitives, failed allocations or exceeded rendering limits.
+pub fn compile_in(
+    atlas: &mut GlyphTransaction<'_>,
+    batch: StaticBatch<'_>,
+) -> Result<GlyphStream, EngineError> {
+    draw(Glyphs::Collect(atlas), batch, None, None)
+}
+
+/// Append coverage tiles and native stamps to a flat stream in row order.
+///
+/// # Errors
+///
+/// Rejects invalid tile geometry, missing glyphs or budget violations.
+pub fn append_rows(
+    index: &GlyphIndex,
+    profile: Profile,
+    stream: GlyphStream,
+    metrics: FlatMetrics,
+    rows: impl IntoIterator<Item = (Rect, u8, u32)>,
+    native: &[Stamp],
+) -> Result<GlyphStream, EngineError> {
+    append_rows_reusing(index, profile, stream, metrics, rows, native, None)
+}
+
+/// Append a flat overlay, sharing unchanged text with a previous frame.
+///
+/// # Errors
+///
+/// Returns an error for invalid tile geometry, missing glyphs or a budget violation.
+pub fn append_rows_reusing(
+    index: &GlyphIndex,
+    profile: Profile,
+    stream: GlyphStream,
+    metrics: FlatMetrics,
+    rows: impl IntoIterator<Item = (Rect, u8, u32)>,
+    native: &[Stamp],
+    previous: Option<&GlyphStream>,
+) -> Result<GlyphStream, EngineError> {
+    let mut output = Output {
+        stream,
+        ..Output::new(profile)
+    };
+    output.reuse(previous);
+    let stride = metrics.stride();
+    let mut current = 0;
+    let mut native = native.iter().peekable();
+    let mut tiles =
+        [[[[None; TILE_SIZES.len()]; TILE_SIZES.len()]; 4]; FlatMetrics::World.stride() as usize];
+    for (rect, alpha, color) in rows {
+        let top =
+            u16::try_from(rect.top).map_err(|_| EngineError::Field("flat tile position".into()))?;
+        let row = top / stride;
+        while let Some(stamp) =
+            native.next_if(|stamp| metrics.native_row(stamp.top, profile.height) < row)
+        {
+            emit_native(&mut output, profile, &mut current, metrics, stamp)?;
+        }
+        seek_row(&mut output, profile, &mut current, row)?;
+        let offset = top % stride;
+        let dimension = |value: i32| {
+            TILE_SIZES
+                .iter()
+                .position(|&length| i32::from(length) == value)
+                .ok_or_else(|| EngineError::Field("flat tile size".into()))
+        };
+        let coverage = match alpha {
+            64 => 0,
+            128 => 1,
+            192 => 2,
+            255 => 3,
+            _ => return Err(EngineError::Field("flat tile coverage".into())),
+        };
+        let cached = &mut tiles[usize::from(offset)][coverage][dimension(rect.width)?]
+            [dimension(rect.height)?];
+        let (code, advance) = if let Some(pair) = *cached {
+            pair
+        } else {
+            let pair = index.measure(&Glyph {
+                ink: if alpha == 255 {
+                    Ink::Solid
+                } else {
+                    Ink::Coverage(alpha)
+                },
+                width: rect.width as u16,
+                height: rect.height as u16,
+                placement: GlyphPlacement::Flat(offset),
+            })?;
+            *cached = Some(pair);
+            pair
+        };
+        output.seek(rect.left, color)?;
+        output.emit(code, color, advance)?;
+    }
+    for stamp in native {
+        emit_native(&mut output, profile, &mut current, metrics, stamp)?;
+    }
+    output.finish(profile.width.into())
+}
+
+fn seek_row(
+    output: &mut Output,
+    profile: Profile,
+    current: &mut u16,
+    row: u16,
+) -> Result<(), EngineError> {
+    if row > *current {
+        output.seek(profile.width.into(), 0xffffff)?;
+        for _ in *current..row {
+            output.emit('\n', 0xffffff, -output.stream.advance)?;
+        }
+        *current = row;
+    }
+    Ok(())
+}
+
+fn emit_native(
+    output: &mut Output,
+    profile: Profile,
+    current: &mut u16,
+    metrics: FlatMetrics,
+    stamp: &Stamp,
+) -> Result<(), EngineError> {
+    let row = metrics.native_row(stamp.top, profile.height);
+    seek_row(output, profile, current, row)?;
+    output.seek_with_font(stamp.left, stamp.color, stamp.font, Some(&stamp.kind))?;
+    output.emit_styled(
+        stamp.kind.clone(),
+        stamp.color,
+        stamp.font,
+        stamp.style,
+        stamp.advance,
+    )
+}
+
+/// Collect glyphs for a static batch in a new atlas transaction.
+///
+/// # Errors
+///
+/// Rolls back the batch on drawing, glyph allocation or budget errors.
+pub fn compile(atlas: &mut Atlas, batch: StaticBatch<'_>) -> Result<GlyphStream, EngineError> {
+    atlas.transaction(|atlas| compile_in(atlas, batch))
+}
+
+/// Render a static batch using only the packaged index.
+///
+/// # Errors
+///
+/// Reports missing glyphs, invalid placements or exceeded rendering limits.
+pub fn render(index: &GlyphIndex, batch: StaticBatch<'_>) -> Result<GlyphStream, EngineError> {
+    draw(Glyphs::Read(index), batch, None, None)
+}
+
+/// Compile a dialog prefix, optionally deferring native rows for a retained overlay.
+///
+/// # Errors
+///
+/// Reports drawing, allocation or budget failures.
+pub fn compile_dialog_base(
+    atlas: &mut GlyphTransaction<'_>,
+    batch: StaticBatch<'_>,
+    trace: Option<(Rect, &mut Vec<(usize, Stamp)>)>,
+    native: Option<&mut Vec<Stamp>>,
+) -> Result<GlyphStream, EngineError> {
+    draw(
+        Glyphs::Collect(atlas),
+        batch,
+        trace.map(|(area, stamps)| Trace {
+            stamps,
+            sample_area: Some(area),
+        }),
+        native,
+    )
+}
+
+/// Replay a dialog prefix with the same row and visibility policy as compilation.
+///
+/// # Errors
+///
+/// Reports invalid geometry, missing resources or budget violations.
+pub fn render_dialog_base(
+    index: &GlyphIndex,
+    batch: StaticBatch<'_>,
+    trace: Option<&mut Vec<(usize, Stamp)>>,
+    native: Option<&mut Vec<Stamp>>,
+) -> Result<GlyphStream, EngineError> {
+    draw(
+        Glyphs::Read(index),
+        batch,
+        trace.map(|stamps| Trace {
+            stamps,
+            sample_area: None,
+        }),
+        native,
+    )
+}
+
+struct Trace<'a> {
+    stamps: &'a mut Vec<(usize, Stamp)>,
+    sample_area: Option<Rect>,
+}
+
+fn prepare<'a, 'b>(
+    atlas: Glyphs<'a, 'b>,
+    batch: StaticBatch<'_>,
+    metrics: FlatMetrics,
+    trace: Option<&Trace<'_>>,
+) -> Result<Pen<'a, 'b>, EngineError> {
+    let profile = batch.profile();
+    if profile.width == 0 || profile.height == 0 || profile.line_width == 0 {
+        return Err(EngineError::Layout("invalid canvas".into()));
+    }
+    let mut pen = Pen::new(atlas, profile, None);
+    pen.flat_metrics = Some(metrics);
+    pen.output.trace = trace.map(|_| Vec::new());
+    if matches!(pen.atlas, Glyphs::Collect(_)) {
+        let sample_area = trace.and_then(|trace| trace.sample_area);
+        for item in batch.preload() {
+            pen.draw(item)?;
+            pen.output.stream = GlyphStream::default();
+            pen.output.text.clear();
+            pen.output.flat_rows.clear();
+            if let (Glyphs::Collect(atlas), Some(stamps)) = (&mut pen.atlas, &mut pen.output.trace)
+            {
+                if sample_area.is_some_and(|area| area.intersect(item.clip).is_some()) {
+                    for stamp in stamps.iter() {
+                        if matches!(stamp.font, RunFont::Ui | RunFont::Hud)
+                            && let StampKind::Char(code) = stamp.kind
+                        {
+                            atlas.retain_sample(code)?;
+                        }
+                    }
+                }
+                stamps.clear();
+            }
+        }
+    }
+    Ok(pen)
+}
+
+fn draw(
+    atlas: Glyphs<'_, '_>,
+    batch: StaticBatch<'_>,
+    mut trace: Option<Trace<'_>>,
+    native: Option<&mut Vec<Stamp>>,
+) -> Result<GlyphStream, EngineError> {
+    let mut pen = prepare(atlas, batch, FlatMetrics::Dialog, trace.as_ref())?;
+    for item in batch.items() {
+        pen.draw(item)?;
+        if let (Some(trace), Some(stamps)) = (&mut trace, &mut pen.output.trace) {
+            trace
+                .stamps
+                .extend(stamps.drain(..).map(|stamp| (item.node, stamp)));
+        }
+    }
+    // A component stream cannot move back up after a newline. Merge the
+    // prefix's native ink with retained rows before emitting any line breaks.
+    if let Some(native) = native {
+        native.extend(pen.output.flat_rows.drain(..).map(|entry| Stamp {
+            anchor: Default::default(),
+            left: entry.left,
+            top: entry.top,
+            kind: entry.kind,
+            advance: entry.advance,
+            color: entry.color,
+            font: entry.font,
+            style: entry.style,
+        }));
+    }
+    pen.output.finish(batch.profile().width.into())
+}
+
+/// Collect glyphs and split overlapping world content into depth planes.
+///
+/// # Errors
+///
+/// Reports invalid primitives, unavailable glyphs or exceeded rendering limits.
+pub fn compile_world(
+    atlas: &mut GlyphTransaction<'_>,
+    batch: StaticBatch<'_>,
+) -> Result<Vec<GlyphStream>, EngineError> {
+    planes(Glyphs::Collect(atlas), batch)
+}
+
+/// Render world depth planes in back-to-front order from a packaged index.
+///
+/// # Errors
+///
+/// Reports invalid placement, missing glyphs or budget violations.
+pub fn render_world(
+    index: &GlyphIndex,
+    batch: StaticBatch<'_>,
+) -> Result<Vec<GlyphStream>, EngineError> {
+    planes(Glyphs::Read(index), batch)
+}
+
+/// Java puts all glyphs of one TextDisplay on the same depth plane. Place
+/// each primitive just above the foremost ink it overlaps, preserving paint
+/// order while sharing one stream across disjoint controls.
+fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStream>, EngineError> {
+    let profile = batch.profile();
+    let mut pen = prepare(atlas, batch, FlatMetrics::World, None)?;
+    let mut planes: Vec<(Vec<Rect>, Output, bool)> = Vec::new();
+    for item in batch.items() {
+        let Some(area) = item
+            .bounds
+            .intersect(item.clip)
+            .and_then(|r| r.intersect(profile.bounds()))
+        else {
+            continue;
+        };
+        let native = matches!(
+            item.op,
+            forma_scene::DrawOp::NativeText { .. } | forma_scene::DrawOp::NativeAsset(_)
+        );
+        let area = if native {
+            let metrics = FlatMetrics::World;
+            Rect {
+                top: i32::from(metrics.native_row(item.bounds.top, profile.height))
+                    * i32::from(metrics.stride()),
+                ..area
+            }
+        } else {
+            area
+        };
+        let first = planes
+            .iter()
+            .rposition(|(occupied, _, _)| occupied.iter().any(|r| r.intersect(area).is_some()))
+            .map_or(0, |last| last + 1);
+        let depth = (first..planes.len())
+            .find(|&d| planes[d].2 == native)
+            .unwrap_or(planes.len());
+        if depth == planes.len() {
+            planes.push((Vec::new(), Output::new(profile), native));
+        }
+        let (occupied, output, _) = &mut planes[depth];
+        let before = output.stream.glyphs;
+        let before_rows = output.flat_rows.len();
+        std::mem::swap(&mut pen.output, output);
+        pen.draw(item)?;
+        std::mem::swap(&mut pen.output, output);
+        if output.stream.glyphs != before || output.flat_rows.len() != before_rows {
+            occupied.push(area);
+        }
+    }
+    planes
+        .into_iter()
+        .filter(|(occupied, _, _)| !occupied.is_empty())
+        .map(|(_, output, _)| output.finish(profile.width.into()))
+        .collect()
+}

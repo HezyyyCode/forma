@@ -1,0 +1,24 @@
+[package]
+name = "forma-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Frame composition and rendering for Forma"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+catalog = ["forma-assets/pack", "forma-layout/typography"]
+
+[dependencies]
+serde.workspace = true
+forma-assets.workspace = true
+forma-model.workspace = true
+forma-layout.workspace = true
+forma-scene.workspace = true
+forma-font-compiler.workspace = true
+forma-vector.workspace = true

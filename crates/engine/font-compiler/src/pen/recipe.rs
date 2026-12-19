@@ -1,0 +1,244 @@
+use super::{Glyphs, Pen};
+use crate::GlyphStyle;
+use forma_assets::{GlyphIndex, GlyphTransaction, RunFont, positioning::Material};
+use forma_model::{EngineError, NativeAsset, Profile, Rect};
+use forma_scene::Primitive;
+
+/// Ordered glyph placements that can be replayed with a new offset or clip.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GlyphRecipe(pub Vec<Stamp>);
+
+/// Content at a recorded glyph position.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StampKind {
+    /// Full logical canvas carried by a white 2×2 bitmap.
+    CanvasFill(char, u8),
+    /// A character interpreted by the stamp's font.
+    Char(char),
+    /// An ordinary client character with a measured subpixel position and advance.
+    Native {
+        /// Sanitized client text.
+        ch: char,
+        /// Fractional part of the horizontal origin.
+        phase: u16,
+        /// Advance in 1/65536 pixel units.
+        units: i32,
+    },
+    /// A native sprite or player head.
+    Asset(NativeAsset),
+}
+
+/// One positioned character or asset before stream assembly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    /// Viewport alignment of the containing overlay.
+    pub anchor: forma_model::Anchor,
+    /// Horizontal placement in logical pixels.
+    pub left: i32,
+    /// Vertical placement in logical pixels.
+    pub top: i32,
+    /// Character or client-rendered object.
+    pub kind: StampKind,
+    /// Horizontal pen movement after this stamp.
+    pub advance: i32,
+    /// RGB foreground or tint.
+    pub color: u32,
+    /// Font used to interpret the character.
+    pub font: RunFont,
+    /// Text decorations applied to the stamp.
+    pub style: GlyphStyle,
+}
+
+/// Records reusable placements while collecting or looking up glyphs.
+pub struct RecipeRecorder<'transaction, 'atlas>(Pen<'transaction, 'atlas>);
+
+impl<'transaction, 'atlas> RecipeRecorder<'transaction, 'atlas> {
+    fn new(glyphs: Glyphs<'transaction, 'atlas>, profile: Profile) -> Self {
+        Self(Pen::new(glyphs, profile, Some(GlyphRecipe::default())))
+    }
+    /// Record recipes and allocate missing glyphs in a transaction.
+    pub fn collect(atlas: &'transaction mut GlyphTransaction<'atlas>, profile: Profile) -> Self {
+        Self::new(Glyphs::Collect(atlas), profile)
+    }
+    /// Collect resources for an item without charging the visible stamp count.
+    ///
+    /// # Errors
+    ///
+    /// Reports drawing or glyph allocation failures during collection.
+    pub fn preload(&mut self, item: &Primitive, fixed: Option<Rect>) -> Result<(), EngineError> {
+        if matches!(self.0.atlas, Glyphs::Collect(_)) {
+            let stamps = std::mem::take(&mut self.0.output.stamps);
+            let items = std::slice::from_ref(item);
+            let result = match fixed {
+                Some(clip) => self.record_layer(items, clip, |_, _| {}),
+                None => self.record(items),
+            };
+            self.0.output.stamps = stamps;
+            result?;
+        }
+        Ok(())
+    }
+    /// Record an alternate drawing using the same resources and an independent stamp budget.
+    pub fn alternative<T>(&mut self, record: impl FnOnce(&mut Self) -> T) -> T {
+        let visible = std::mem::take(&mut self.0.output.stamps);
+        let result = record(self);
+        self.0.output.stamps = visible;
+        result
+    }
+    /// Read packaged glyphs and start the budget with `retained` existing stamps.
+    pub fn replacing(index: &'transaction GlyphIndex, profile: Profile, retained: usize) -> Self {
+        let mut recorder = Self::read(index, profile);
+        recorder.0.output.stamps = retained;
+        recorder
+    }
+    /// Return the number of stamps charged to the current recording budget.
+    pub fn stamps(&self) -> usize {
+        self.0.output.stamps
+    }
+    /// Move out the recorded stamps without resetting the budget or
+    /// releasing the recording buffer. Used for streaming composition.
+    pub fn drain(&mut self) -> impl Iterator<Item = Stamp> + '_ {
+        self.0
+            .recipe
+            .iter_mut()
+            .flat_map(|recipe| recipe.0.drain(..))
+    }
+    /// Record using only resources available in a packaged index.
+    pub fn read(index: &'transaction GlyphIndex, profile: Profile) -> Self {
+        Self::new(Glyphs::Read(index), profile)
+    }
+    /// Borrow the active transaction or runtime index.
+    pub fn index(&self) -> &GlyphIndex {
+        match &self.0.atlas {
+            Glyphs::Collect(atlas) => atlas.index(),
+            Glyphs::Read(index) => index,
+        }
+    }
+    /// Prepare coverage tiles for compositing with a client effect.
+    ///
+    /// # Errors
+    ///
+    /// Reports unavailable materials or failed tile allocation.
+    pub fn prepare_composition(
+        &mut self,
+        options: forma_model::PaintOptions,
+    ) -> Result<(), EngineError> {
+        if let Glyphs::Collect(atlas) = &mut self.0.atlas {
+            let tag = atlas.material(Material {
+                effect: options.effect,
+                fit: options.fit,
+                ..Material::default()
+            })?;
+            self.0.prepare_vector_tiles(tag)?;
+        }
+        Ok(())
+    }
+    /// Emit coverage tiles for a colored rectangle.
+    ///
+    /// # Errors
+    ///
+    /// Reports unavailable materials, missing tiles or exceeded stamp limits.
+    pub fn coverage(
+        &mut self,
+        bounds: Rect,
+        color: u32,
+        alpha: u8,
+        options: forma_model::PaintOptions,
+    ) -> Result<(), EngineError> {
+        self.0.material = Some(self.index().material(Material {
+            effect: options.effect,
+            fit: options.fit,
+            ..Material::default()
+        })?);
+        self.0.output.anchor = options.anchor;
+        self.0.tiles(bounds, color, alpha)
+    }
+    /// Record a clipped layer and report each primitive's nonempty stamp range.
+    ///
+    /// # Errors
+    ///
+    /// Reports failed drawing, sample retention, glyph allocation or budget checks.
+    pub fn record_layer(
+        &mut self,
+        items: &[Primitive],
+        fixed: Rect,
+        mut recorded: impl FnMut(&Primitive, std::ops::Range<usize>),
+    ) -> Result<GlyphRecipe, EngineError> {
+        if let Glyphs::Collect(atlas) = &mut self.0.atlas {
+            let tag = atlas.material(Material {
+                clip: fixed,
+                ..Material::default()
+            })?;
+            if items
+                .iter()
+                .any(|item| matches!(item.op, forma_scene::DrawOp::Vector { .. }))
+            {
+                self.0.prepare_vector_tiles(tag)?;
+            } else {
+                self.0.prepare_tiles(tag)?;
+            }
+        }
+        self.0.retained = Some(fixed);
+        let base = self.stamps();
+        let result = items.iter().try_for_each(|item| {
+            let start = self.stamps();
+            self.0.draw(item)?;
+            let end = self.stamps();
+            if start < end {
+                recorded(item, start - base..end - base);
+            }
+            Ok::<_, EngineError>(())
+        });
+        self.0.retained = None;
+        result?;
+        let recipe = self.take_recipe()?;
+        if let Glyphs::Collect(atlas) = &mut self.0.atlas {
+            for stamp in &recipe.0 {
+                if matches!(stamp.font, RunFont::Ui | RunFont::Hud)
+                    && let StampKind::Char(code) = stamp.kind
+                {
+                    atlas.retain_sample(code)?;
+                }
+            }
+        }
+        Ok(recipe)
+    }
+    /// Record vector commands with an additional transform and explicit clipping.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid geometry, missing resources or exceeded drawing limits.
+    pub fn record_vector_transformed(
+        &mut self,
+        items: &[Primitive],
+        clip: Rect,
+        fixed: Rect,
+        extra_transform: forma_model::Affine2,
+    ) -> Result<GlyphRecipe, EngineError> {
+        self.0.retained = Some(fixed);
+        self.0.clip_override = Some(clip);
+        self.0.transform = extra_transform;
+        let result = items.iter().try_for_each(|item| self.0.draw(item));
+        self.0.transform = forma_model::Affine2::IDENTITY;
+        self.0.clip_override = None;
+        self.0.retained = None;
+        result?;
+        self.take_recipe()
+    }
+    /// Record an ordered list of primitives as a reusable recipe.
+    ///
+    /// # Errors
+    ///
+    /// Propagates drawing, glyph lookup and stamp budget failures.
+    pub fn record(&mut self, items: &[Primitive]) -> Result<GlyphRecipe, EngineError> {
+        for item in items {
+            self.0.draw(item)?;
+        }
+        self.take_recipe()
+    }
+    fn take_recipe(&mut self) -> Result<GlyphRecipe, EngineError> {
+        Ok(std::mem::take(self.0.recipe.as_mut().ok_or(
+            EngineError::InvalidState("missing glyph recipe"),
+        )?))
+    }
+}

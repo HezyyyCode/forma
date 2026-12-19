@@ -1,0 +1,62 @@
+//! Common imports for application views and message handling.
+//!
+//! Use `use forma::prelude::*;` in your application modules. Start with a
+//! function returning [`View`] for interactive content or [`Visual`] for a HUD.
+//! A [`Program`] registers each surface and routes messages to one update function.
+//!
+//! # Compose a component
+//!
+//! A child can emit a plain value. The parent uses [`View::map`] to attach
+//! application context and [`View::key`] to keep identity stable across reordering.
+//!
+//! ```
+//! use forma::prelude::*;
+//!
+//! enum Msg { Mute(u8, bool) }
+//!
+//! fn channel(id: u8, name: &str, muted: bool) -> View<'_, Msg> {
+//!     switch(name, muted, |value| value)
+//!         .key(id)
+//!         .map(move |value| Msg::Mute(id, value))
+//! }
+//!
+//! let mixer = row([channel(1, "Music", false), channel(2, "Voice", true)]);
+//! let frame = mixer.resolve(&Theme::dark())?;
+//! assert_eq!(frame.tree().children.len(), 2);
+//! # Ok::<(), EngineError>(())
+//! ```
+//!
+//! Use [`crate::drawing`] for owned nodes and rendering primitives.
+pub use crate::theme::{
+    ButtonStyle, ButtonVariant, CheckboxStyle, ControlSize, LabelStyle, ModalStyle, PaintPatch,
+    PartStyle, ProgressBarStyle, ProgressRingStyle, Scrim, ScrollBarStyle, SliderStyle,
+    SwitchStyle, TextStyle, ThemeId, ThemePreferences,
+};
+pub use forma_model::{
+    Accessibility, Activation, Affine2, Align, Animation, AnimationCommand, AnimationId,
+    AnimationOutcome, Availability, Axis, Background, Capabilities, Color, Control, Corners,
+    Cursor, CursorIcon, CursorPalette, CursorSize, CursorStyle, Decay, Direction, DragEvent,
+    DragPhase, Easing, EngineError, Font, FormField, FormValue, FormValues, Gap, ImageRef, Input,
+    Insets, Interpolation, Modifiers, Motion, MotionProperty, MotionSettings, MouseButton,
+    NativeAsset, NativeForm, NodeId, PlayerProfile, PointerSettings, Position, Profile, Progress,
+    Rect, Rgba, RichText, Role, ScrollAlign, ScrollAnchor, ScrollAxis, ScrollBehavior,
+    ScrollFollow, ScrollInput, ScrollPosition, ScrollRequest, ScrollSource, ScrollTarget,
+    Selection, SelectionChange, SelectionMode, Shape, Shortcut, Size, Spring, StaticLayerRef,
+    TextAlign, TextSpan, Theme, ThemeLayer, ThumbAxis, Tone, Typography, ValuePaint, ValueShape,
+    View, ViewportFit, VirtualList, VirtualWindow, Visual, ZLayer,
+};
+pub use forma_render::{Anchor, HudPlacement, motion::MotionPolicy};
+pub use forma_runtime::{
+    Command, ConnectionId, Effects, MountId, NativeDialogMode, PlayerId, Program, ScrollScope,
+    Session, SessionDiagnostic, SessionId, Store, SurfaceId, SurfaceKind, SurfaceSpec,
+    UpdateContext, UpdateSource, Viewer, WorldPanelOptions,
+};
+pub use forma_widgets::{
+    accordion, alert, avatar, badge, button, canvas, card, checkbox, column, context_menu, divider,
+    flow, grid, icon, icon_button, image, item_grid, item_slot, list, loading, menu, modal, panel,
+    popover, progress_bar, progress_ring, radio_group, row, scroll_bar, scroll_indicator,
+    scroll_view, segmented_control, select, slider, spacer, split_pane, stack, static_layer,
+    stepper, switch, table, tabs, text, toast, toggle_button, tooltip, tree, virtual_list,
+};
+
+pub use forma_i18n::{Catalog, LayoutDirection, LocalePreference, Localizer, catalog};

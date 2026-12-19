@@ -1,0 +1,22 @@
+[package]
+name = "forma-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Forma"]
+description = "Shared Forma runtime for Pumpkin"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+forma-pumpkin.workspace = true
+pumpkin.workspace = true
+pumpkin-api-macros.workspace = true
+tokio.workspace = true

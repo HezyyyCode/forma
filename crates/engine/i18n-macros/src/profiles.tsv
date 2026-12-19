@@ -1,0 +1,160 @@
+af ff prg szl	Latn	ltr	0123456789	 	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+agq dyo ewo kea ksf nmg tzm uz yav	Latn	ltr	0123456789	 	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+ak	Latn	ltr	0123456789	,	.	-	3	1	#%	{y}/{m}/{d}	{h}:{i} AN	{h}:{i} ANW
+am	Ethi	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} ጥዋት	{h}:{i} ከሰዓት
+ar ar-AE	Arab	rtl	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} ص	{h}:{i} م
+ar-DZ ar-TN	Arab	rtl	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{h}:{i} ص	{h}:{i} م
+ar-EG ar-IQ ar-JO ar-LB ar-SA ar-SY ars	Arab	rtl	٠١٢٣٤٥٦٧٨٩	٬	٫	-	3	1	#٪	{d}/{m}/{y}	{h}:{i} ص	{h}:{i} م
+ar-MA	Arab	rtl	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+as	Beng	ltr	০১২৩৪৫৬৭৮৯	,	.	-	2	1	#%	{d}-{m}-{y}	পূৰ্বাহ্ন {h}.{i}	অপৰাহ্ন {h}.{i}
+asa bez bm cgg cy dav ebu en-GB en-IE ga gd guz ig jmc kam kde ki kln ksb lg luo luy mas mer mt nd nyn pcm rof rwk saq sbp sw teo vun xog	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+ast fur kgp ln lu mgh mua nl-BE nnh pt pt-BR sc scn sw-CD vi yrl	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+az is	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+az-Arab	Arab	rtl	0123456789	.	,	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+ba	Cyrl	ltr	0123456789	 	.	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+bas br dua	Latn	ltr	0123456789	 	,	-	3	1	# %	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+be	Cyrl	ltr	0123456789	 	,	-	3	0	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+bem	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} uluchelo	{h}:{i} akasuba
+bg	Cyrl	ltr	0123456789	 	,	-	3	0	#%	{d}.{m}.{y} г.	{H}:{i}	{H}:{i}
+bgc bho raj	Deva	ltr	०१२३४५६७८९	,	.	-	3	1	#%	{y}-{m}-{d}	{h}:{i} AM	{h}:{i} PM
+blo	Latn	ltr	0123456789	 	,	-	3	1	% #	{m}/{d}/{y}	{H}:{i}	{H}:{i}
+bn bn-IN	Beng	ltr	০১২৩৪৫৬৭৮৯	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+bo	Tibt	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+brx	Deva	ltr	0123456789	,	.	-	2	1	#%	{d}-{m}-{y}	फुं नि {h}:{i}	बेलासे नि {h}:{i}
+bs	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}. {m}. {y}.	{H}:{i}	{H}:{i}
+bua	Cyrl	ltr	0123456789	 	,	-	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ca gl rn	Latn	ltr	0123456789	.	,	-	3	1	# %	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+ccp	Cakm	ltr	𑄶𑄷𑄸𑄹𑄺𑄻𑄼𑄽𑄾𑄿	,	.	-	4	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+ce	Cyrl	ltr	0123456789	,	.	-	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ceb en en-US fil	Latn	ltr	0123456789	,	.	-	3	1	#%	{m}/{d}/{y}	{h}:{i} AM	{h}:{i} PM
+chr	Cher	ltr	0123456789	,	.	-	3	1	#%	{m}/{d}/{y}	{h}:{i} ᏌᎾᎴ	{h}:{i} ᏒᎯᏱᎢ
+ckb	Arab	rtl	٠١٢٣٤٥٦٧٨٩	٬	٫	-	3	1	# ٪	{y}-{m}-{d}	{h}:{i} ب.ن	{h}:{i} د.ن
+cs sk	Latn	ltr	0123456789	 	,	-	3	1	# %	{d}. {m}. {y}	{H}:{i}	{H}:{i}
+csw	Cans	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{h}:{i} ᐊᒼ	{h}:{i} ᐲᒼ
+cv	Cyrl	ltr	0123456789	 	,	-	3	1	# %	{y}.{m}.{d}	{H}:{i}	{H}:{i}
+da	Latn	ltr	0123456789	.	,	-	3	1	# %	{d}.{m}.{y}	{H}.{i}	{H}.{i}
+de dsb lb ro	Latn	ltr	0123456789	.	,	-	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+de-AT tk	Latn	ltr	0123456789	 	,	-	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+de-CH	Latn	ltr	0123456789	'	.	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+dje twq	Latn	ltr	0123456789	 	.	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+doi	Deva	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} सवेर	{h}:{i} स’ञ
+dz	Tibt	ltr	༠༡༢༣༤༥༦༧༨༩	,	.	-	2	1	# %	{y}-{m}-{d}	ཆུ་ཚོད་ {h} སྐར་མ་ {i} སྔ་ཆ་	ཆུ་ཚོད་ {h} སྐར་མ་ {i} ཕྱི་ཆ་
+ee	Latn	ltr	0123456789	,	.	-	3	0	#%	{m}/{d}/{y}	ŋdi ga {h}:{i}	ɣetrɔ ga {h}:{i}
+el	Grek	ltr	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{h}:{i} π.μ.	{h}:{i} μ.μ.
+en-AU en-NZ	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} am	{h}:{i} pm
+en-CA	Latn	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{h}:{i} a.m.	{h}:{i} p.m.
+en-IN kxv	Latn	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} am	{h}:{i} pm
+en-ZA	Latn	ltr	0123456789	 	,	-	3	1	#%	{y}/{m}/{d}	{H}:{i}	{H}:{i}
+eo	Latn	ltr	0123456789	 	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+es	Latn	ltr	0123456789	.	,	-	3	0	# %	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+es-419 es-MX es-US	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} a.m.	{h}:{i} p.m.
+es-AR es-CO	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{h}:{i} a. m.	{h}:{i} p. m.
+es-CL	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}-{m}-{y}	{h}:{i} a. m.	{h}:{i} p. m.
+es-PE	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} a. m.	{h}:{i} p. m.
+et	Latn	ltr	0123456789	 	,	−	3	0	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+eu	Latn	ltr	0123456789	.	,	−	3	1	% #	{y}/{m}/{d}	{H}:{i}	{H}:{i}
+fa	Arab	rtl	۰۱۲۳۴۵۶۷۸۹	٬	٫	−	3	1	#٪	{y}/{m}/{d}	{H}:{i}	{H}:{i}
+fa-AF	Arab	rtl	۰۱۲۳۴۵۶۷۸۹	٬	٫	−	3	1	#٪	{m}/{d}/{y}	{H}:{i}	{H}:{i}
+fi	Latn	ltr	0123456789	 	,	−	3	1	# %	{d}.{m}.{y}	{H}.{i}	{H}.{i}
+fo	Latn	ltr	0123456789	.	,	−	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+fr fr-BE	Latn	ltr	0123456789	 	,	-	3	1	# %	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+fr-CA	Latn	ltr	0123456789	 	,	-	3	1	# %	{y}-{m}-{d}	{H} h {i}	{H} h {i}
+fr-CH	Latn	ltr	0123456789	'	,	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+fy jv nl wo	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}-{m}-{y}	{H}:{i}	{H}:{i}
+gaa	Latn	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{h}:{i} AM	{h}:{i} PM
+gsw	Latn	ltr	0123456789	'	.	−	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+gu	Gujr	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+gv ha kw mg nso sn st zu	Latn	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+haw	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+he	Hebr	rtl	0123456789	,	.	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+hi hi-IN	Deva	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} am	{h}:{i} pm
+hr	Latn	ltr	0123456789	.	,	−	3	1	# %	{d}. {m}. {y}.	{H}:{i}	{H}:{i}
+hsb	Latn	ltr	0123456789	.	,	-	3	1	# %	{d}.{m}.{y}	{H}:{i} hodź.	{H}:{i} hodź.
+hu	Latn	ltr	0123456789	 	,	-	3	0	#%	{y}. {m}. {d}.	{H}:{i}	{H}:{i}
+hy	Armn	ltr	0123456789	 	,	-	3	0	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+ia	Latn	ltr	0123456789	.	,	-	3	0	#%	{d}-{m}-{y}	{H}:{i}	{H}:{i}
+id su	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{H}.{i}	{H}.{i}
+ie lv pl	Latn	ltr	0123456789	 	,	-	3	0	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+ii	Yiii	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+it	Latn	ltr	0123456789	.	,	-	3	0	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+it-CH	Latn	ltr	0123456789	'	.	-	3	0	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+ja	Jpan	ltr	0123456789	,	.	-	3	1	#%	{y}/{m}/{d}	{H}:{i}	{H}:{i}
+jgo lij pms rw seh sg vmw	Latn	ltr	0123456789	.	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ka	Geor	ltr	0123456789	 	,	-	3	0	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+kab	Latn	ltr	0123456789	 	,	-	3	1	#%	{y}-{m}-{d}	{h}:{i} n tufat	{h}:{i} n tmeddit
+khq mfe ses	Latn	ltr	0123456789	 	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+kk os uk	Cyrl	ltr	0123456789	 	,	-	3	1	#%	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+kkj	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}/{m} {y}	{H}:{i}	{H}:{i}
+kl	Latn	ltr	0123456789	.	,	-	3	1	# %	{y}-{m}-{d}	{H}.{i}	{H}.{i}
+km	Khmr	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+kn	Knda	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+ko	Kore	ltr	0123456789	,	.	-	3	1	#%	{y}. {m}. {d}.	오전 {h}:{i}	오후 {h}:{i}
+kok	Deva	ltr	0123456789	,	.	-	2	1	#%	{d}-{m}-{y}	{h}:{i} AM	{h}:{i} PM
+ks	Arab	rtl	۰۱۲۳۴۵۶۷۸۹	٬	٫	-	3	1	#٪	{m}/{d}/{y}	{h}:{i} AM	{h}:{i} PM
+ks-Deva	Deva	ltr	0123456789	,	.	-	3	1	#%	{m}/{d}/{y}	AM {h}:{i}	PM {h}:{i}
+ksh lt se sv	Latn	ltr	0123456789	 	,	−	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ku tr	Latn	ltr	0123456789	.	,	-	3	1	%#	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+ky	Cyrl	ltr	0123456789	 	,	-	3	1	#%	{y}-{d}-{m}	{H}:{i}	{H}:{i}
+lmo wae	Latn	ltr	0123456789	'	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+lo	Laoo	ltr	0123456789	.	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+lrc mzn ps uz-Arab	Arab	rtl	۰۱۲۳۴۵۶۷۸۹	٬	٫	-	3	1	#٪	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+mai	Deva	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} भोर	{h}:{i} सांझ
+mi	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}-{m}-{y}	{h}:{i} AM	{h}:{i} PM
+mk	Cyrl	ltr	0123456789	.	,	-	3	1	# %	{d}.{m}.{y} г.	{H}:{i}	{H}:{i}
+ml	Mlym	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+mn	Cyrl	ltr	0123456789	,	.	-	3	1	#%	{y}.{m}.{d}	{H}:{i}	{H}:{i}
+mni	Beng	ltr	০১২৩৪৫৬৭৮৯	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} নুমাং	{h}:{i} PM
+mr sa	Deva	ltr	०१२३४५६७८९	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+ms	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} PG	{h}:{i} PTG
+my	Mymr	ltr	၀၁၂၃၄၅၆၇၈၉	,	.	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+naq	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} ǁgoagas	{h}:{i} ǃuias
+nb nn no	Latn	ltr	0123456789	 	,	−	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+nds	Latn	ltr	0123456789	.	,	-	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ne	Deva	ltr	०१२३४५६७८९	,	.	-	2	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+nqo	Nkoo	rtl	߀߁߂߃߄߅߆߇߈߉	،	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+nus	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} RW	{h}:{i} TŊ
+oc	Latn	ltr	0123456789	 	,	-	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+om	Latn	ltr	0123456789	,	.	-	3	1	#%	{m}/{d}/{y}	{h}:{i} WD	{h}:{i} WB
+or	Orya	ltr	0123456789	,	.	-	2	1	#%	{m}/{d}/{y}	{h}:{i} AM	{h}:{i} PM
+pa	Guru	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+pa-Arab	Arab	rtl	۰۱۲۳۴۵۶۷۸۹	٬	٫	-	3	1	#٪	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+pt-PT	Latn	ltr	0123456789	 	,	-	3	0	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+qu	Latn	ltr	0123456789	,	.	-	3	1	# %	{d}-{m}-{y}	{h}:{i} a.m.	{h}:{i} p.m.
+rm	Latn	ltr	0123456789	 	,	-	3	1	#%	{d}-{m}-{y}	{H}:{i}	{H}:{i}
+ru tt	Cyrl	ltr	0123456789	 	,	-	3	1	# %	{d}.{m}.{y}	{H}:{i}	{H}:{i}
+sah	Cyrl	ltr	0123456789	 	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+sat	Olck	ltr	᱐᱑᱒᱓᱔᱕᱖᱗᱘᱙	,	.	-	3	1	#%	{y}-{m}-{d}	{h}:{i} AM	{h}:{i} PM
+sd	Arab	rtl	٠١٢٣٤٥٦٧٨٩	٬	.	-	3	1	#٪	{y}-{m}-{d}	{h}:{i} صبح	{h}:{i} شام
+shi	Tfng	ltr	0123456789	 	,	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+shn	Mymr	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+si	Sinh	ltr	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}.{i}	{H}.{i}
+sl	Latn	ltr	0123456789	.	,	−	3	0	# %	{d}. {m}. {y}	{H}:{i}	{H}:{i}
+smn	Latn	ltr	0123456789	 	,	-	3	1	# %	{d}.{m}.{y}	{H}.{i}	{H}.{i}
+so	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} GH	{h}:{i} GD
+sq	Latn	ltr	0123456789	 	,	-	3	0	#%	{d}.{m}.{y}	{h}:{i} p.d.	{h}:{i} m.d.
+sr sr-Cyrl	Cyrl	ltr	0123456789	.	,	-	3	1	#%	{d}.{m}.{y}.	{H}:{i}	{H}:{i}
+sr-Latn sr-ME	Latn	ltr	0123456789	.	,	-	3	1	#%	{d}.{m}.{y}.	{H}:{i}	{H}:{i}
+syr	Syrc	rtl	0123456789	,	.	-	3	1	#%	{d}-{m}-{y}	{h}:{i} ܏ܩܛ‌	{h}:{i} ܏ܒܛ‌
+ta	Taml	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+te	Telu	ltr	0123456789	,	.	-	2	1	#%	{d}-{m}-{y}	{h}:{i} AM	{h}:{i} PM
+tg	Cyrl	ltr	0123456789	 	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+th	Thai	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+ti	Ethi	ltr	0123456789	,	.	-	3	1	#%	{m}/{d}/{y}	{h}:{i} ቅ.ቀ.	{h}:{i} ድ.ቀ.
+tn	Latn	ltr	0123456789	'	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+to	Latn	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} HH	{h}:{i} EA
+tok	Latn	ltr	0123456789	 	,	-	2	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+tyv	Cyrl	ltr	0123456789	 	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ug	Arab	rtl	0123456789	,	.	-	3	1	#%	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+ur	Arab	rtl	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+vai	Vaii	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{h}:{i} AM	{h}:{i} PM
+vec	Latn	ltr	0123456789	 	,	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+xh	Latn	ltr	0123456789	 	.	-	3	1	#%	{m}/{d}/{y}	{H}:{i}	{H}:{i}
+xnr	Deva	ltr	0123456789	,	.	-	2	1	#%	{d}/{m}/{y}	{h}:{i} भ्यागा	{h}:{i} दपेहरा/संजा
+yi	Hebr	rtl	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	{H}:{i}	{H}:{i}
+yo	Latn	ltr	0123456789	,	.	-	3	1	#%	{d} {m} {y}	{H}:{i}	{H}:{i}
+yue	Hant	ltr	0123456789	,	.	-	3	1	#%	{y}/{m}/{d}	上晝{h}:{i}	下晝{h}:{i}
+zgh	Tfng	ltr	0123456789	 	,	-	3	1	# %	{y}-{m}-{d}	{H}:{i}	{H}:{i}
+zh zh-CN zh-Hans	Hans	ltr	0123456789	,	.	-	3	1	#%	{y}/{m}/{d}	{H}:{i}	{H}:{i}
+zh-HK zh-Hant-HK zh-MO	Hant	ltr	0123456789	,	.	-	3	1	#%	{d}/{m}/{y}	上午{h}:{i}	下午{h}:{i}
+zh-Hant zh-Hant-TW zh-TW	Hant	ltr	0123456789	,	.	-	3	1	#%	{y}/{m}/{d}	上午{h}:{i}	下午{h}:{i}
+zh-SG	Hans	ltr	0123456789	,	.	-	3	1	#%	{y}年{m}月{d}日	上午{h}:{i}	下午{h}:{i}

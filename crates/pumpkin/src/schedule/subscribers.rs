@@ -1,0 +1,133 @@
+//! A pending render often has just one waiter. Store that key inline until
+//! another mount joins the same model or job.
+use super::{Inbox, sparse};
+use crate::{Key, lock};
+use rustc_hash::FxHashSet;
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+pub(super) enum Members {
+    #[default]
+    Empty,
+    One(Key),
+    Many(FxHashSet<Key>),
+}
+
+impl Members {
+    fn insert(&mut self, key: Key) {
+        match self {
+            Self::Empty => *self = Self::One(key),
+            Self::One(first) => {
+                if *first != key {
+                    *self = Self::Many([*first, key].into_iter().collect());
+                }
+            }
+            Self::Many(keys) => {
+                keys.insert(key);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: Key) {
+        match self {
+            Self::Empty => {}
+            Self::One(first) => {
+                if *first == key {
+                    *self = Self::Empty;
+                }
+            }
+            Self::Many(keys) => {
+                keys.remove(&key);
+                if keys.len() == 1 {
+                    if let Some(&last) = keys.iter().next() {
+                        *self = Self::One(last);
+                    }
+                } else if sparse(keys.len(), keys.capacity()) {
+                    keys.shrink_to_fit();
+                }
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Many(keys) => keys.len(),
+        }
+    }
+
+    pub fn for_each(&self, mut visit: impl FnMut(Key)) {
+        match self {
+            Self::Empty => {}
+            Self::One(key) => visit(*key),
+            Self::Many(keys) => keys.iter().copied().for_each(visit),
+        }
+    }
+}
+
+/// Dropping a mount or abandoning a pending frame removes its wake-up.
+pub(crate) struct Subscription {
+    group: Arc<Subscribers>,
+    key: Key,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut keys = lock(&self.group.keys);
+        keys.remove(self.key);
+        if matches!(*keys, Members::Empty) {
+            self.group.waiting.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// One notification per model or pending job. Expand to live keys only
+/// when draining a tick, regardless of how many writes preceded it.
+pub(crate) struct Subscribers {
+    inbox: Weak<Inbox>,
+    pub(super) keys: Mutex<Members>,
+    // Published under the key lock. Workers only need to know whether
+    // there are waiters. The tick still reads the live set under its lock.
+    waiting: AtomicBool,
+}
+impl Subscribers {
+    pub fn new(inbox: &Arc<Inbox>) -> Self {
+        Self {
+            inbox: Arc::downgrade(inbox),
+            keys: Mutex::default(),
+            waiting: AtomicBool::new(false),
+        }
+    }
+    pub fn belongs_to(&self, inbox: &Arc<Inbox>) -> bool {
+        self.inbox.as_ptr() == Arc::as_ptr(inbox)
+    }
+    pub fn subscribe(self: &Arc<Self>, key: Key) -> Subscription {
+        let mut keys = lock(&self.keys);
+        keys.insert(key);
+        if keys.len() == 1 {
+            self.waiting.store(true, Ordering::Release);
+        }
+        Subscription {
+            group: Arc::clone(self),
+            key,
+        }
+    }
+    pub fn wake(self: &Arc<Self>) {
+        if self.waiting.load(Ordering::Acquire) {
+            self.invalidate();
+        }
+    }
+    pub fn invalidate(self: &Arc<Self>) -> bool {
+        let Some(inbox) = self.inbox.upgrade() else {
+            return false;
+        };
+        lock(&inbox.0)
+            .dirty
+            .entry(Arc::as_ptr(self) as usize)
+            .or_insert_with(|| Arc::downgrade(self));
+        true
+    }
+}

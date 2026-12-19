@@ -1,0 +1,18 @@
+# Cargo and distribution outputs
+target/
+/dist/
+
+# Local tools, task logs and credentials
+/.pi/
+/.agents/
+/.codex/
+/.aws/
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

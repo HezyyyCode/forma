@@ -1,0 +1,18 @@
+[package]
+name = "forma-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "UI declarations, themes and bindings for Forma"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+forma-i18n.workspace = true
+hashbrown.workspace = true
+serde = { workspace = true, features = ["rc"] }
+thiserror.workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "forma-localization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Forma localization and right-to-left layout example"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+forma = { workspace = true, features = ["preview-build"] }
+forma-tools.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+forma = { workspace = true, features = ["preview-wasm"] }
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+wasmparser.workspace = true
+serde_json.workspace = true

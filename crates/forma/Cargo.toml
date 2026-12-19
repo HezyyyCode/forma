@@ -1,0 +1,37 @@
+[package]
+name = "forma"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Declarative Minecraft UI for Pumpkin plugins"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+pack = ["forma-layout/typography", "forma-assets/pack"]
+preview = ["dep:forma-preview"]
+preview-build = ["preview", "forma-preview/build"]
+preview-server = ["preview-build", "forma-preview/server"]
+preview-wasm = ["preview", "forma-preview/wasm"]
+
+[dependencies]
+forma-i18n.workspace = true
+forma-assets.workspace = true
+forma-font-compiler.workspace = true
+forma-layout.workspace = true
+forma-render.workspace = true
+forma-runtime.workspace = true
+forma-model.workspace = true
+forma-preview = { workspace = true, optional = true }
+forma-scene.workspace = true
+forma-vector = { workspace = true, features = ["svg"] }
+forma-widgets.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+forma-layout = { workspace = true, features = ["typography"] }
+serde_json.workspace = true

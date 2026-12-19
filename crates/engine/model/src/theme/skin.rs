@@ -1,0 +1,423 @@
+//! Layout-independent, resolved paint changes for interactive parts.
+use crate::{
+    Background, Border, Color, ImageSource, Node, Paint, Rgba, Shadow, Style, TextRun, Theme,
+};
+use std::sync::Arc;
+
+/// A semantic role or an explicit RGB value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorValue {
+    /// Look up the role in the current scope.
+    Role(Color),
+    /// Fixed RGB.
+    Rgb(u32),
+}
+impl From<Color> for ColorValue {
+    fn from(c: Color) -> Self {
+        Self::Role(c)
+    }
+}
+impl From<u32> for ColorValue {
+    fn from(c: u32) -> Self {
+        Self::Rgb(c)
+    }
+}
+impl ColorValue {
+    /// Resolve to 24-bit RGB.
+    pub fn resolve(self, theme: &Theme) -> u32 {
+        match self {
+            Self::Role(c) => theme.color(c),
+            Self::Rgb(rgb) => rgb & 0xffffff,
+        }
+    }
+}
+/// A semantic color or a concrete background (including images and gradients).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FillValue {
+    /// Palette fill.
+    Role(Color),
+    /// Explicit background.
+    Paint(Background),
+}
+impl From<Color> for FillValue {
+    fn from(v: Color) -> Self {
+        Self::Role(v)
+    }
+}
+impl From<Rgba> for FillValue {
+    fn from(v: Rgba) -> Self {
+        Self::Paint(v.into())
+    }
+}
+impl From<u32> for FillValue {
+    fn from(v: u32) -> Self {
+        Self::Paint(Background::solid(v))
+    }
+}
+impl From<Background> for FillValue {
+    fn from(v: Background) -> Self {
+        Self::Paint(v)
+    }
+}
+impl FillValue {
+    /// Resolve semantic fills before layout.
+    pub fn resolve(self, theme: &Theme) -> Background {
+        match self {
+            Self::Role(c) => Background::solid(theme.color(c)),
+            Self::Paint(bg) => bg,
+        }
+    }
+}
+
+/// Paint-only changes. No layout or input properties are exposed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[must_use]
+pub struct PaintPatch {
+    /// Fill replacement.
+    pub background: Option<FillValue>,
+    /// Inherited label color.
+    pub foreground: Option<ColorValue>,
+    /// Outline replacement. A zero width removes it.
+    pub border: Option<Border>,
+    /// Shadow replacement.
+    pub shadow: Option<Shadow>,
+    /// Image in the existing content rectangle.
+    pub image: Option<ImageSource>,
+    /// RGB image multiplier.
+    pub tint: Option<ColorValue>,
+    /// Opacity multiplier.
+    pub opacity: Option<u8>,
+}
+impl PaintPatch {
+    /// Override the background.
+    pub fn background(mut self, bg: impl Into<FillValue>) -> Self {
+        self.background = Some(bg.into());
+        self
+    }
+    /// Override inherited text color.
+    pub fn foreground(mut self, fg: impl Into<ColorValue>) -> Self {
+        self.foreground = Some(fg.into());
+        self
+    }
+    /// Override the border.
+    pub fn border(mut self, width: u16, color: Rgba) -> Self {
+        self.border = Some(Border { width, color });
+        self
+    }
+    /// Override the shadow.
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+    /// Use a new image source.
+    pub fn image(mut self, image: ImageSource) -> Self {
+        self.image = Some(image);
+        self
+    }
+    /// Tint the image.
+    pub fn tint(mut self, tint: impl Into<ColorValue>) -> Self {
+        self.tint = Some(tint.into());
+        self
+    }
+    /// Set opacity from transparent to fully visible.
+    pub fn opacity(mut self, v: u8) -> Self {
+        self.opacity = Some(v);
+        self
+    }
+    /// Apply only specified fields.
+    pub fn merge(&mut self, later: &Self) {
+        if later.background.is_some() {
+            self.background.clone_from(&later.background)
+        }
+        if later.image.is_some() {
+            self.image.clone_from(&later.image)
+        }
+        self.foreground = later.foreground.or(self.foreground);
+        self.border = later.border.or(self.border);
+        self.shadow = later.shadow.or(self.shadow);
+        self.tint = later.tint.or(self.tint);
+        self.opacity = later.opacity.or(self.opacity);
+    }
+    fn resolved(&self, theme: &Theme) -> Self {
+        let mut patch = self.clone();
+        patch.foreground = patch.foreground.map(|c| ColorValue::Rgb(c.resolve(theme)));
+        patch.tint = patch.tint.map(|c| ColorValue::Rgb(c.resolve(theme)));
+        patch.background = patch
+            .background
+            .map(|bg| FillValue::Paint(bg.resolve(theme)));
+        patch
+    }
+    /// Apply a resolved patch to a part, preserving explicitly colored runs.
+    pub fn apply(&self, style: &mut Style, paint: &mut Option<Paint>, inherited: &[usize]) {
+        if let Some(FillValue::Paint(bg)) = &self.background {
+            style.appearance.background = Some(bg.clone())
+        }
+        if let Some(border) = self.border {
+            style.appearance.border = (border.width > 0).then_some(border)
+        }
+        if let Some(shadow) = self.shadow {
+            style.appearance.shadow = Some(shadow)
+        }
+        if let Some(image) = &self.image {
+            if let Some(Paint::Image { source, style, .. }) = paint {
+                style.source = None;
+                source.clone_from(image)
+            } else {
+                *paint = Some(Paint::Image {
+                    source: image.clone(),
+                    style: Default::default(),
+                    fit: crate::ImageFit::Fill,
+                });
+            }
+        }
+        if let Some(ColorValue::Rgb(rgb)) = self.tint {
+            if let Some(Paint::Image { style, .. }) = paint {
+                style.tint = rgb
+            } else if let Some(bg) = &mut style.appearance.background {
+                bg.tint(rgb)
+            }
+        }
+        if let (Some(ColorValue::Rgb(rgb)), Some(Paint::Text(text))) = (self.foreground, paint) {
+            for &i in inherited {
+                if let Some(TextRun::Span(span)) = text.runs.get_mut(i) {
+                    span.color = Some(rgb)
+                }
+            }
+        }
+    }
+}
+
+/// Sparse state table for a single component part.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub struct PartStyle {
+    /// Override the theme interaction timing.
+    pub transition: Option<crate::Motion>,
+    /// At rest.
+    pub base: Option<Arc<PaintPatch>>,
+    /// Keyboard focus.
+    pub focused: Option<Arc<PaintPatch>>,
+    /// Pointer over the owner.
+    pub hovered: Option<Arc<PaintPatch>>,
+    /// During activation.
+    pub pressed: Option<Arc<PaintPatch>>,
+}
+impl PartStyle {
+    /// Override interaction timing for this part.
+    pub fn transition(mut self, motion: crate::Motion) -> Self {
+        self.transition = Some(motion);
+        self
+    }
+    /// Whether the part supplies inherited text colors.
+    pub fn has_foreground(&self) -> bool {
+        [&self.base, &self.focused, &self.hovered, &self.pressed]
+            .into_iter()
+            .flatten()
+            .any(|p| p.foreground.is_some())
+    }
+
+    /// Set the base paint.
+    pub fn base(mut self, v: PaintPatch) -> Self {
+        self.base = Some(Arc::new(v));
+        self
+    }
+    /// Set focus paint.
+    pub fn focused(mut self, v: PaintPatch) -> Self {
+        self.focused = Some(Arc::new(v));
+        self
+    }
+    /// Set hover paint.
+    pub fn hovered(mut self, v: PaintPatch) -> Self {
+        self.hovered = Some(Arc::new(v));
+        self
+    }
+    /// Set pressed paint.
+    pub fn pressed(mut self, v: PaintPatch) -> Self {
+        self.pressed = Some(Arc::new(v));
+        self
+    }
+    /// Merge sparse overrides without discarding other state fields.
+    pub fn merge(&mut self, later: &Self) {
+        self.transition = later.transition.or(self.transition);
+        for (dest, src) in [
+            (&mut self.base, &later.base),
+            (&mut self.focused, &later.focused),
+            (&mut self.hovered, &later.hovered),
+            (&mut self.pressed, &later.pressed),
+        ] {
+            if let Some(src) = src {
+                match dest {
+                    Some(d) => Arc::make_mut(d).merge(src),
+                    None => *dest = Some(Arc::clone(src)),
+                }
+            }
+        }
+    }
+    /// Bind this part to the current control's interaction state.
+    pub fn apply<A>(&self, ctx: &crate::Context<'_>, mut node: Node<A>) -> Node<A> {
+        if let Some(p) = &self.base {
+            p.resolved(ctx.theme)
+                .apply(&mut node.style, &mut node.paint, &[]);
+            if let Some(alpha) = p.opacity {
+                node = node.opacity(alpha)
+            }
+        }
+        if ctx.control.interactive()
+            && ctx.capabilities.activation == crate::Activation::Pointer
+            && let Some(skin) = self.skin(ctx)
+        {
+            node.skin = Some(skin);
+        }
+        node
+    }
+    fn states(&self, ctx: &crate::Context<'_>) -> [Option<&Arc<PaintPatch>>; 3] {
+        [
+            self.focused.as_ref().filter(|_| ctx.capabilities.keyboard),
+            self.hovered.as_ref(),
+            self.pressed.as_ref(),
+        ]
+    }
+    fn skin(&self, ctx: &crate::Context<'_>) -> Option<Arc<Skin>> {
+        let states = self.states(ctx).map(|entry| {
+            let patch = entry?;
+            if patch.background.is_none()
+                && patch.image.is_none()
+                && patch.tint.is_none()
+                && patch.border.is_none()
+                && patch.shadow.is_none()
+                && patch.opacity.is_none()
+            {
+                return None;
+            }
+            if matches!(patch.background, Some(FillValue::Role(_)))
+                || matches!(patch.tint, Some(ColorValue::Role(_)))
+            {
+                Some(Arc::new(patch.resolved(ctx.theme)))
+            } else {
+                Some(Arc::clone(patch))
+            }
+        });
+        states.iter().any(Option::is_some).then(|| {
+            Arc::new(Skin {
+                owner: ctx.id.to_string(),
+                transition: timing(ctx, self.transition),
+                states,
+                inherited: Box::default(),
+            })
+        })
+    }
+    /// Resolve inherited label paint for this control's children.
+    pub fn label_context<'a>(
+        &self,
+        ctx: &crate::Context<'a>,
+        fallback: impl Into<ColorValue>,
+    ) -> crate::Context<'a> {
+        let base = self
+            .base
+            .as_deref()
+            .and_then(|p| p.foreground)
+            .unwrap_or_else(|| fallback.into());
+        ctx.label_context(
+            base,
+            self.states(ctx).map(|p| p.and_then(|p| p.foreground)),
+            self.transition,
+        )
+    }
+}
+fn timing(ctx: &crate::Context<'_>, local: Option<crate::Motion>) -> crate::Motion {
+    if ctx.theme.motion.reduced {
+        crate::Motion::immediate()
+    } else {
+        local.unwrap_or(ctx.theme.motion.interaction)
+    }
+}
+impl<'a> crate::Context<'a> {
+    /// Start an independent label scope owned by this control.
+    pub fn label_context(
+        &self,
+        base: ColorValue,
+        mut states: [Option<ColorValue>; 3],
+        local: Option<crate::Motion>,
+    ) -> Self {
+        let mut child = self
+            .clone()
+            .with_default_text_style(crate::TextStyle::Label);
+        child.label_skin = None;
+        if self.explicit_foreground {
+            return child;
+        }
+        child.foreground = base;
+        if !self.capabilities.keyboard {
+            states[0] = None;
+        }
+        if self.control.interactive()
+            && self.capabilities.activation == crate::Activation::Pointer
+            && states.iter().any(Option::is_some)
+        {
+            child.label_skin = Some(Arc::new(LabelSkin {
+                owner: self.id.to_string(),
+                states,
+                transition: timing(self, local),
+            }));
+        }
+        child
+    }
+}
+
+// Preserve semantic tokens through nested theme edits. No paint patches are
+// allocated until a text run actually inherits the control's foreground.
+pub(crate) struct LabelSkin {
+    transition: crate::Motion,
+    owner: String,
+    states: [Option<ColorValue>; 3],
+}
+impl LabelSkin {
+    pub(crate) fn resolve(&self, theme: &Theme, inherited: Box<[usize]>) -> Skin {
+        Skin {
+            owner: self.owner.clone(),
+            transition: self.transition,
+            states: self.states.map(|color| {
+                Some(Arc::new(
+                    PaintPatch::default().foreground(color?.resolve(theme)),
+                ))
+            }),
+            inherited,
+        }
+    }
+}
+/// Compact binding between a resolved part and its logical interaction owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skin {
+    /// Interaction timing for this part.
+    pub transition: crate::Motion,
+    /// Full key of the owner.
+    pub owner: String,
+    states: [Option<Arc<PaintPatch>>; 3],
+    /// Positions of spans whose color is inherited.
+    pub inherited: Box<[usize]>,
+}
+impl Skin {
+    pub(crate) fn reduce_motion(&mut self) {
+        self.transition = crate::Motion::immediate();
+        for patch in self.states.iter_mut().flatten() {
+            if matches!(patch.image, Some(ImageSource::Animated { .. }))
+                && let Some(ImageSource::Animated { fps, .. }) = &mut Arc::make_mut(patch).image
+            {
+                *fps = 0;
+            }
+        }
+    }
+
+    /// Compose focus, hover and press in increasing precedence.
+    pub fn patch(&self, mask: u8) -> PaintPatch {
+        let mut patch = PaintPatch::default();
+        for (bit, state) in self.states.iter().enumerate() {
+            if mask & (1 << bit) != 0
+                && let Some(value) = state
+            {
+                patch.merge(value)
+            }
+        }
+        patch
+    }
+}

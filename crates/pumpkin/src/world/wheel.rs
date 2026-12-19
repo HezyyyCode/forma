@@ -1,0 +1,97 @@
+//! Java conveys wheel movement as hotbar selection. Leave unconsumed input to the game.
+use super::*;
+use pumpkin::{net::ClientPlatform, plugin::events::server::PacketReceivedEvent};
+use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_protocol::{
+    ServerPacket,
+    java::{client::play::CSetSelectedSlot, server::play::SSetHeldItem},
+};
+
+impl Runtime {
+    pub(crate) fn route_panel_wheel(&self, event: &mut PacketReceivedEvent) -> Result<(), Error> {
+        let player = &event.player;
+        let ClientPlatform::Java(client) = player.client.as_ref() else {
+            return Ok(());
+        };
+        let user = Connection::of(player)?;
+        if !player.has_client_loaded()
+            || player.living_entity.is_dead_or_dying()
+            || !self.packs.ready(user)
+            || self.pages.with_frame(user, |_| Ok(())).is_ok()
+            || !self.compositor.visible(user, crate::DuringScreen::Hide)
+        {
+            return Ok(());
+        }
+        let mut bytes = &event.payload[..];
+        let Ok(selected) = SSetHeldItem::read(&mut bytes, &CURRENT_MC_VERSION) else {
+            return Ok(());
+        };
+        if !bytes.is_empty() {
+            return Ok(());
+        }
+        let previous = player.inventory().get_selected_slot();
+        let Some(step) = crate::screen::wheel_delta(i16::from(previous), selected.slot) else {
+            return Ok(());
+        };
+        let delta = if player.living_entity.entity.is_sneaking() {
+            [step, 0]
+        } else {
+            [0, step]
+        };
+        let nearby = lock(&self.panels.0).nearby(user);
+        let mut nearest = None;
+        for (id, slot) in nearby {
+            let panel = lock(&slot);
+            if !panel.viewers.contains_key(&user) || !panel.visible(player, &player.world()) {
+                continue;
+            }
+            let Some(reach) = panel.interaction_range(player) else {
+                continue;
+            };
+            let (frame, _, generation) = panel.current(user);
+            if frame.scroll_regions().next().is_none() {
+                continue;
+            }
+            let Some((distance, point)) = panel.plane.hit(player, reach, |x, y| {
+                let point = [x.floor() as i32, y.floor() as i32];
+                frame.scroll_target_at(point).then_some(point)
+            }) else {
+                continue;
+            };
+            if nearest
+                .as_ref()
+                .is_none_or(|(d, ..): &(f64, _, _, _, _)| distance < *d)
+            {
+                drop(panel);
+                nearest = Some((distance, id, slot, generation, point));
+            }
+        }
+        let Some((_, id, slot, generation, point)) = nearest else {
+            return Ok(());
+        };
+        let mut panel = lock(&slot);
+        if !panel.viewers.contains_key(&user)
+            || panel.current(user).2 != generation
+            || !panel.current(user).0.can_scroll(point, delta)
+            || !panel.visible(player, &player.world())
+            || panel.interaction_range(player).is_none()
+        {
+            return Ok(());
+        }
+        let actions = panel.apply_wheel(user, point, delta, &self.index)?;
+        let generation = panel.current(user).2;
+        drop(panel);
+        for (action, scroll) in actions {
+            self.dispatch(Interaction {
+                player: Arc::downgrade(player),
+                key: Key::WorldPanel(id),
+                generation,
+                input: forma_model::Input::Scroll(scroll),
+                action,
+            })?;
+        }
+        event.cancelled = true;
+        client.try_send_packet(&CSetSelectedSlot::new(previous as i8));
+        Ok(())
+    }
+}

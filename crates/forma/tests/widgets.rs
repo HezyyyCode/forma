@@ -1,0 +1,432 @@
+//! Integration of themed widgets with packaged frames and input.
+
+mod support;
+use forma::{
+    drawing::*,
+    model::{Binding, Input, NodeId, Response},
+    widgets::*,
+};
+
+fn confirm<M>(binding: &Binding<M>) -> Option<M> {
+    match binding.dispatch(&Input::Confirm) {
+        Response::Message(message) => Some(message),
+        _ => None,
+    }
+}
+
+#[test]
+fn disabled_controls_block_clicks_but_keep_help_and_skip_keyboard_navigation() {
+    let theme = Theme::default()
+        .with_font(forma_model::Font::Native)
+        .with_feedback(forma::theme::Feedback {
+            click_sound: Some(SoundCue::UI_BUTTON_CLICK),
+        });
+    for availability in [Availability::Disabled, Availability::Loading] {
+        let unavailable = button("Save")
+            .key("save")
+            .radius(0)
+            .on_press("save")
+            .on_secondary("more")
+            .tooltip(tooltip("Wait"))
+            .enabled(availability != Availability::Disabled)
+            .loading(availability == Availability::Loading)
+            .size(80, 28);
+        let root = stack([
+            canvas(|_| {}).size(80, 28).on_press("under"),
+            unavailable,
+            canvas(|_| {}).at(90, 0).size(40, 28).on_press("back"),
+        ])
+        .key("root")
+        .resolve(&theme)
+        .unwrap();
+        let mut atlas = Atlas::default();
+        let frame = CanvasFrame::compile(&Engine::default(), &mut atlas, root).unwrap();
+        let hover = frame.at(30., 10.).unwrap();
+        assert_eq!(frame.action(hover), None);
+        let hit = frame
+            .targets()
+            .iter()
+            .find(|hit| hit.area.key == "root/save")
+            .unwrap();
+        assert_eq!(frame.action_for(hit.id.0, MouseButton::Secondary), None);
+        assert_eq!(hit.sound, None);
+        let focused = frame.traverse(None, false).unwrap();
+        assert_eq!(frame.action(focused).and_then(confirm), Some("back"));
+        assert_eq!(frame.neighbor(Some(hover), Direction::Left), Some(focused));
+        assert_eq!(
+            frame.neighbor(Some(focused), Direction::Left),
+            Some(focused)
+        );
+        let shown = frame
+            .with_interaction(
+                atlas.index(),
+                std::time::Duration::ZERO,
+                Some(hover),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(shown.next_interaction_change().is_some());
+        let shown = shown
+            .with_interaction(
+                atlas.index(),
+                std::time::Duration::from_millis(150),
+                Some(hover),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            shown
+                .stream()
+                .runs
+                .iter()
+                .any(|run| run.as_text().is_some_and(|text| text.contains("Wait")))
+        );
+    }
+}
+
+#[test]
+fn custom_button_preserves_child_keys_and_composes_local_actions() {
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Open,
+        Item(u32),
+    }
+    let theme = Theme::default();
+    let caption = row([
+        text("Inbox").size(60, 20),
+        text("7").key("count").size(20, 20).on_press(7),
+    ])
+    .key("caption")
+    .map(Action::Item);
+    let page = stack([button(caption)
+        .key("inbox")
+        .primary()
+        .on_press(Action::Open)
+        .label("Inbox")
+        .size(Size::Percent(50), 40)])
+    .key("nav")
+    .resolve(&theme)
+    .unwrap();
+    let frame = CanvasFrame::compile(
+        &Engine::new(&crate::support::fonts()),
+        &mut Atlas::default(),
+        page,
+    )
+    .unwrap();
+    let click = |x| {
+        frame
+            .at(x, 20.)
+            .and_then(|id| frame.action(id))
+            .and_then(confirm)
+    };
+    assert_eq!(click(30.), Some(Action::Open));
+    let nested = frame
+        .targets()
+        .iter()
+        .find(|hit| hit.area.key == "nav/inbox/caption/count")
+        .unwrap();
+    assert_eq!(
+        frame.action(nested.id.0).and_then(confirm),
+        Some(Action::Item(7))
+    );
+    assert_eq!(click(490.), None);
+}
+
+#[test]
+fn toggles_can_change_value_after_pack_compilation() {
+    let theme = Theme::default();
+    let controls = |checked| {
+        column([
+            checkbox("Check", checked, |v| v).key("a"),
+            switch("Switch", checked, |v| v).key("b"),
+        ])
+        .key("settings")
+        .resolve(&theme)
+        .unwrap()
+    };
+    let mut atlas = Atlas::default();
+    let fonts = crate::support::fonts();
+    let engine = Engine::new(&fonts);
+    let frame = CanvasFrame::compile(&engine, &mut atlas, controls(false)).unwrap();
+    atlas.seal();
+    let updated = frame
+        .reconcile(&engine, atlas.index(), controls(true))
+        .unwrap();
+    let toggles: Vec<_> = updated
+        .semantics
+        .iter()
+        .filter(|n| n.role == Role::Toggle)
+        .collect();
+    assert_eq!(toggles.len(), 2);
+    for node in toggles {
+        assert!(node.state.checked);
+        assert_eq!(
+            updated.action(node.target.unwrap().0).and_then(confirm),
+            Some(false)
+        );
+    }
+}
+
+#[test]
+fn modal_scrim_respects_accessibility() {
+    use forma::theme::Scrim;
+    let theme = Theme::default();
+    let contrast = theme.clone().accessible(&Accessibility {
+        high_contrast: true,
+        reduced_motion: true,
+    });
+    for (theme, alpha) in [(&theme, 112), (&contrast, 155)] {
+        assert_eq!(
+            Scrim::default().resolve(theme),
+            Rgba::rgba(theme.color(Color::Scrim), alpha)
+        );
+    }
+}
+
+#[test]
+fn modal_dismissal_only_covers_the_backdrop() {
+    use forma::theme::ModalStyle;
+    for style in [ModalStyle::default(), ModalStyle { scrim: None }] {
+        let theme = Theme::default().with_style(style);
+        let prompt = modal(card(button("OK").on_press("accept").size(80, 28)).size(180, 96))
+            .on_press("dismiss")
+            .size(Size::Percent(100), Size::Percent(100));
+        let root = stack([canvas(|_| {}).size(300, 200).on_press("under"), prompt])
+            .resolve(&theme)
+            .unwrap();
+        let frame = CanvasFrame::compile(
+            &Engine::new(&crate::support::fonts()),
+            &mut Atlas::default(),
+            root,
+        )
+        .unwrap();
+        let click = |x, y| {
+            frame
+                .at(x, y)
+                .and_then(|id| frame.action(id))
+                .and_then(confirm)
+        };
+
+        assert_eq!(click(12., 12.), Some("dismiss"));
+        assert_eq!(click(420., 247.), Some("accept"));
+        assert_eq!(click(480., 300.), None);
+    }
+}
+
+#[test]
+fn a_tooltip_alone_cannot_be_a_modal_exit() {
+    let modal = modal(text::<()>("Waiting").tooltip(tooltip("Busy")))
+        .resolve(&Theme::default())
+        .unwrap();
+    assert!(matches!(
+        CanvasFrame::compile(
+            &Engine::new(&crate::support::fonts()),
+            &mut Atlas::default(),
+            modal
+        ),
+        Err(EngineError::Unreachable(_))
+    ));
+}
+
+#[test]
+fn slider_exposes_only_steps_that_change_the_value() {
+    for (value, max, expected) in [
+        (0, 0, vec![]),
+        (0, 2, vec![1]),
+        (1, 2, vec![-1, 1]),
+        (2, 2, vec![-1]),
+        (u32::MAX, 2, vec![-1]),
+    ] {
+        let slider = slider(0..=max, value, move |v| {
+            i64::from(v) - i64::from(value.min(max))
+        })
+        .width(90)
+        .resolve(&Theme::default())
+        .unwrap();
+        let actions: Vec<_> = slider
+            .tree()
+            .shortcuts
+            .values()
+            .map(|id| confirm(slider.bindings().get(*id).unwrap()).unwrap())
+            .collect();
+        assert_eq!(actions, expected);
+    }
+}
+
+#[test]
+fn default_inventory_slot_keeps_both_digits_of_a_full_stack_visible() {
+    let slot = stack([item_slot(NativeAsset::item("minecraft:item/diamond"), 64).on_press("take")])
+        .resolve(&Theme::default().with_font(forma_model::Font::Native))
+        .unwrap();
+    let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), slot).unwrap();
+    let text: String = frame
+        .stream()
+        .runs
+        .iter()
+        .filter_map(GlyphRun::as_text)
+        .collect();
+    assert!(text.contains("64"), "{text:?}");
+    assert_eq!(
+        frame.action(frame.at(16., 16.).unwrap()).and_then(confirm),
+        Some("take")
+    );
+}
+
+#[test]
+fn scroll_view_measures_rows_and_clamps_the_initial_offset() {
+    let list = |offset| {
+        let viewport = column((0..4).map(|i| canvas(|_| {}).height(25).on_press(i)))
+            .key("list")
+            .size(100, 60)
+            .padding(2)
+            .gap(4)
+            .scrollable(ScrollAxis::Vertical)
+            .style(move |style| style.scroll = [0, offset]);
+        row([
+            viewport,
+            scroll_bar(&NodeId::new("one").child("list"), Axis::Vertical)
+                .height(60)
+                .key("bar"),
+        ])
+        .key("one")
+        .gap(4)
+        .resolve(&Theme::default())
+        .unwrap()
+    };
+    let mut atlas = Atlas::default();
+    let engine = Engine::default();
+    let frame = CanvasFrame::compile(&engine, &mut atlas, list(0)).unwrap();
+    atlas.seal();
+    let thumb = |frame: &CanvasFrame<Binding<i32>>| {
+        frame
+            .layout_boxes()
+            .iter()
+            .find(|area| area.key == "one/bar/@:thumb")
+            .unwrap()
+            .bounds
+    };
+    assert_eq!(thumb(&frame), Rect::new(104, 0, 4, 30));
+    let end = frame
+        .scrolled(atlas.index(), [20, 20], [0, 500])
+        .unwrap()
+        .frame
+        .unwrap();
+    assert_eq!(thumb(&end), Rect::new(104, 30, 4, 30));
+    let initial = CanvasFrame::render(&engine, atlas.index(), list(i32::MAX)).unwrap();
+    assert_eq!(thumb(&initial), thumb(&end));
+    assert_eq!(
+        initial
+            .action(initial.at(20., 50.).unwrap())
+            .and_then(confirm),
+        Some(3)
+    );
+    assert_eq!(initial.targets(), end.targets());
+}
+
+#[test]
+fn layout_values_are_interchangeable_across_views_and_themed_containers() {
+    let theme = Theme::default();
+    let gap = Gap::new(3, 7);
+    let base: PassiveNode = Node::column("base").padding(8).margin(4).gap(gap);
+    let list = column([
+        card(text::<()>("card")).padding(8).gap(gap),
+        scroll_view(ScrollAxis::Vertical, text("body"))
+            .size(120, 80)
+            .padding(8)
+            .gap(gap),
+        item_grid(12, [text("A")]).padding(8).gap(gap),
+    ])
+    .resolve(&theme)
+    .unwrap();
+    for view in &list.tree().children {
+        assert_eq!(view.style.padding, base.style.padding);
+        assert_eq!(view.style.gap, gap);
+    }
+}
+
+#[test]
+fn icon_button_matches_composed_content_including_overridden_sound() {
+    let asset = NativeAsset::item("minecraft:item/emerald");
+    let build = |view: forma::model::View<'_, i32>| {
+        view.key("item")
+            .primary()
+            .sound(SoundCue::UI_BUTTON_CLICK)
+            .on_press(1)
+            .on_secondary(2)
+            .resolve(&Theme::dark())
+            .unwrap()
+    };
+    let named = build(icon_button(asset.clone(), "Item"));
+    let composed = build(button(icon(asset)).label("Item").padding(4).size(20, 20));
+    assert_eq!(named.tree(), composed.tree());
+    assert_eq!(named.tree().sound, Some(SoundCue::UI_BUTTON_CLICK));
+}
+
+#[test]
+fn flexible_slider_uses_the_allocated_width_and_can_drag_outside() {
+    let view = stack([slider(0..=100, 50, |v| v)
+        .key("volume")
+        .width(Size::Percent(50))])
+    .key("panel")
+    .resolve(&Theme::dark())
+    .unwrap();
+    let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+    let hit = frame.pick_for(120., 4., MouseButton::Primary).unwrap();
+    let input = forma::runtime::input::press(&hit, MouseButton::Primary, Modifiers::default());
+    assert_eq!(hit.action.dispatch(&input), Response::Message(25));
+    let (binding, input) =
+        forma::runtime::input::DragCapture::begin(&frame, hit.target.id.0, [120, 4])
+            .unwrap()
+            .event(&frame, [560, 4], forma::prelude::DragPhase::End)
+            .unwrap();
+    assert_eq!(binding.dispatch(&input), Response::Message(100));
+    let fill = frame
+        .layout_boxes()
+        .iter()
+        .find(|b| b.key == "panel/volume/@:fill")
+        .unwrap()
+        .bounds;
+    assert_eq!(fill.width, hit.target.size[0] / 2);
+}
+
+#[test]
+fn rtl_slider_uses_the_same_origin_for_pointer_drag_and_fill() {
+    let view = stack([slider(0..=100, 25, |value| value).key("value").width(200)])
+        .key("panel")
+        .direction(forma::i18n::LayoutDirection::Rtl)
+        .resolve(&Theme::dark())
+        .unwrap();
+    let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+    let bounds = frame.layout_boxes();
+    let rail = bounds
+        .iter()
+        .find(|b| b.key == "panel/value")
+        .unwrap()
+        .bounds;
+    let fill = bounds
+        .iter()
+        .find(|b| b.key == "panel/value/@:fill")
+        .unwrap()
+        .bounds;
+    assert_eq!(fill.right(), rail.right());
+    assert_eq!(fill.width, 50);
+    let hit = frame
+        .pick_for(f64::from(rail.left), 4., MouseButton::Primary)
+        .unwrap();
+    let input = forma::runtime::input::press(&hit, MouseButton::Primary, Modifiers::default());
+    assert_eq!(hit.action.dispatch(&input), Response::Message(100));
+    let (action, input) =
+        forma::runtime::input::DragCapture::begin(&frame, hit.target.id.0, [rail.left, 4])
+            .unwrap()
+            .event(
+                &frame,
+                [rail.right() + 10, 4],
+                forma::prelude::DragPhase::End,
+            )
+            .unwrap();
+    assert_eq!(action.dispatch(&input), Response::Message(0));
+}

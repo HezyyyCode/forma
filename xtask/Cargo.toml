@@ -1,0 +1,21 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Build and verification tasks for the Forma workspace"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+forma-native-fonts.workspace = true
+anyhow.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+tempfile.workspace = true

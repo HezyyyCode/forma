@@ -1,0 +1,75 @@
+[package]
+name = "forma-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Live and offline preview sessions for Forma"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+build = ["forma-render/catalog"]
+server = [
+    "dep:base64", "dep:form_urlencoded", "dep:gloo-net", "dep:js-sys",
+    "dep:leptos", "dep:tokio", "dep:wasm-bindgen-cli-support",
+]
+wasm = [
+    "dep:base64", "dep:futures-channel", "dep:futures-util", "dep:leptos",
+    "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys", "serde_json/raw_value",
+]
+
+[dependencies]
+forma-i18n.workspace = true
+base64 = { workspace = true, optional = true }
+forma-assets.workspace = true
+forma-layout.workspace = true
+forma-render.workspace = true
+forma-runtime.workspace = true
+forma-model.workspace = true
+forma-scene.workspace = true
+forma-vector.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+leptos = { workspace = true, features = ["ssr"], optional = true }
+form_urlencoded = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["io-util", "macros", "net", "sync", "time"] }
+wasm-bindgen-cli-support = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+gloo-net = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+leptos = { workspace = true, features = ["csr"], optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+    "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioParam",
+    "GainNode", "OscillatorNode", "OscillatorType",
+    "CanvasRenderingContext2d", "DomRect", "DomTokenList", "EventSource",
+    "HtmlAnchorElement", "HtmlCanvasElement", "HtmlDetailsElement",
+    "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement",
+    "ImageData", "Location", "MediaQueryList", "MessageEvent", "Performance", "PointerEvent",
+    "ScrollIntoViewOptions", "ScrollLogicalPosition", "Storage", "WheelEvent",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion.workspace = true
+forma-assets = { workspace = true, features = ["pack"] }
+forma-vector = { workspace = true, features = ["svg"] }
+png.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "session"
+harness = false
+required-features = ["build"]

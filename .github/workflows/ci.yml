@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, tests, msrv, offline]
+    steps:
+      - name: Check out the triggering commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.extraHeader=Authorization: Basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Check minimum Rust version
+        if: matrix.check == 'msrv'
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal
+          cargo +1.98.0 check --locked --workspace --all-features --all-targets
+      - name: Install workspace toolchain
+        if: matrix.check != 'msrv'
+        run: rustup toolchain install --no-self-update
+      - name: Check formatting, Clippy, documentation and WASM
+        if: matrix.check == 'lint'
+        run: cargo xtask lint
+      - name: Run all workspace tests
+        if: matrix.check == 'tests'
+        run: cargo test --locked --workspace --all-features
+      - name: Validate WebAssembly and test exported resources
+        if: matrix.check == 'offline' && !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
+        run: cargo xtask parity
+      - name: Verify release bundles on tags and manual runs
+        if: matrix.check == 'offline' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+        run: cargo xtask dist

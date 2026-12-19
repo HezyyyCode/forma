@@ -1,0 +1,343 @@
+//! One score model, three independent presentations.
+use crate::art::{self, hud};
+use forma::model::{
+    Align, Background, Corners, Font, Node, Paint, Painter, Rect, Role, Shape, StaticLayerRef,
+    Style, TextAlign, TextSpan, Typography,
+};
+use forma::render::{Anchor, HudPlacement};
+use std::convert::Infallible;
+
+use crate::msg;
+use forma::i18n::Localizer;
+mod controls;
+pub(crate) use controls::{Scope, detail};
+
+pub(crate) const SCORE: HudPlacement = HudPlacement {
+    anchor: Anchor::TopRight,
+    margin: 10,
+    offset: [0, 0],
+};
+pub(crate) const BOARD: (u16, u16) = (480, 240);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Score([u8; 2]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Change {
+    North,
+    South,
+    Reset,
+    RemoveNorth,
+    RemoveSouth,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Update(Change),
+    Close,
+}
+
+impl Score {
+    #[cfg(feature = "build")]
+    pub(crate) const SAMPLE: Self = Self([99, 37]);
+
+    pub(crate) fn points(self) -> [u8; 2] {
+        self.0
+    }
+
+    pub(crate) fn apply(&mut self, change: Change) {
+        let (index, delta) = match change {
+            Change::North => (0, 1),
+            Change::South => (1, 1),
+            Change::RemoveNorth => (0, -1),
+            Change::RemoveSouth => (1, -1),
+            Change::Reset => {
+                *self = Self::default();
+                return;
+            }
+        };
+        self.0[index] = self.0[index].saturating_add_signed(delta).min(99);
+    }
+}
+
+#[cfg(all(feature = "plugin", not(target_arch = "wasm32")))]
+#[derive(Clone, Copy)]
+pub(crate) enum Message {
+    Open,
+    Control(Action),
+}
+
+/// The world panel, detail screen and overlay observe the same live score.
+#[cfg(all(feature = "plugin", not(target_arch = "wasm32")))]
+pub(crate) fn program() -> forma::runtime::Program<Score, Message> {
+    use forma::prelude::{
+        Command, Effects, Profile, Program, ScrollScope, SurfaceSpec, View, Visual,
+        WorldPanelOptions,
+    };
+    Program::new(Score::default, |score: &mut Score, msg| match msg {
+        Message::Open => Effects::from(Command::OpenPage("match".into())),
+        Message::Control(Action::Close) => Command::ClosePage.into(),
+        Message::Control(Action::Update(change)) => {
+            score.apply(change);
+            Effects::none()
+        }
+    })
+    .theme(controls::shared_theme())
+    .localization(&msg::CATALOG)
+    .world_panel_for_viewer(
+        "board",
+        WorldPanelOptions::interactive(Profile::new(BOARD.0, BOARD.1), ScrollScope::PerViewer),
+        |score, _| {
+            View::compose(move |ctx| {
+                ctx.child(
+                    0,
+                    View::from_node(board(score, ctx.i18n)).map(|()| Message::Open),
+                )
+            })
+        },
+    )
+    .screen("match", |score| {
+        controls::view(*score, Scope::Shared).map(Message::Control)
+    })
+    .hud(SurfaceSpec::memoized("score"), SCORE, |score| {
+        Visual::compose(move |ctx| ctx.child(0, Visual::from_node(score_hud(score, ctx.i18n))))
+    })
+}
+
+const SURFACE: u32 = 0x191e24;
+const TEAMS: [forma::i18n::Key; 2] = [msg::north(), msg::south()];
+
+fn font(size: u16) -> Typography {
+    Typography {
+        font: Font::baked(),
+        size,
+        line_height: size + 4,
+        weight: 650,
+        align: TextAlign::Center,
+        ..Typography::default()
+    }
+}
+
+fn points(p: &mut Painter<'_>, rect: Rect, value: u8, size: u16, ink: u32) {
+    p.text(
+        rect,
+        value.to_string(),
+        ink,
+        Typography {
+            font: Font::baked_charset("0123456789"),
+            ..font(size)
+        },
+    );
+}
+
+fn button<A>(key: &str, label: &str, action: A, width: u16) -> Node<A> {
+    let mut view = Node::new(key)
+        .role(Role::Button)
+        .on_click(action)
+        .styled(Style {
+            appearance: forma::model::Appearance {
+                background: Some(Background::solid(0x66e3bf)),
+                corners: Corners::uniform(12),
+                ..Default::default()
+            },
+            typography: font(16),
+            justify: Align::Center,
+            ..Style::default()
+        })
+        .size(width, 44)
+        .paint(Paint::Text(TextSpan::new(label).color(SURFACE).into()));
+    view.hit_shape = Some(Shape::rounded(12));
+    view
+}
+
+const PANEL: StaticLayerRef = StaticLayerRef::new("matchday:teams", 240, 76);
+
+#[cfg(feature = "build")]
+fn panel_art() -> Node<Infallible> {
+    Node::stack("panel")
+        .size(PANEL.width, PANEL.height)
+        .paint(art::hud_shade())
+        .draw(|p| {
+            hud::label(p, Rect::new(110, 28, 20, 20), "–", hud::MUTED, font(16));
+        })
+}
+
+pub(crate) fn score_hud(score: &Score, locale: Localizer) -> Node<Infallible> {
+    let mut node = Node::static_layer("scores", PANEL).draw(|p| {
+        for (x, name) in [16, 166].into_iter().zip(TEAMS) {
+            hud::label(
+                p,
+                Rect::new(x, 29, 58, 19),
+                locale.text(name),
+                hud::MUTED,
+                font(15),
+            );
+        }
+        for (x, value) in [78, 126].into_iter().zip(score.0) {
+            let area = Rect::new(x, 24, 36, 28);
+            points(p, hud::shadow(area), value, 23, hud::SHADOW);
+            points(p, area, value, 23, hud::INK);
+        }
+    });
+    node.inherit_direction(locale.direction());
+    node
+}
+
+fn scores<A>(score: &Score, locale: Localizer) -> Node<A> {
+    Node::stack("teams").size(432, 106).draw(|p| {
+        for (i, name) in TEAMS.into_iter().enumerate() {
+            let x = i as i32 * 224;
+            p.text(
+                Rect::new(x, 6, 208, 23),
+                locale.text(name),
+                hud::MUTED,
+                font(17),
+            );
+            points(p, Rect::new(x + 56, 34, 96, 60), score.0[i], 52, hud::INK);
+        }
+    })
+}
+
+pub(crate) fn board(score: &Score, locale: Localizer) -> Node<()> {
+    let mut node = Node::stack("board")
+        .size(BOARD.0, BOARD.1)
+        .paint(art::PANEL.tint(SURFACE))
+        .draw(|p| {
+            p.text(
+                Rect::new(0, 16, 480, 26),
+                locale.text(msg::live_score()),
+                hud::INK,
+                font(20),
+            );
+        })
+        .child(
+            scores(score, locale)
+                .paint(art::INSET.tint(0x10151a))
+                .at(24, 50)
+                .draw(|p| p.text(Rect::new(194, 46, 44, 34), "–", hud::MUTED, font(28))),
+        )
+        // Keep all static artwork before the retained scrolling layer.
+        .child(
+            button("details", locale.text(msg::view_match()), (), 200)
+                .on_secondary(())
+                .at(256, 174),
+        )
+        .child(
+            Node::column("score-list")
+                .at(28, 170)
+                .size(192, 48)
+                .scrollable(forma::model::ScrollAxis::Vertical)
+                .children(
+                    [
+                        (
+                            msg::total_points(),
+                            u16::from(score.0[0]) + u16::from(score.0[1]),
+                        ),
+                        (
+                            msg::difference(),
+                            u16::from(score.0[0].abs_diff(score.0[1])),
+                        ),
+                        (msg::point_limit(), 99),
+                    ]
+                    .map(|(name, value)| {
+                        Node::text(
+                            name.id(),
+                            format!("{}   {}", locale.text(name), locale.number(value)),
+                        )
+                        .font(Font::Native)
+                        .size(192, 24)
+                        .justify(Align::Center)
+                    }),
+                ),
+        )
+        .child(
+            Node::new("score-thumb")
+                .size(4, 48)
+                .at(224, 170)
+                .rounded(2)
+                .bg_rgb(hud::MUTED)
+                .scroll_thumb(
+                    "score-list",
+                    [
+                        forma::model::ThumbAxis::Fixed,
+                        forma::model::ThumbAxis::proportional(18),
+                    ],
+                ),
+        );
+    node.inherit_direction(locale.direction());
+    node
+}
+
+#[cfg(feature = "build")]
+pub(crate) fn register(
+    engine: &forma::render::Engine<'_>,
+    atlas: &mut forma::render::Atlas,
+) -> Result<(), forma::model::EngineError> {
+    atlas.register_layer(&PANEL, engine.compile_layer(&PANEL, panel_art())?)
+}
+
+#[cfg(feature = "build")]
+pub(crate) fn compile(
+    engine: &forma::render::Engine<'_>,
+    atlas: &mut forma::render::Atlas,
+) -> Result<(), forma::model::EngineError> {
+    use forma::render::{CanvasFrame, WorldPanelFrame};
+    let score = Score::default();
+    for locale in msg::CATALOG.locales() {
+        CanvasFrame::compile(
+            engine,
+            atlas,
+            detail(score, Scope::Shared, &controls::shared_theme(), locale)?,
+        )?;
+        CanvasFrame::compile(engine, atlas, SCORE.place(score_hud(&score, locale))?)?;
+        WorldPanelFrame::compile(
+            engine,
+            atlas,
+            forma::model::Profile::new(BOARD.0, BOARD.1),
+            board(&score, locale),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "build")]
+pub(crate) fn validate(
+    index: &forma::render::GlyphIndex,
+) -> Result<usize, forma::model::EngineError> {
+    use forma::render::{CanvasFrame, WorldPanelFrame};
+    let engine = crate::demo::engine(index.text());
+    let score = Score::SAMPLE;
+    let mut largest = 0;
+    for locale in msg::CATALOG.locales() {
+        let menu = CanvasFrame::render(
+            &engine,
+            index,
+            detail(score, Scope::Shared, &controls::shared_theme(), locale)?,
+        )?;
+        let panel = WorldPanelFrame::render(
+            &engine,
+            index,
+            forma::model::Profile::new(BOARD.0, BOARD.1),
+            board(&score, locale),
+        )?;
+        let mut focus_bytes = 0;
+        for target in panel.targets() {
+            let bounds = target.visible_bounds();
+            let (_, focus) = forma::render::world_focus(
+                index,
+                forma::render::WorldMarker {
+                    bounds,
+                    icon: target.cursor,
+                    palette: Default::default(),
+                },
+            )?;
+            focus_bytes = focus_bytes.max(focus.bytes);
+        }
+        let panel_bytes = panel
+            .planes()
+            .iter()
+            .map(|plane| plane.bytes)
+            .sum::<usize>();
+        largest = largest.max(menu.stream().bytes.max(panel_bytes + focus_bytes));
+    }
+    Ok(largest)
+}

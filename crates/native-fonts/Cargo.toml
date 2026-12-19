@@ -1,0 +1,22 @@
+[package]
+name = "forma-native-fonts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Font metrics import and resource pack verification for Forma"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+forma-scene.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+png.workspace = true
+zip.workspace = true
+tempfile.workspace = true
