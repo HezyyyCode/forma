@@ -4,8 +4,8 @@ use forma_assets::Atlas;
 use forma_font_compiler::compile;
 use forma_layout::Engine;
 use forma_model::{
-    ActionId, EngineError, Font, Insets, Node, Paint, Profile, Rect, RichText, Size, Style, TextSpan,
-    Typography,
+    ActionId, EngineError, Font, Insets, Node, Paint, Profile, Rect, RichText, Size, Style,
+    TextSpan, Typography,
 };
 use forma_scene::DrawOp;
 
