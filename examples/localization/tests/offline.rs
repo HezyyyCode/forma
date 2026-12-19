@@ -5,7 +5,7 @@
 mod offline;
 
 #[test]
-fn arabic_party_size_uses_dual_and_singular_forms() {
+fn party_labels_follow_the_count_and_language_preference() {
     let (mut session, en) = offline::start(
         forma_localization::workbench().unwrap(),
         "Localization",
@@ -15,7 +15,7 @@ fn arabic_party_size_uses_dual_and_singular_forms() {
     session.set_client_locale("ar_eg").unwrap();
     let mut state = offline::render(&mut session);
     assert_eq!(state["direction"], "rtl");
-    for label in ["مستكشفان", "مستكشف واحد"] {
+    for label in ["مستكشفان", "مستكشف واحد", "لا يوجد مستكشفون"] {
         state = offline::click(&mut session, &state, |n| n["label"] == "إزالة");
         assert!(
             state["frame"]["semantics"]
@@ -25,4 +25,11 @@ fn arabic_party_size_uses_dual_and_singular_forms() {
                 .any(|n| n["label"] == label)
         );
     }
+    state = offline::click(&mut session, &state, |n| n["label"] == "دعوة");
+    state = offline::click(&mut session, &state, |n| n["label"] == "English");
+    assert_eq!(state["direction"], "ltr");
+    state = offline::click(&mut session, &state, |n| n["label"] == "Follow client");
+    assert_eq!(state["direction"], "rtl");
+    session.open(1).unwrap();
+    session.render().unwrap();
 }

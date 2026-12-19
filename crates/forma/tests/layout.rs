@@ -538,6 +538,7 @@ fn virtual_list_reanchors_after_measurement_and_reorder_and_builds_only_visible_
 fn dynamic_prefix_index_matches_linear_scan_at_every_edge() {
     let mut heights = [2, 7, 0, 3, 4, 6, 8, 9, 5];
     let mut rows = RowIndex::new(heights);
+    assert!(rows.visible(3, 0).is_empty());
     for (index, height) in [(0, 3), (8, 1), (2, 9), (4, 0), (7, 12)] {
         assert_eq!(rows.update(index, height), Some(heights[index]));
         heights[index] = height;

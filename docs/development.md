@@ -67,7 +67,6 @@ Keep reusable controls in `forma-widgets` as ordinary view builders. Put shared 
 - Cargo discovers each package under `examples/*`. Keep its entry point and assets in that directory. Examples can use `forma`, `forma-tools` and `forma-pumpkin` independently. No workspace package depends on an example. Root builds select the crates under `crates/` by default. Use `-p` for one example or `--workspace` for all packages.
 - [`xtask`](../xtask/Cargo.toml) is a private workspace binary for maintainers. The [Cargo alias](../.cargo/config.toml) runs it on demand. It invokes the example CLIs without linking the examples into the tool. No library or example depends on it.
 - The facade enables the `svg` feature of `forma-vector` for `forma::drawing::parse_svg` and `parse_path_data`. Engine crates and preview can rasterize prepared graphics without compiling the parser. Cargo unifies features when building multiple consumers together.
-- The [architecture tests](../crates/forma/tests/architecture.rs) check workspace dependencies across runtime crates, build scripts and examples, including optional and platform-specific declarations. They also check the preview and SVG feature boundaries. Run `cargo test --locked -p forma --test architecture` when changing manifests.
 
 ## Development checks
 

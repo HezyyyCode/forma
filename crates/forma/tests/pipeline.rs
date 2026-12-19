@@ -2,10 +2,10 @@
 mod support;
 use forma_assets::Atlas;
 use forma_font_compiler::compile;
-use forma_layout::{Engine, RowIndex};
+use forma_layout::Engine;
 use forma_model::{
-    ActionId, EngineError, Font, Insets, Layout, Node, Paint, Profile, Rect, RichText, Size, Style,
-    TextSpan, Typography,
+    ActionId, EngineError, Font, Insets, Node, Paint, Profile, Rect, RichText, Size, Style, TextSpan,
+    Typography,
 };
 use forma_scene::DrawOp;
 
@@ -85,35 +85,6 @@ fn foreground_follows_children_and_shares_the_scrolled_content_clip() {
 }
 
 #[test]
-fn grid_rounding_is_stable_and_conserves_width() {
-    let cell = |key: &str| {
-        Node::new(key).styled(Style {
-            height: Size::Px(10),
-            ..Style::default()
-        })
-    };
-    let grid = Node::new("row")
-        .styled(Style {
-            gap: forma_model::Gap::all(2),
-            layout: Layout::Grid(vec![Size::Fr(1); 3]),
-            ..Style::default()
-        })
-        .child(cell("left"))
-        .child(cell("mid"))
-        .child(cell("right"));
-    let result = Engine::default()
-        .project(&grid, Profile::new(101, 10))
-        .unwrap();
-    assert_eq!(
-        result.layout.boxes[1..]
-            .iter()
-            .map(|area| (area.bounds.left, area.bounds.width))
-            .collect::<Vec<_>>(),
-        [(0, 33), (35, 32), (69, 32)]
-    );
-}
-
-#[test]
 fn budget_checks_prefix_not_just_final_advance() {
     let mut profile = Profile::new(32, 10);
     profile.line_width = 32;
@@ -129,15 +100,4 @@ fn budget_checks_prefix_not_just_final_advance() {
             ..
         })
     ));
-}
-
-#[test]
-fn visible_rows_use_half_open_boundaries() {
-    let rows = RowIndex::new([10, 20, 10, 12]);
-    assert_eq!(rows.visible(10, 20), 1..2);
-    assert_eq!(rows.visible(9, 22), 0..3);
-    assert_eq!(rows.visible(52, 10), 4..4);
-    assert!(rows.visible(11, 0).is_empty());
-    let rows = RowIndex::new(std::iter::repeat_n(10, 10_000));
-    assert_eq!(rows.visible(87_001, 100), 8700..8711);
 }

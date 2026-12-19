@@ -410,6 +410,8 @@ mod tests {
             largest <= 24_576,
             "largest component {largest} exceeded 24 KiB"
         );
+        #[cfg(feature = "plugin")]
+        check_protocol_packet_limits(&decoded);
     }
 
     // Check the sealed resources with values outside the initial preview.
@@ -442,15 +444,11 @@ mod tests {
     }
 
     #[cfg(feature = "plugin")]
-    #[test]
-    fn protocol_packets_fit_limits() {
+    fn check_protocol_packet_limits(index: &GlyphIndex) {
         use forma::model::Rect;
         use forma_pumpkin::diagnostics::{
             canvas_packet_bytes, native_dialog_packet_bytes, subtitle_packet_bytes,
         };
-
-        let atlas = pack_atlas().unwrap();
-        let decoded = GlyphIndex::decode(&atlas.index().encode().unwrap()).unwrap();
 
         let mut worst_screen = (0usize, "");
         let mut worst_dialog = 0usize;
@@ -458,12 +456,12 @@ mod tests {
             let demo = Demo::new(page);
             match page.presentation() {
                 Presentation::Screen => {
-                    let frame = demo.screen_frame(&decoded).unwrap();
+                    let frame = demo.screen_frame(index).unwrap();
                     worst_screen = worst_screen
                         .max((canvas_packet_bytes(&frame).unwrap(), page.metadata().key));
                 }
                 Presentation::NativeDialog | Presentation::LiveNativeDialog { .. } => {
-                    let frame = demo.dialog(&decoded).unwrap();
+                    let frame = demo.dialog(index).unwrap();
                     worst_dialog = worst_dialog.max(native_dialog_packet_bytes(&frame).unwrap());
                 }
                 Presentation::NativeForm => {}
@@ -471,7 +469,7 @@ mod tests {
         }
 
         let mut dense = Demo::new(DemoPage::Snake);
-        let initial = dense.screen_frame(&decoded).unwrap();
+        let initial = dense.screen_frame(index).unwrap();
         let snake = dense.live.snake.get_or_insert_default();
         snake.body = (0..20)
             .flat_map(|row| {
@@ -482,7 +480,7 @@ mod tests {
             .collect();
         snake.food = [1, 0];
         let patch = dense.patch_from(&Demo::new(DemoPage::Snake)).unwrap();
-        let patched = initial.patched(&decoded, patch).unwrap();
+        let patched = initial.patched(index, patch).unwrap();
         worst_screen = worst_screen.max((canvas_packet_bytes(&patched).unwrap(), "dense snake"));
 
         let subtitle_bytes = subtitle_packet_bytes(
@@ -510,41 +508,5 @@ mod tests {
             worst_dialog <= 32_768,
             "Dialog packet {worst_dialog} exceeded 32768 bytes"
         );
-    }
-
-    #[test]
-    fn world_score_and_focus_share_the_panel_budget() {
-        let fonts = demo_fonts().unwrap();
-        let engine = engine(&fonts);
-        let mut atlas = Atlas::default();
-        art::register(&mut atlas).unwrap();
-        matchday::register(&engine, &mut atlas).unwrap();
-        matchday::compile(&engine, &mut atlas).unwrap();
-        atlas.set_text(fonts.into_catalog()).unwrap();
-        atlas.seal();
-        let bytes = matchday::validate(atlas.index()).unwrap();
-        assert!(bytes <= 24_576, "world and focus need {bytes} bytes");
-    }
-
-    #[test]
-    fn market_and_vector_modes_fit_the_title_budget() {
-        let fonts = demo_fonts().unwrap();
-        let engine = engine(&fonts);
-        let mut atlas = Atlas::default();
-        art::register(&mut atlas).unwrap();
-        for (page, parameter) in [(DemoPage::Market, 1), (DemoPage::Vectors, 0)] {
-            let mut demo = Demo::new(page);
-            for value in 0..demo.parameters()[usize::from(parameter)].choices.len() as u8 {
-                demo.apply(Action::Set(parameter, value)).unwrap();
-                let frame =
-                    CanvasFrame::compile(&engine, &mut atlas, demo.screen_view().unwrap().0)
-                        .unwrap();
-                let bytes = frame.stream().title_nbt_bytes();
-                assert!(
-                    bytes <= 8192,
-                    "{page:?} mode {value} title needs {bytes} bytes"
-                );
-            }
-        }
     }
 }

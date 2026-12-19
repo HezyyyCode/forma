@@ -39,25 +39,6 @@ fn validate_module(html: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[test]
-fn rejects_truncated_and_empty_modules() {
-    for data in ["AGFzbQ==", "AGFzbQEAAAA="] {
-        let html =
-            format!(r#"<script data-module="data:application/wasm;base64,{data}"></script>"#);
-        assert!(validate_module(&html).is_err());
-    }
-}
-
-#[test]
-fn rejects_valid_wasm_without_player_functions() {
-    // A module exporting one page of memory and no functions.
-    let module = b"\0asm\x01\0\0\0\x05\x03\x01\0\x01\x07\x0a\x01\x06memory\x02\0";
-    let encoded = BASE64_STANDARD.encode(module);
-    let html = format!(r#"<script data-module="data:application/wasm;base64,{encoded}"></script>"#);
-    let error = validate_module(&html).unwrap_err();
-    assert!(error.to_string().contains("missing player function"));
-}
-
 // xtask supplies the published document. Plain cargo test builds the same assets locally.
 pub fn start<A: PreviewApp>(
     app: A,

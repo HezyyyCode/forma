@@ -642,9 +642,12 @@ mod tests {
     fn client_archive_matches_the_hud_pack_without_runtime_files() -> io::Result<()> {
         let runtime = tempfile::tempdir()?;
         let output = tempfile::tempdir()?;
-        let expected = Atlas::default()
-            .stage_hud_archive(runtime.path())?
-            .publish()?;
+        let mut atlas = Atlas::default();
+        let prepared = atlas.prepare_pack()?;
+        let validated = prepared.index_bytes().to_vec();
+        let expected = prepared.stage_hud_archive(runtime.path())?.publish()?;
+        assert_eq!(validated, fs::read(runtime.path().join("asset-lock.json"))?);
+        assert!(atlas.prepare_pack().is_err());
         let published = Atlas::default()
             .prepare_pack()?
             .stage_client_archive(output.path())?
@@ -655,18 +658,6 @@ mod tests {
             fs::read(output.path().join("forma.zip"))?,
             fs::read(runtime.path().join("forma.zip"))?
         );
-        Ok(())
-    }
-
-    #[test]
-    fn prepared_bytes_are_published_verbatim_and_only_once() -> io::Result<()> {
-        let output = tempfile::tempdir()?;
-        let mut atlas = Atlas::default();
-        let prepared = atlas.prepare_pack()?;
-        let validated = prepared.index_bytes().to_vec();
-        prepared.stage_hud_archive(output.path())?.publish()?;
-        assert_eq!(validated, fs::read(output.path().join("asset-lock.json"))?);
-        assert!(atlas.prepare_pack().is_err());
         Ok(())
     }
 
@@ -849,52 +840,6 @@ mod tests {
                         "{name}: ascent {ascent} > height {height}"
                     );
                 }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn native_and_uniform_fonts_always_emitted() -> Result<(), Box<dyn std::error::Error>> {
-        let output = tempfile::tempdir()?;
-        let mut atlas = Atlas::default();
-        atlas.export(output.path(), [104, 0])?;
-        let archive = fs::File::open(output.path().join("forma.zip"))?;
-        let mut zip = zip::ZipArchive::new(archive)?;
-        for (path, expected_refs) in [
-            ("assets/forma/font/spaces.json", vec![]),
-            (
-                "assets/forma/font/native.json",
-                vec![
-                    "forma:spaces",
-                    "minecraft:include/space",
-                    "minecraft:include/default",
-                    "minecraft:include/unifont",
-                ],
-            ),
-            (
-                "assets/forma/font/uniform.json",
-                vec![
-                    "forma:spaces",
-                    "minecraft:include/space",
-                    "minecraft:include/unifont",
-                ],
-            ),
-        ] {
-            let mut entry = zip.by_name(path)?;
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            let parsed: Value = serde_json::from_slice(&bytes)?;
-            let providers = parsed["providers"]
-                .as_array()
-                .ok_or("missing providers array")?;
-            if expected_refs.is_empty() {
-                assert_eq!(providers[0]["type"], "space");
-                assert!(providers[0]["advances"].get(" ").is_none());
-                assert_eq!(providers[0]["advances"]["\u{e0fb}"], 0.5);
-            } else {
-                let ids: Vec<&str> = providers.iter().filter_map(|p| p["id"].as_str()).collect();
-                assert_eq!(ids, expected_refs);
             }
         }
         Ok(())

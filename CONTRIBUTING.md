@@ -25,7 +25,6 @@ Install [rustup](https://rustup.rs/) and run commands from the repository root. 
 | [Workbench](crates/preview/src/workbench/) | [Player state and navigation](crates/forma/tests/workbench.rs) | `cargo test --locked -p forma --features preview-build --test workbench` |
 | [Preview input](crates/preview/src/session/input.rs) | [Clicks and key presses](crates/preview/tests/input.rs) | `cargo test --locked -p forma-preview --features build --test input` |
 | [Plugin runtime](crates/pumpkin/src/) | [Mounts](crates/pumpkin/src/api/mount/tests.rs) and [world panels](crates/pumpkin/src/world/viewer.rs) | `cargo test --locked -p forma-pumpkin --lib` |
-| [Dependencies and features](docs/development.md#build-and-runtime-boundaries) | [Crate boundaries](crates/forma/tests/architecture.rs) | `cargo test --locked -p forma --test architecture` |
 
 If Cargo reports zero tests, check the feature flag. `forma` uses `preview-build` for workbench tests. `forma-preview` uses `build` for input tests. See the [source map](docs/development.md#follow-a-view-through-the-source) for other parts of the UI.
 
@@ -45,7 +44,7 @@ For a bug fix, first reproduce the failure in a test. Assert the message sent or
 
 - **Public API** — Update the [rustdoc on the item](docs/development.md#write-and-test-api-documentation). For a new control, check the [widget exports](crates/widgets/src/lib.rs) and [prelude](crates/forma/src/prelude.rs), then link a runnable example from the [control index](crates/forma/README.md#find-a-control).
 - **Guides** — Markdown and rustdoc share the [chapter files](crates/forma/guide/). Run `cargo test --locked -p forma --features preview-build --doc` to test their examples.
-- **Examples** — List the purpose and command in the [index](examples/README.md). Put the walkthrough in the example’s README. For Quickstart, `cargo test --locked -p forma-quickstart --test audio` tests the model and `cargo run --locked -p forma-quickstart -- check` validates the resources.
+- **Examples** — List the purpose and command in the [index](examples/README.md). Put the walkthrough in the example’s README. For Quickstart, `cargo test --locked -p forma-quickstart --test offline` exercises the audio controls and `cargo run --locked -p forma-quickstart -- check` validates the resources.
 
 ## Commit messages
 

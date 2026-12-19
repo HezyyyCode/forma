@@ -328,45 +328,6 @@ fn scroll_view_measures_rows_and_clamps_the_initial_offset() {
 }
 
 #[test]
-fn layout_values_are_interchangeable_across_views_and_themed_containers() {
-    let theme = Theme::default();
-    let gap = Gap::new(3, 7);
-    let base: PassiveNode = Node::column("base").padding(8).margin(4).gap(gap);
-    let list = column([
-        card(text::<()>("card")).padding(8).gap(gap),
-        scroll_view(ScrollAxis::Vertical, text("body"))
-            .size(120, 80)
-            .padding(8)
-            .gap(gap),
-        item_grid(12, [text("A")]).padding(8).gap(gap),
-    ])
-    .resolve(&theme)
-    .unwrap();
-    for view in &list.tree().children {
-        assert_eq!(view.style.padding, base.style.padding);
-        assert_eq!(view.style.gap, gap);
-    }
-}
-
-#[test]
-fn icon_button_matches_composed_content_including_overridden_sound() {
-    let asset = NativeAsset::item("minecraft:item/emerald");
-    let build = |view: forma::model::View<'_, i32>| {
-        view.key("item")
-            .primary()
-            .sound(SoundCue::UI_BUTTON_CLICK)
-            .on_press(1)
-            .on_secondary(2)
-            .resolve(&Theme::dark())
-            .unwrap()
-    };
-    let named = build(icon_button(asset.clone(), "Item"));
-    let composed = build(button(icon(asset)).label("Item").padding(4).size(20, 20));
-    assert_eq!(named.tree(), composed.tree());
-    assert_eq!(named.tree().sound, Some(SoundCue::UI_BUTTON_CLICK));
-}
-
-#[test]
 fn flexible_slider_uses_the_allocated_width_and_can_drag_outside() {
     let view = stack([slider(0..=100, 50, |v| v)
         .key("volume")

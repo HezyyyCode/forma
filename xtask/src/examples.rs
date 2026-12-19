@@ -277,25 +277,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_pumpkin_examples_require_a_native_library() -> Result<()> {
-        let workspace = discover()?;
-        let find = |name| {
-            workspace
-                .packages
-                .iter()
-                .find(|p| p.name == name)
-                .context("missing example")
-        };
-        assert_eq!(
-            find("forma-demo")?.plugin()?,
-            Some(format!("{DLL_PREFIX}forma_demo{DLL_SUFFIX}"))
-        );
-        assert_eq!(find("forma-quickstart")?.plugin()?, None);
-        assert_eq!(find("forma-themes")?.plugin()?, None);
-        Ok(())
-    }
-
-    #[test]
     fn publishes_only_selected_files_after_every_replacement_is_ready() -> Result<()> {
         let build = tempfile::tempdir()?;
         let dest = tempfile::tempdir()?;

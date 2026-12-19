@@ -550,42 +550,6 @@ fn reopening_a_surface_is_independent_and_back_restores_the_previous_viewport() 
 }
 
 #[test]
-fn world_wheel_rebuilds_rows_and_releases_the_boundary() {
-    let data = VirtualList::new((0..50).map(|n| (n, 20))).unwrap();
-    let app = Program::new(move || data.clone(), |_, _: ()| {}).world_panel(
-        "panel",
-        WorldPanelOptions::interactive(Profile::new(200, 100), ScrollScope::PerViewer),
-        |rows| {
-            virtual_list(rows, |key| {
-                text(key.to_string()).font(Font::baked_charset("0123456789"))
-            })
-            .height(60)
-            .key("rows")
-            .width(140)
-        },
-    );
-    let mut s = Workbench::program("Panel", app)
-        .unwrap()
-        .into_session()
-        .unwrap();
-    let first = render(&mut s).unwrap();
-    assert!(
-        first["frame"]["scrollRegions"][0]["down"]
-            .as_bool()
-            .unwrap()
-    );
-    let old = generation(&first).unwrap();
-    assert!(s.scroll(old, [5, 5], [0, -24]).unwrap().is_none());
-    let moved: Value =
-        serde_json::from_str(&s.scroll(old, [5, 5], [0, 120]).unwrap().unwrap()).unwrap();
-    assert!(node(&moved, "rows/6").is_some());
-    assert!(node(&moved, "rows/0").is_none());
-    assert!(s.scroll(old, [5, 5], [0, 120]).unwrap().is_none());
-    s.advance(16).unwrap();
-    assert_eq!(generation(&render(&mut s).unwrap()), generation(&moved));
-}
-
-#[test]
 fn quick_and_full_checks_visit_the_declared_windows() {
     use forma::preview::Coverage;
     let data = VirtualList::new((0..60).map(|n| (n, 22))).unwrap();
@@ -1125,9 +1089,27 @@ fn world_scroll_scope_survives_player_switch_and_reconnect() {
             .unwrap();
         let initial = render(&mut s).unwrap();
         let first = s.app().viewer().unwrap();
-        s.scroll(generation(&initial).unwrap(), [5, 5], [0, 120])
+        let generation_before_scroll = generation(&initial).unwrap();
+        assert_eq!(initial["frame"]["scrollRegions"][0]["down"], true);
+        assert!(
+            s.scroll(generation_before_scroll, [5, 5], [0, -24])
+                .unwrap()
+                .is_none()
+        );
+        let moved = s
+            .scroll(generation_before_scroll, [5, 5], [0, 120])
             .unwrap()
             .unwrap();
+        let moved: Value = serde_json::from_str(&moved).unwrap();
+        assert!(node(&moved, "list/6").is_some());
+        assert!(node(&moved, "list/0").is_none());
+        assert!(
+            s.scroll(generation_before_scroll, [5, 5], [0, 120])
+                .unwrap()
+                .is_none()
+        );
+        s.advance(16).unwrap();
+        assert_eq!(generation(&render(&mut s).unwrap()), generation(&moved));
         let offset = |s: &PreviewSession<Workbench>| {
             s.app().session().unwrap().viewports()["list"].offset[1]
         };

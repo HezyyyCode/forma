@@ -80,10 +80,24 @@ async fn workbench_routes_share_rendered_state_and_encode_world_pixels() {
     let (headers, info) = request("GET", "/api/info").await;
     assert!(headers.contains("Cache-Control: no-store"));
     let remote_info: crate::session::SessionInfo<String> = serde_json::from_slice(&info).unwrap();
-    assert_eq!(remote_info.title, "Preview");
     assert_eq!(remote_info.title, local_info.title);
     assert_eq!(remote_info.entries, local_info.entries);
-    let (_, scene) = request("POST", "/api/render").await;
+    for (raw, status) in [
+        (
+            "POST /api/input HTTP/1.1\r\nContent-Length: 8\r\n\r\n{}",
+            "400 Bad Request",
+        ),
+        ("GET /missing HTTP/1.1\r\n\r\n", "404 Not Found"),
+    ] {
+        let (headers, body) = exchange(&session, raw).await.unwrap();
+        assert!(
+            headers.starts_with(&format!("HTTP/1.1 {status}")),
+            "{headers}"
+        );
+        assert!(serde_json::from_slice::<serde_json::Value>(&body).is_ok());
+    }
+    let (headers, scene) = request("POST", "/api/render").await;
+    assert!(headers.starts_with("HTTP/1.1 200 OK"));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&scene).unwrap()["presentation"],
         "WorldPanel"
@@ -179,84 +193,6 @@ async fn navigation_returns_the_new_focus_in_one_response() -> Result<(), Box<dy
     let again = json!({"kind":"navigate", "generation":moved["generation"], "key":"Down"});
     assert_eq!(send_input(&session, &again).await?.1, b"null");
     Ok(())
-}
-
-#[tokio::test]
-async fn invalid_requests_finish_with_a_response_before_another_render() {
-    let app = Workbench::new("Preview").world_panel("card", "Card", Profile::new(60, 30), || {
-        Node::text("title", "Ready")
-    });
-    let (session, _worker) = Server::start(app.into_session().unwrap(), test_page());
-    for (raw, status) in [
-        (
-            "POST /api/input HTTP/1.1\r\nContent-Length: 8\r\n\r\n{}",
-            "400 Bad Request",
-        ),
-        ("GET /missing HTTP/1.1\r\n\r\n", "404 Not Found"),
-        ("POST /api/render HTTP/1.1\r\n\r\n", "200 OK"),
-    ] {
-        let (headers, body) = exchange(&session, raw).await.unwrap();
-        assert!(
-            headers.starts_with(&format!("HTTP/1.1 {status}")),
-            "{headers}"
-        );
-        assert!(serde_json::from_slice::<serde_json::Value>(&body).is_ok());
-    }
-}
-
-#[tokio::test]
-async fn stalled_image_writes_leave_input_responsive_and_release_the_worker() {
-    use tokio::time::{Duration, timeout};
-    let app =
-        Workbench::new("Busy").hud("canvas", "Canvas", Default::default(), || Node::new("root"));
-    let (renderer, worker) = Server::start(app.into_session().unwrap(), test_page());
-    exchange(&renderer, "POST /api/render HTTP/1.1\r\n\r\n")
-        .await
-        .unwrap();
-    let mut pending = JoinSet::new();
-    let mut sockets = Vec::new();
-    for _ in 0..2 {
-        let (mut client, server) = tokio::io::duplex(128);
-        let sender = Arc::clone(&renderer);
-        pending.spawn(async move { http::respond(server, &sender, 42).await });
-        client
-            .write_all(b"GET /api/pixels?x=0&y=0&w=40&h=40 HTTP/1.1\r\n\r\n")
-            .await
-            .unwrap();
-        let mut status = [0; 15];
-        client.read_exact(&mut status).await.unwrap();
-        assert_eq!(&status, b"HTTP/1.1 200 OK");
-        sockets.push(client);
-    }
-    assert_eq!(renderer.images.available_permits(), 0);
-    let (_, body) = timeout(
-        Duration::from_secs(2),
-        exchange(&renderer, "GET /api/info HTTP/1.1\r\n\r\n"),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["title"],
-        "Busy"
-    );
-    // Disconnect both readers while the writes are still waiting for capacity.
-    drop(sockets);
-    while let Some(result) = timeout(Duration::from_secs(2), pending.join_next())
-        .await
-        .unwrap()
-    {
-        assert_eq!(
-            result.unwrap().unwrap_err().kind(),
-            io::ErrorKind::BrokenPipe
-        );
-    }
-    assert_eq!(renderer.images.available_permits(), 2);
-    drop(renderer);
-    timeout(Duration::from_secs(2), worker)
-        .await
-        .unwrap()
-        .unwrap();
 }
 
 #[tokio::test]

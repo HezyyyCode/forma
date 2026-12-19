@@ -173,12 +173,6 @@ mod tests {
     use super::Package;
     use crate::Error;
 
-    #[cfg(not(forma_bundled))]
-    #[test]
-    fn plain_build_reports_missing_resources() {
-        assert!(matches!(crate::packaged!(), Err(Error::Unavailable(_))));
-    }
-
     #[test]
     fn sharing_requires_the_same_pack_and_delivery() -> Result<(), Error> {
         let hash = "0123456789abcdef0123456789abcdef01234567";

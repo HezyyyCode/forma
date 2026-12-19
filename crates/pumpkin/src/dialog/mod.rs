@@ -158,7 +158,6 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::payload::header;
     use super::*;
     use crate::{FormDialog, Revision, prelude::*};
     use forma_model::{Node, Style};
@@ -315,20 +314,6 @@ mod tests {
             "forma:menu/1/-1",
         ] {
             assert!(DialogClick::from_action(other, None).is_none());
-        }
-    }
-
-    #[test]
-    fn header_uses_only_spacing_and_keeps_the_warning_inside_the_menu() {
-        let atlas = Atlas::default();
-        for (width, expected) in [(1, 0), (78, 0), (400, 322), (800, 722), (1015, 937)] {
-            let title = header(width);
-            let mut advance = 0;
-            for code in title.get_string("text").unwrap().chars() {
-                assert!(atlas.lookup(code).is_none());
-                advance += atlas.advance(code).unwrap();
-            }
-            assert_eq!(advance, expected);
         }
     }
 

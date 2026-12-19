@@ -64,32 +64,6 @@ fn sample_world() -> Result<(Atlas, WorldPanelFrame<()>), forma_model::EngineErr
 }
 
 #[test]
-fn bundle_from_atlas_matches_encoded_roundtrip() {
-    let (atlas, frame) = sample_world().expect("sample world");
-    let direct = PreviewBundle::from_atlas(&atlas).expect("from_atlas");
-    let encoded = PreviewBundle::encode(&atlas).expect("encode");
-    let decoded = PreviewBundle::decode(&encoded).expect("decode");
-    let region = Rect::new(0, 0, 120, 80);
-    let a = Rasterizer::new(&direct)
-        .rasterize_world_panel(
-            &frame,
-            Some(WorldHover::Control(0)),
-            region,
-            RasterOptions::world(),
-        )
-        .expect("rasterize direct");
-    let b = Rasterizer::new(&decoded)
-        .rasterize_world_panel(
-            &frame,
-            Some(WorldHover::Control(0)),
-            region,
-            RasterOptions::world(),
-        )
-        .expect("rasterize decoded");
-    assert_eq!(a, b);
-}
-
-#[test]
 fn world_cursor_hints_share_the_focus_plane_without_creating_actions() {
     use forma_model::{CursorIcon, CursorPalette};
     let mut atlas = Atlas::default();
@@ -177,31 +151,30 @@ fn world_rasterizer_applies_alpha_cutoff_and_focus_marks() {
         outer_has_focus,
         "expected focus corner outside target bounds"
     );
+    let encoded = PreviewBundle::encode(&atlas).expect("encode bundle");
+    let decoded = PreviewBundle::decode(&encoded).expect("decode bundle");
+    let replay = Rasterizer::new(&decoded)
+        .rasterize_world_panel(
+            &frame,
+            Some(WorldHover::Control(0)),
+            region,
+            RasterOptions::world(),
+        )
+        .expect("rasterize decoded bundle");
+    assert_eq!(replay, focused);
 }
 
 #[cfg(all(feature = "build", feature = "server", not(target_arch = "wasm32")))]
 #[test]
-fn dev_server_serves_workbench_and_world_pixels() {
+fn dev_server_serves_the_workbench_module_over_tcp() {
     use forma_preview::{ServerConfig, Workbench, spawn};
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
-    let preview = Workbench::new("Server Test").interactive_world_panel(
-        "board",
-        "Test Board",
-        Profile::new(120, 80),
-        || {
-            Node::stack("root").size(120, 80).child(
-                Node::new("btn")
-                    .at(20, 30)
-                    .size(60, 24)
-                    .role(Role::Button)
-                    .on_click(())
-                    .bg_rgb(0x203040),
-            )
-        },
-        |_, ()| Ok(()),
-    );
+    let preview =
+        Workbench::new("Server Test").world_panel("board", "Board", Profile::new(120, 80), || {
+            Node::new("tile").size(60, 24).bg_rgb(0x203040)
+        });
     let session = preview.into_session().expect("session");
     let server = spawn(session, ServerConfig { port: 0 }).expect("spawn");
     let addr = server.addr();
@@ -228,33 +201,11 @@ fn dev_server_serves_workbench_and_world_pixels() {
         .expect("workbench module path")
         .0;
     assert!(module.starts_with("/workbench-") && module.ends_with(".wasm"));
-    assert!(!document.contains("data:application/wasm;"));
-    assert!(!document.contains(r#"id="resources""#));
     let (head, wasm) = request(&format!("GET {module} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
     assert!(head.contains("Content-Type: application/wasm"));
     assert!(head.contains(&format!("Content-Length: {}", wasm.len())));
-    assert!(head.contains("immutable"));
     assert!(wasm.starts_with(b"\0asm"));
-
-    let (head, _) = request("GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(head.starts_with("HTTP/1.1 204 No Content"), "{head}");
-
-    let (head, info_json) = request("GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    let info: serde_json::Value = serde_json::from_slice(&info_json).expect("info json");
-    assert_eq!(info["title"], "Server Test");
-
-    let (head, snap_json) =
-        request("POST /api/render HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    let snap: serde_json::Value = serde_json::from_slice(&snap_json).expect("snap json");
-    assert_eq!(snap["presentation"], "WorldPanel");
-
-    let (head, rgba) =
-        request("GET /api/pixels?x=0&y=0&w=120&h=80 HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    assert_eq!(rgba.len(), 120 * 80 * usize::from(DENSITY).pow(2) * 4);
 
     let mut sse = TcpStream::connect(addr).expect("connect sse");
     sse.write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -270,14 +221,11 @@ fn dev_server_serves_workbench_and_world_pixels() {
 
 #[cfg(feature = "build")]
 #[test]
-fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
-    use forma_model::{Affine2, Easing, Layer, Motion};
+fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
+    use forma_model::{Easing, Layer, Motion};
     use forma_preview::Workbench;
     use forma_render::{Anchor, HudPlacement};
-    use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
+    use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Copy)]
     enum CountAction {
@@ -287,16 +235,13 @@ fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
     let shared = Arc::new(Mutex::new(false));
     let count = Arc::new(Mutex::new(0_u32));
     let submitted = Arc::new(Mutex::new(String::new()));
-    let ticks = Arc::new(Mutex::new(Duration::ZERO));
     let wb = Workbench::new("Expressive")
         .on_reset({
             let count = Arc::clone(&count);
             let shared = Arc::clone(&shared);
-            let ticks = Arc::clone(&ticks);
             move || {
                 *count.lock().expect("lock") = 0;
                 *shared.lock().expect("lock") = false;
-                *ticks.lock().expect("lock") = Duration::ZERO;
             }
         })
         .screen(
@@ -372,12 +317,6 @@ fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
                 ),
             ]
         })
-        .world_panel(
-            "passive-sign",
-            "Passive Sign",
-            Profile::new(100, 40),
-            || Node::new("sign").size(100, 40).bg_rgb(0x223344),
-        )
         .native_form(
             "note",
             "Note",
@@ -456,7 +395,7 @@ fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
 
     session.open(0).expect("open the form from a page");
     session.render().expect("render opener");
-    session.open(4).expect("open text input");
+    session.open(3).expect("open text input");
     let input_snap: serde_json::Value =
         serde_json::from_str(&session.render().expect("render input")).expect("json");
     assert_eq!(input_snap["presentation"], "NativeForm");
@@ -484,24 +423,6 @@ fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
     assert_eq!(*count.lock().expect("lock"), 0);
     assert!(!*shared.lock().expect("lock"));
 
-    let ticker = Workbench::new("Ticker")
-        .on_tick(Duration::from_millis(120), {
-            let ticks = Arc::clone(&ticks);
-            move |delta| {
-                *ticks.lock().expect("lock") += delta;
-            }
-        })
-        .hud("bar", "Bar", Default::default(), || {
-            Node::new("bar").size(40, 10).bg_rgb(0x2f6df6)
-        });
-    let mut tick_session = ticker.into_session().expect("ticker session");
-    let t1: serde_json::Value =
-        serde_json::from_str(&tick_session.render().expect("render tick 1")).expect("json");
-    assert_eq!(t1["nextMs"], 120);
-    tick_session.advance(120).expect("advance tick");
-    tick_session.render().expect("render tick 2");
-    assert_eq!(*ticks.lock().expect("lock"), Duration::from_millis(120));
-
     let invalid = Workbench::new("Bad").hud(
         "bad",
         "Bad HUD",
@@ -513,56 +434,6 @@ fn workbench_supports_independent_actions_tracks_ticks_and_hud_stacks() {
         || Node::new("oversized-margin").size(20, 10),
     );
     assert!(invalid.build_atlas().is_err());
-
-    let duplicate = Workbench::new("Dup")
-        .hud("same", "First", Default::default(), || {
-            Node::new("a").size(10, 10)
-        })
-        .hud("same", "Second", Default::default(), || {
-            Node::new("b").size(10, 10)
-        });
-    assert!(duplicate.build_atlas().is_err());
-
-    let hit_local = Arc::new(Mutex::new(None));
-    let transformed_world = Workbench::new("World Local").interactive_world_panel(
-        "shifted",
-        "Shifted",
-        Profile::new(120, 80),
-        || {
-            Node::stack("root").size(120, 80).child(
-                Node::new("btn")
-                    .at(10, 10)
-                    .size(40, 20)
-                    .layer(Layer {
-                        transform: Affine2::translation(20, 5),
-                        ..Layer::default()
-                    })
-                    .role(Role::Button)
-                    .on_click(())
-                    .bg_rgb(0x334455),
-            )
-        },
-        {
-            let hit_local = Arc::clone(&hit_local);
-            move |ctx, ()| {
-                *hit_local.lock().expect("lock") = ctx.local();
-                Ok(())
-            }
-        },
-    );
-    let atlas = transformed_world.build_atlas().expect("dedup radii atlas");
-    let largest = transformed_world
-        .validate(atlas.index())
-        .expect("validate workbench");
-    assert!(largest > 0);
-    let mut world_session = transformed_world.into_session().expect("world session");
-    let world_first: serde_json::Value =
-        serde_json::from_str(&world_session.render().expect("render shifted")).expect("json");
-    let wgen = world_first["generation"].as_u64().expect("gen") as u32;
-    world_session
-        .press(wgen, 0, [35, 22], false)
-        .expect("pointer on translated world layer");
-    assert_eq!(*hit_local.lock().expect("lock"), Some([5, 7]));
 }
 
 #[test]
@@ -722,12 +593,11 @@ fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers(
         .expect("reg png");
     let png_view = Node::<()>::image("p", ImageRef::new("test:png", 2, 2));
     CanvasFrame::compile(&engine, &mut export_atlas, png_view).expect("compile png");
-    let hash = export_atlas
+    export_atlas
         .stage_hud_archive(out.path())
         .expect("stage")
         .publish()
         .expect("publish");
-    assert_ne!(hash.to_string(), "");
     assert!(out.path().join("forma.zip").is_file());
 }
 

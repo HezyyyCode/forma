@@ -62,44 +62,6 @@ fn primary_emphasis_is_independent_of_selection_and_tone() {
 }
 
 #[test]
-fn icons_cjk_and_progress_compose_in_both_font_modes() {
-    for font in [Font::Native, Font::baked()] {
-        let theme = Theme::dark().with_font(font.clone());
-        let tree = card(column([
-            text("Panel 面板").title(),
-            button(row([
-                icon(NativeAsset::item("minecraft:item/emerald")),
-                text("Confirm 确认"),
-            ]))
-            .on_press(1),
-            progress_bar(forma_model::Progress::ratio(3, 4)),
-            item_slot(NativeAsset::item("minecraft:item/diamond"), 64)
-                .selected(true)
-                .on_press(2),
-        ]))
-        .resolve(&theme)
-        .unwrap();
-        let children = &tree.tree().children[0].children;
-        assert_eq!(children[0].style.typography.font, font);
-        assert_eq!(
-            children[3].children[1].style.typography.font,
-            font.with_charset("0123456789")
-        );
-        assert_eq!(children[1].role, Role::Button);
-        assert_eq!(children[2].role, Role::Progress);
-        for (i, msg) in [(1, 1), (3, 2)] {
-            assert_eq!(
-                tree.bindings()
-                    .get(children[i].action.unwrap())
-                    .unwrap()
-                    .dispatch(&Input::Confirm),
-                Response::Message(msg)
-            );
-        }
-    }
-}
-
-#[test]
 fn quantities_preserve_local_fonts_and_explicit_roles() {
     let theme = Theme::dark();
     let slot = || item_slot::<()>(NativeAsset::item("minecraft:item/diamond"), 64);

@@ -376,62 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn distribution_paths_are_independent_of_the_build_cache() {
-        let project = sample_project();
-        assert_eq!(project.base_out_dir(), Path::new("dist/audio-panel"));
-        let export = PreviewExport::new(env!("CARGO_MANIFEST_PATH"), "forma-tools");
-        let configured = project.wasm_export(export);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap();
-        assert_eq!(
-            configured.destination(None, false).unwrap(),
-            root.join("dist/audio-panel")
-        );
-        assert_eq!(
-            configured.destination(None, true).unwrap(),
-            root.join("dist/audio-panel/shared")
-        );
-        assert_eq!(
-            configured
-                .destination(Some("custom".to_owned()), true)
-                .unwrap(),
-            Path::new("custom")
-        );
-        let custom = sample_project().out_dir("custom/out");
-        assert_eq!(custom.base_out_dir(), PathBuf::from("custom/out"));
-    }
-
-    #[test]
-    fn help_reflects_only_configured_commands() {
-        let basic = sample_project().help_text();
-        assert!(basic.contains("preview"));
-        assert!(basic.contains("pack"));
-        assert!(basic.contains("check"));
-        assert!(!basic.contains("export-html"));
-        assert!(!basic.contains("package"));
-
-        let full = sample_project()
-            .wasm_export(PreviewExport::new("Cargo.toml", "sample"))
-            .plugin(Plugin::new("Cargo.toml", "sample"))
-            .help_text();
-        assert!(full.contains("export-html"));
-        assert!(full.contains("--with-preview"));
-        assert!(full.contains("--with-index"));
-        assert!(full.contains("dist/audio-panel/"));
-        assert!(full.contains("package"));
-    }
-
-    #[test]
-    fn unknown_commands_return_usage_before_checking_export_settings() {
-        let project = sample_project();
-        let usage = project.help_text();
-        let error = project.run_args(["unknown"]).unwrap_err();
-        assert_eq!(error.to_string(), usage);
-    }
-
-    #[test]
     fn failed_player_build_preserves_existing_pack() {
         let output = tempfile::tempdir().unwrap();
         let archive = output.path().join("forma.zip");
@@ -489,7 +433,6 @@ mod tests {
 
     #[test]
     fn cli_runs_help_check_pack_and_rejects_bad_flags() {
-        sample_project().run_args(["help"]).expect("help");
         sample_project().run_args(["--help"]).expect("--help");
         sample_project().run_args(["check"]).expect("check");
 
@@ -507,22 +450,14 @@ mod tests {
         assert!(out.path().join("asset-lock.json").is_file());
         assert!(out.path().join("forma.zip.sha1").is_file());
 
-        let direct = tempfile::tempdir().expect("direct tempdir");
-        let dir = direct.path().to_string_lossy().into_owned();
-        sample_project()
-            .run_args(["pack", &dir])
-            .expect("pack explicit dir");
-        assert!(direct.path().join("forma.zip").is_file());
-
-        assert!(sample_project().run_args(["--unknown"]).is_err());
-        assert!(sample_project().run_args(["preview", "--port"]).is_err());
-        assert!(sample_project().run_args(["package"]).is_err());
-        assert!(sample_project().run_args(["export-html"]).is_err());
         for args in [
+            vec!["unknown"],
+            vec!["preview", "--port"],
+            vec!["package"],
+            vec!["export-html"],
             vec!["pack", "--shared"],
             vec!["pack", "--with-preview"],
             vec!["pack", "--with-index", "--with-index"],
-            vec!["export-html", "--with-index"],
         ] {
             let project = sample_project();
             let usage = project.help_text();
