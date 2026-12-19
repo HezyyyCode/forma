@@ -85,7 +85,7 @@ Run `cargo xtask help` to list the [workspace tasks](../xtask/src/main.rs). Run 
 
 Open the exported `target/parity/<example>/index.html` in a browser to check that the workbench starts and responds to input. The automated checks validate the module and exercise the Rust session without executing the browser bindings.
 
-The [CI workflow](../.github/workflows/ci.yml) checks Rust 1.98.0 separately from the pinned development toolchain. A tag push or manual run uses `cargo xtask dist` to check the complete release bundles. The workflow leaves publication to the maintainer.
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, and tag pushes. Workspace tests and lint share one runner and its Cargo build directory. Rust 1.98.0 and offline preview checks run in parallel jobs. Jobs restore dependency caches and save them on `main`. A tag push or manual run uses `cargo xtask dist` to check the complete release bundles. The workflow leaves publication to the maintainer.
 
 Before publishing, inspect `git status --short`, run `cargo audit` with an up-to-date RustSec database, and review the [third-party notices](../THIRD_PARTY_NOTICES.md). Build in a clean checkout to keep old artifacts out of the release. The packaging commands remap workspace, home and Cargo cache paths in compiler diagnostics embedded in the outputs. Check binaries and decoded WASM for any remaining local paths, especially when using custom build flags. Verify [plugin installation](../examples/demo/README.md#install-on-pumpkin) against the matching Pumpkin build.
 

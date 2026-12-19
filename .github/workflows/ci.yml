@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -24,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [lint, tests, msrv, offline]
+        check: [workspace, msrv, offline]
     steps:
       - name: Check out the triggering commit
         env:
@@ -36,20 +38,35 @@ jobs:
           echo "::add-mask::$auth"
           git -c "http.extraHeader=Authorization: Basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-      - name: Check minimum Rust version
+      - name: Install minimum Rust version
         if: matrix.check == 'msrv'
         run: |
           rustup toolchain install 1.98.0 --profile minimal
-          cargo +1.98.0 check --locked --workspace --all-features --all-targets
+          echo 'RUSTUP_TOOLCHAIN=1.98.0' >> "$GITHUB_ENV"
       - name: Install workspace toolchain
         if: matrix.check != 'msrv'
         run: rustup toolchain install --no-self-update
-      - name: Check formatting, Clippy, documentation and WASM
-        if: matrix.check == 'lint'
-        run: cargo xtask lint
+      - name: Check formatting
+        id: fmt
+        if: matrix.check == 'workspace'
+        run: cargo fmt --all --check
+      - name: Cache Rust dependencies and build outputs
+        continue-on-error: true
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ matrix.check }}
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check minimum Rust version
+        if: matrix.check == 'msrv'
+        run: cargo check --locked --workspace --all-features --all-targets
       - name: Run all workspace tests
-        if: matrix.check == 'tests'
+        if: matrix.check == 'workspace'
         run: cargo test --locked --workspace --all-features
+      # The lint pass can reuse dependencies from the native test build.
+      - name: Check Clippy, documentation and WASM
+        if: ${{ !cancelled() && matrix.check == 'workspace' && steps.fmt.outcome == 'success' }}
+        run: cargo xtask lint
       - name: Validate WebAssembly and test exported resources
         if: matrix.check == 'offline' && !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
         run: cargo xtask parity
