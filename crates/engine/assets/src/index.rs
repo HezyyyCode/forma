@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Current runtime index schema.
-pub const INDEX_VERSION: u8 = 7;
+pub const INDEX_VERSION: u8 = 1;
 const CURSOR_FORMAT: &str = "tip-half-pixel";
 
 /// Pixel data retained for runtime composition.
@@ -887,7 +887,7 @@ mod tests {
         let mut file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(file["version"], INDEX_VERSION);
         assert!(GlyphIndex::decode(&bytes).is_ok());
-        for version in [0, 1, 2, 3, 4, 5, 6, 8] {
+        for version in [0, INDEX_VERSION + 1, 7] {
             file["version"] = version.into();
             assert!(GlyphIndex::decode(&serde_json::to_vec(&file).unwrap()).is_err());
         }

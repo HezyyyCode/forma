@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 1.0.0
 
 Initial release of Forma, a Rust UI library for Pumpkin plugins targeting Minecraft Java Edition 26.4. Players can use the standard client with a resource pack.
 

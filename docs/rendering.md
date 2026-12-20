@@ -285,7 +285,7 @@ Lower-level integrations can use `Catalog::with_native_fonts` or `Atlas::with_na
 
 ### Packaged images
 
-Index v7 gives standard rectangles their own range beginning at U+F0000 in the UI font. Each character selects a placement, two dimensions from 1, 4, 16, 64 and 256, and one of four coverage levels. The pack exports the requested combinations. `Atlas::glyphs()` reports custom artwork and `GlyphIndex::tiles()` lists standard rectangles. Both consume frame bytes when drawn. Rebuild the ZIP, preview and all participating plugins together after upgrading.
+Index v1 gives standard rectangles their own range beginning at U+F0000 in the UI font. Each character selects a placement, two dimensions from 1, 4, 16, 64 and 256, and one of four coverage levels. The pack exports the requested combinations. `Atlas::glyphs()` reports custom artwork and `GlyphIndex::tiles()` lists standard rectangles. Both consume frame bytes when drawn. Rebuild the ZIP, preview and all participating plugins together after upgrading.
 
 A dialog can move, resize and reorder retained images over prepared content without collecting every intersection as a separate sample. Native objects remain on their client rows. Draws that need to cover a previous row are converted to horizontal strips. A new font, material or precompiled-only crop still needs to be collected.
 

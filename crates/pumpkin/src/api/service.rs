@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-const SERVICE: &str = "forma:runtime/v3";
+const SERVICE: &str = "forma:runtime/v1";
 impl Payload for Runtime {
     fn get_name_static() -> &'static str {
         // Pumpkin compares the payload name before interpreting the shared Rust type.

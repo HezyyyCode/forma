@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "forma"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-assets",
  "forma-font-compiler",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "forma-assets"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-model",
  "forma-scene",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "forma-demo"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "forma",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "forma-font-compiler"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-assets",
  "forma-model",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "forma-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-pumpkin",
  "pumpkin-api-macros",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "forma-i18n"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-i18n-macros",
  "icu_locale_core",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "forma-i18n-macros"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "fluent-syntax",
  "icu_locale_core",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "forma-layout"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cosmic-text",
  "forma-model",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "forma-localization"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "forma",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "forma-model"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-i18n",
  "hashbrown 0.17.2",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "forma-native-fonts"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-scene",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "forma-preview"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "criterion",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "forma-pumpkin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "forma",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "forma-quickstart"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "forma",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "forma-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-assets",
  "forma-font-compiler",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "forma-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-i18n",
  "forma-model",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "forma-scene"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-model",
  "serde",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "forma-themes"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "forma",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "forma-tools"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-assets",
  "forma-model",
@@ -1690,14 +1690,14 @@ dependencies = [
 
 [[package]]
 name = "forma-vector"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-model",
 ]
 
 [[package]]
 name = "forma-widgets"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "forma-model",
 ]
@@ -6142,7 +6142,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-assets",
