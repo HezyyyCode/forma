@@ -123,7 +123,9 @@ impl Shape {
 }
 
 /// Spacing on the four edges of a box in logical pixels.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct Insets {
     /// Space above the box.
     pub top: u16,

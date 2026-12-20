@@ -301,24 +301,12 @@ pub(super) fn collect_motion(
         None => None,
     }
     .zip(node.layer);
-    let images: Vec<_> = node
-        .paint
-        .iter()
-        .chain(node.draws.iter().chain(&node.foregrounds).map(|d| &d.paint))
-        .filter_map(|p| match p {
-            forma_model::Paint::Image { source, .. } if p.frame_rate().is_some() => {
-                Some(source.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    if clip.is_some() || !images.is_empty() {
+    if clip.is_some() || node.image_sources().any(|s| s.animation().is_some()) {
         scene.tooltip_motion.insert(
             node.key.clone(),
             forma_scene::TooltipMotion {
                 owner: owner.into(),
                 clip,
-                images,
             },
         );
     }

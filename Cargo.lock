@@ -1583,6 +1583,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1598,6 +1599,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "forma",
+ "forma-assets",
  "forma-i18n",
  "forma-model",
  "forma-render",
@@ -6143,11 +6145,12 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "forma-assets",
  "forma-native-fonts",
+ "forma-preview",
  "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
- "sha1 0.11.0",
  "tempfile",
 ]
 

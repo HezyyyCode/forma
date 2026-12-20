@@ -3,7 +3,7 @@
 use forma::{
     PassiveNode,
     assets::GlyphIndex,
-    model::{ImageFit, ImageSource, ImageStyle, Node, Paint, Position},
+    model::{ImageFit, Node, Paint, Position},
     prelude::*,
     preview::Workbench,
     render::{
@@ -154,16 +154,14 @@ fn unsupported_layers_and_bad_references_fail_early() -> Result<(), EngineError>
         assert!(app.validate().is_err());
         assert!(catalog.static_layer(&invalid, decoration()).is_err());
     }
-    let animated = Paint::Image {
-        source: ImageSource::Animated {
-            sheet: ImageRef::new("test:strip", 16, 8),
-            cols: 2,
-            rows: 1,
-            fps: 4,
-        },
-        style: ImageStyle::default(),
-        fit: ImageFit::Fill,
-    };
+    let animated = Paint::Image(
+        forma_model::ImageSpec::new(
+            forma_model::PixelSheet::new(ImageRef::new("test:strip", 16, 8), 2, 1)
+                .play(4)
+                .unwrap(),
+        )
+        .fit(ImageFit::Fill),
+    );
     let mut focus = decoration();
     focus.focus.group = true;
     let mut extent = decoration();

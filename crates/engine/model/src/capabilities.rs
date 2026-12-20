@@ -12,9 +12,25 @@ pub enum Activation {
     Pointer,
 }
 
+/// Live object rendering path selected by the presentation surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeImages {
+    /// Resource-pack shader.
+    Hud,
+    /// Independent text display geometry.
+    World,
+    /// Fixed 8 by 8 text object.
+    Inline8,
+    /// The final destination decides.
+    Deferred,
+    /// No drawing surface.
+    None,
+}
 /// A host-independent description of what a surface can present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
+    /// Client object rendering path.
+    pub native_images: NativeImages,
     /// Surface name used in validation errors.
     pub name: &'static str,
     /// Accepts primary activation and its sound cue.
@@ -38,6 +54,7 @@ impl Capabilities {
     /// Interactive foreground canvas with all input routes.
     pub const SCREEN: Self = Self {
         name: "screen",
+        native_images: NativeImages::Hud,
         activation: Activation::Pointer,
         secondary: true,
         keyboard: true,
@@ -50,6 +67,7 @@ impl Capabilities {
     /// Native dialog with primary actions.
     pub const NATIVE_DIALOG: Self = Self {
         name: "native dialog",
+        native_images: NativeImages::Inline8,
         activation: Activation::Confirm,
         secondary: false,
         keyboard: false,
@@ -67,6 +85,7 @@ impl Capabilities {
     /// World panel with primary and secondary actions.
     pub const WORLD_PANEL: Self = Self {
         name: "world panel",
+        native_images: NativeImages::World,
         animation_events: true,
         activation: Activation::Pointer,
         scroll: true,
@@ -77,17 +96,20 @@ impl Capabilities {
     /// Billboard or explicitly read-only panel.
     pub const READ_ONLY_WORLD_PANEL: Self = Self {
         name: "read-only world panel",
+        native_images: NativeImages::World,
         ..Self::STATIC_LAYER
     };
     /// Native fields use submit and cancel, never node activations.
     pub const NATIVE_FORM: Self = Self {
         name: "native form",
+        native_images: NativeImages::None,
         ..Self::STATIC_LAYER
     };
 
     /// Passive HUD that can draw local effects.
     pub const HUD: Self = Self {
         name: "HUD",
+        native_images: NativeImages::Hud,
         activation: Activation::None,
         local_effects: true,
         ..Self::NATIVE_DIALOG
@@ -101,6 +123,7 @@ impl Capabilities {
     /// Fixed decoration has no input route or clock.
     pub const STATIC_LAYER: Self = Self {
         name: "static layer",
+        native_images: NativeImages::Deferred,
         local_effects: false,
         ..Self::HUD
     };
@@ -108,6 +131,7 @@ impl Capabilities {
     pub(crate) fn for_tooltip(self) -> Self {
         Self {
             local_effects: self.local_effects,
+            native_images: self.native_images,
             ..Self::TOOLTIP
         }
     }
@@ -175,20 +199,9 @@ impl Capabilities {
             } else if !self.tooltip && n.tooltip.is_some() {
                 "tooltip"
             } else if !self.local_effects
-                && (n.style.appearance.background_viewport != crate::ViewportFit::Contain
-                    || n.draws
-                        .iter()
-                        .chain(&n.foregrounds)
-                        .any(|d| d.viewport_fit.unwrap_or_default() != crate::ViewportFit::Contain))
+                && let Some(reason) = unsupported_paint(n)
             {
-                "viewport mapping"
-            } else if !self.local_effects
-                && n.draws
-                    .iter()
-                    .chain(&n.foregrounds)
-                    .any(|draw| draw.effect != Effect::NONE)
-            {
-                "local effects"
+                reason
             } else {
                 if let Some(tip) = &n.tooltip {
                     self.for_tooltip().validate(tip)?;
@@ -205,6 +218,47 @@ impl Capabilities {
         }
         Ok(())
     }
+}
+
+fn unsupported_paint<A>(node: &Node<A>) -> Option<&'static str> {
+    use crate::{Background, Paint, UnsupportedPolicy, ViewportFit};
+    fn check(draws: &[crate::Draw], fit: ViewportFit, effect: bool) -> Option<&'static str> {
+        draws.iter().find_map(|draw| {
+            let fit = draw.viewport_fit.unwrap_or(fit);
+            let effect = effect || draw.effect != Effect::NONE;
+            let allowed = |spec: &crate::ImageSpec| match spec.unsupported {
+                UnsupportedPolicy::Hide => true,
+                UnsupportedPolicy::IgnoreEffects => fit == ViewportFit::Contain,
+                UnsupportedPolicy::Error => false,
+            };
+            match &draw.paint {
+                Paint::Group(_, children) => return check(children, fit, effect),
+                Paint::Image(spec) if allowed(spec) => return None,
+                Paint::Text(t)
+                    if !t.runs.is_empty()
+                        && t.runs
+                            .iter()
+                            .all(|r| matches!(r,crate::TextRun::Image(i) if allowed(&i.image))) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+            if fit != ViewportFit::Contain {
+                Some("viewport mapping")
+            } else {
+                effect.then_some("local effects")
+            }
+        })
+    }
+    let appearance = &node.style.appearance;
+    if appearance.background_viewport != ViewportFit::Contain
+        && !matches!(&appearance.background,Some(Background::Image(spec)) if spec.unsupported==UnsupportedPolicy::Hide)
+    {
+        return Some("viewport mapping");
+    }
+    check(&node.draws, ViewportFit::Contain, false)
+        .or_else(|| check(&node.foregrounds, ViewportFit::Contain, false))
 }
 
 #[test]

@@ -101,7 +101,11 @@ pub(super) fn view(score: Score, scope: Scope) -> View<'static, Action> {
             let team = panel(key)
                 .size(260, 144)
                 .draw(|p| {
-                    p.sprite(Rect::new(85, 23, 18, 18), symbol, ctx.theme.color(color));
+                    p.image(
+                        Rect::new(85, 23, 18, 18),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(symbol, 18, 18))
+                            .tint(ctx.theme.color(color)),
+                    );
                     p.text(
                         Rect::new(113, 19, 96, 26),
                         name,

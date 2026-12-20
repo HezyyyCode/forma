@@ -1,9 +1,10 @@
-use forma_model::{Insets, NativeAsset, Rect, VectorGraphic};
+use forma_model::{NativeAsset, Rect, VectorGraphic};
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::Arc};
 
 /// A resolved paint operation with resources identified for compilation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DrawOp {
     /// Fill the destination with a packed color.
     Fill(u32),
@@ -37,17 +38,11 @@ pub enum DrawOp {
         strikethrough: bool,
     },
     /// Place a client-rendered sprite or player head.
-    NativeAsset(NativeAsset),
-    /// Draw a named sprite with the given RGB color.
-    Sprite(String, u32),
-    /// Resize a masked sprite while preserving its corners.
-    NineSlice {
-        /// Registered sprite name.
-        sprite: String,
-        /// Source insets separating corners, edges and center.
-        border: Insets,
-        /// Color applied to the sprite mask.
-        color: u32,
+    NativeAsset {
+        /// Live client object.
+        asset: Box<NativeAsset>,
+        /// Requested RGB multiplier.
+        tint: u32,
     },
     /// Color a supplied coverage bitmap.
     Mask {
@@ -59,19 +54,15 @@ pub enum DrawOp {
     /// Sample a registered bitmap.
     Image {
         /// Resource name of the source bitmap.
-        name: String,
-        /// Optional crop in source coordinates.
-        source: Option<Rect>,
+        image: forma_model::PixelRef,
+        /// Absolute region in source coordinates.
+        source: Rect,
+        /// Map the selected region to the destination.
+        sampling: forma_model::ImageSampling,
+        /// Exact animation instance for state and tooltip playback.
+        #[serde(skip)]
+        animation: Option<Arc<forma_model::PixelImage>>,
         /// RGB multiplier applied to the sampled pixels.
-        tint: u32,
-    },
-    /// Resize a bitmap while preserving its corners.
-    ImageNineSlice {
-        /// Registered bitmap name.
-        name: String,
-        /// Source insets defining the nine regions.
-        border: Insets,
-        /// RGB multiplier applied after sampling.
         tint: u32,
     },
     /// Draw vector commands mapped to the destination.
@@ -84,10 +75,35 @@ pub enum DrawOp {
     },
 }
 
+impl DrawOp {
+    /// Whether this operation uses vector commands.
+    pub fn uses_vectors(&self) -> bool {
+        matches!(self, Self::Vector { .. })
+    }
+}
+
+/// Local composition state shared by adjacent commands of a drawing group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaintScope {
+    /// Enclosing drawing scope.
+    pub parent: Option<Arc<Self>>,
+    /// Local operation.
+    pub effect: forma_model::GroupEffect,
+    /// Group viewport.
+    pub bounds: Rect,
+    /// Parent clipping rectangle.
+    pub clip: Rect,
+}
 /// A paint operation with projected bounds and a clip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Primitive {
+    /// Degradation policy only for primitives originating from an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<forma_model::UnsupportedPolicy>,
+    /// Runtime drawing scope. Static layers reject scoped drawings.
+    #[serde(skip)]
+    pub scope: Option<Arc<PaintScope>>,
     /// Index of the owning layout node.
     pub node: usize,
     /// Whether positioning uses the viewport coordinate space.
@@ -133,12 +149,71 @@ pub struct PaintSpan {
 pub struct StatePaint {
     /// Per-part interaction timing.
     pub transition: forma_model::Motion,
-    /// Animated replacements indexed by unique recipe slot.
-    pub sprites: Vec<(u8, forma_model::ImageSource)>,
     /// Resolved input owner.
     pub owner: String,
     /// Map each interaction combination to a distinct recipe. Zero is the base.
     pub slots: [u8; 8],
     /// Unique paint batches and their opacity.
     pub alternatives: Vec<(Vec<Primitive>, u8)>,
+}
+
+impl Primitive {
+    /// Resolve decorative effects before applying final surface geometry.
+    /// # Errors
+    /// Reports effects that the selected rendering path cannot represent.
+    pub fn prepare_image(
+        &mut self,
+        flat: bool,
+        key: &str,
+        surface: &'static str,
+    ) -> Result<(), forma_model::EngineError> {
+        let unsupported = |feature| forma_model::EngineError::Unsupported {
+            node: key.into(),
+            surface,
+            feature,
+        };
+        let item = self;
+        use forma_model::UnsupportedPolicy;
+        if flat && let Some(policy) = item.unsupported {
+            let mapped = item.options.fit != forma_model::ViewportFit::Contain;
+            if mapped || item.options.effect != forma_model::Effect::NONE {
+                match policy {
+                    UnsupportedPolicy::Hide => {
+                        item.clip = Default::default();
+                        item.options = Default::default();
+                        return Ok(());
+                    }
+                    UnsupportedPolicy::IgnoreEffects if !mapped => {
+                        item.options.effect = Default::default()
+                    }
+                    _ => {
+                        return Err(unsupported(if mapped {
+                            "viewport mapping"
+                        } else {
+                            "local effects"
+                        }));
+                    }
+                }
+            }
+        }
+        let DrawOp::NativeAsset { tint, .. } = &item.op else {
+            return Ok(());
+        };
+        let policy = item.unsupported.unwrap_or_default();
+        let mapped = item.options.fit != forma_model::ViewportFit::Contain;
+        if *tint == 0xffffff && !item.options.effect.animated() && !mapped {
+            return Ok(());
+        }
+        match policy {
+            UnsupportedPolicy::Hide => {
+                item.clip = Default::default();
+                item.options = Default::default();
+            }
+            UnsupportedPolicy::IgnoreEffects if !mapped => item.options.effect = Default::default(),
+            _ => {
+                return Err(unsupported("native image effect or viewport mapping"));
+            }
+        }
+        Ok(())
+    }
 }

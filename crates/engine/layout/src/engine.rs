@@ -126,8 +126,8 @@ impl TextProvider for TextCatalog {
 /// Layout engine borrowing text, static drawings and custom layout implementations.
 #[derive(Clone, Default)]
 pub struct Engine<'registry> {
-    /// Target used for native image selection. Defaults to the HUD.
-    pub surface: Option<forma_model::Capabilities>,
+    /// Registered pixel resources, if bound.
+    pub pixels: Option<&'registry dyn forma_model::PixelCatalog>,
     /// Read-only metrics selected by the active resource pack.
     pub native_fonts: forma_scene::native_metrics::NativeFonts,
     /// Precomputed decoration available to this projection.
@@ -146,6 +146,11 @@ impl<'registry> Engine<'registry> {
             ..Self::default()
         }
     }
+    /// Bind the registered resources for validation before culling.
+    pub fn with_pixels(mut self, pixels: &'registry dyn forma_model::PixelCatalog) -> Self {
+        self.pixels = Some(pixels);
+        self
+    }
     /// Borrow packaged decorations for a projection without coupling layout to the atlas.
     pub fn with_resources<'a>(
         &'a self,
@@ -153,10 +158,10 @@ impl<'registry> Engine<'registry> {
         native_fonts: &forma_scene::native_metrics::NativeFonts,
     ) -> Engine<'a> {
         Engine {
-            surface: self.surface,
             custom: self.custom.clone(),
             fonts: self.fonts,
             layers: Some(layers),
+            pixels: self.pixels,
             native_fonts: native_fonts.clone(),
         }
     }

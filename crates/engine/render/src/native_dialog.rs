@@ -101,10 +101,16 @@ fn project<A>(
         forma_model::NativeDialogMode::Snapshot => None,
         forma_model::NativeDialogMode::Live { exit } => Some(exit),
     };
+    let mut root = root.into();
+    if exit.is_none() {
+        root.tree().check_images(engine.pixels)?;
+        root.tree_mut().freeze_images();
+    }
     let (projection, actions) = flat::project(
         engine,
         profile,
         root,
+        forma_font_compiler::FlatMetrics::Dialog,
         if exit.is_some() {
             forma_model::Capabilities::LIVE_NATIVE_DIALOG
         } else {
@@ -163,8 +169,13 @@ impl<Action> NativeDialogFrame<Action> {
         atlas: &mut Atlas,
         spec: impl Into<NativeDialogSpec<Action>>,
     ) -> Result<Self, EngineError> {
+        if atlas.is_sealed() {
+            return Self::render(engine, atlas.index(), spec);
+        }
         let mut scene = spec.into().project(
-            &engine.with_resources(atlas.index().layers(), atlas.index().native_fonts()),
+            &engine
+                .with_resources(atlas.index().layers(), atlas.index().native_fonts())
+                .with_pixels(atlas.index()),
         )?;
         atlas.transaction(|atlas| {
             crate::discover_vectors(atlas, &scene.projection, Some(FlatMetrics::Dialog))?;
@@ -190,8 +201,11 @@ impl<Action> NativeDialogFrame<Action> {
     ) -> Result<Self, EngineError> {
         Self::render_scene(
             index,
-            spec.into()
-                .project(&engine.with_resources(index.layers(), index.native_fonts()))?,
+            spec.into().project(
+                &engine
+                    .with_resources(index.layers(), index.native_fonts())
+                    .with_pixels(index),
+            )?,
         )
     }
     /// Render a previously resolved tree without renumbering its actions.
@@ -210,7 +224,9 @@ impl<Action> NativeDialogFrame<Action> {
         Self::render_scene(
             index,
             project(
-                &engine.with_resources(index.layers(), index.native_fonts()),
+                &engine
+                    .with_resources(index.layers(), index.native_fonts())
+                    .with_pixels(index),
                 profile,
                 mode,
                 view,

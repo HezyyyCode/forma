@@ -16,10 +16,66 @@ pub struct StaticLayer {
     /// Logical height used during compilation.
     pub height: u16,
     /// Shared local drawing commands in paint order.
-    pub items: Arc<[Primitive]>,
+    items: Arc<[StaticPrimitive]>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StaticPrimitive {
+    bounds: Rect,
+    clip: Rect,
+    unsupported: Option<forma_model::UnsupportedPolicy>,
+    op: StaticOp,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct StaticOp(DrawOp);
 impl StaticLayer {
+    /// Bake only local, passive primitives into a decoration.
+    /// # Errors
+    /// Rejects runtime state, invalid bounds and malformed drawing data.
+    pub fn bake(target: &StaticLayerRef, items: Vec<Primitive>) -> Result<Self, EngineError> {
+        let items = items
+            .into_iter()
+            .map(|item| {
+                if item.scope.is_some()
+                    || item.options != PaintOptions::DEFAULT
+                    || item.local_clip
+                    || item.node != 0
+                    || matches!(
+                        item.op,
+                        DrawOp::Image {
+                            animation: Some(_),
+                            ..
+                        }
+                    )
+                {
+                    return Err(EngineError::Layout(format!(
+                        "dynamic content in static layer '{}'",
+                        target.name
+                    )));
+                }
+                Ok(StaticPrimitive {
+                    bounds: item.bounds,
+                    clip: item.clip,
+                    unsupported: item.unsupported,
+                    op: StaticOp(item.op),
+                })
+            })
+            .collect::<Result<Arc<[_]>, _>>()?;
+        let result = Self {
+            width: target.width,
+            height: target.height,
+            items,
+        };
+        result.validate(target)?;
+        Ok(result)
+    }
+    /// Local drawing bounds and immutable commands in paint order.
+    pub fn commands(&self) -> impl ExactSizeIterator<Item = (Rect, &DrawOp)> {
+        self.items.iter().map(|item| (item.bounds, &item.op.0))
+    }
+
     /// Check the stored commands against a layer reference.
     ///
     /// # Errors
@@ -36,24 +92,37 @@ impl StaticLayer {
         }
         let local = Rect::new(0, 0, self.width.into(), self.height.into());
         for item in self.items.iter() {
-            if item.options != PaintOptions::DEFAULT
-                || item.local_clip
-                || item.node != 0
-                || item.clip.intersect(local) != Some(item.clip)
+            if item.clip.intersect(local) != Some(item.clip)
                 || item.bounds.intersect(item.clip).is_none()
                 || !(1..=65536).contains(&item.bounds.width)
                 || !(1..=65536).contains(&item.bounds.height)
             {
                 return Err(invalid());
             }
-            if let DrawOp::NativeText { text, .. } = &item.op
+            if let DrawOp::Image {
+                image,
+                source,
+                sampling,
+                ..
+            } = &item.op.0
+            {
+                let [w, h] = image.size().map(i32::from);
+                let b = sampling.insets();
+                if Rect::new(0, 0, w, h).intersect(*source) != Some(*source)
+                    || b.horizontal() >= source.width
+                    || b.vertical() >= source.height
+                {
+                    return Err(invalid());
+                }
+            }
+            if let DrawOp::NativeText { text, .. } = &item.op.0
                 && text
                     .chars()
                     .any(|c| crate::native_metrics::sanitize(c) != Some(c))
             {
                 return Err(invalid());
             }
-            if let DrawOp::Mask { alpha, .. } = &item.op
+            if let DrawOp::Mask { alpha, .. } = &item.op.0
                 && (item.bounds.width as usize).checked_mul(item.bounds.height as usize)
                     != Some(alpha.len())
             {
@@ -100,7 +169,11 @@ impl StaticLayer {
                     node,
                     bounds,
                     clip,
-                    ..item.clone()
+                    local_clip: false,
+                    scope: None,
+                    unsupported: item.unsupported,
+                    options: PaintOptions::DEFAULT,
+                    op: item.op.0.clone(),
                 });
             }
         }

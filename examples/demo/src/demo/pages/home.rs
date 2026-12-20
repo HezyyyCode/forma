@@ -24,7 +24,11 @@ fn shimmer(p: &mut Painter<'_>, points: [[i32; 2]; 3], phase: u8) {
     });
     p.effect(effect, |p| {
         for [x, y] in points {
-            p.sprite(Rect::new(x - 8, y - 8, 16, 16), "glint", 0xfff4c7);
+            p.image(
+                Rect::new(x - 8, y - 8, 16, 16),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("glint", 16, 16))
+                    .tint(0xfff4c7),
+            );
         }
     });
 }
@@ -39,14 +43,33 @@ fn island(page: DemoPage, animate: bool) -> Widget {
     let side = i32::from(art::ISLAND_SIDE);
     Widget::new(format!("{}-island", page.metadata().key)).draw(|p| {
         if page == DemoPage::Map {
-            p.sprite(Rect::new(56, 0, 256, size), "map-contours", tint);
+            p.image(
+                Rect::new(56, 0, 256, size),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                    "map-contours",
+                    256,
+                    216,
+                ))
+                .tint(tint),
+            );
         } else {
-            p.sprite(Rect::new(0, 0, 162, size), "contours", tint);
+            p.image(
+                Rect::new(0, 0, 162, size),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("contours", 162, 108))
+                    .tint(tint),
+            );
         }
-        p.bitmap(
+        p.image(
             Rect::new(size * 3 / 8, 0, size, size),
-            ImageRef::new("destinations", art::ISLAND_SIDE * 3, art::ISLAND_SIDE),
-            ImageStyle::default().source(Rect::new(cell * side, 0, side, side)),
+            forma::model::ImageSpec::new(
+                forma::model::PixelImage::new(ImageRef::new(
+                    "destinations",
+                    art::ISLAND_SIDE * 3,
+                    art::ISLAND_SIDE,
+                ))
+                .crop(Rect::new(cell * side, 0, side, side)),
+            )
+            .fit(forma::model::ImageFit::Fill),
         );
         if animate && page == DemoPage::Map {
             shimmer(p, [[138, 84], [272, 116], [92, 158]], 0);
@@ -77,7 +100,11 @@ impl Ui {
                 on_accent,
                 typeface(15, 660),
             );
-            p.sprite(Rect::new(108, 12, 18, 18), "arrow", on_accent);
+            p.image(
+                Rect::new(108, 12, 18, 18),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("arrow", 18, 18))
+                    .tint(on_accent),
+            );
         });
         let labels = stack(
             "map-labels",

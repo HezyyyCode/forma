@@ -1,6 +1,6 @@
 use crate::{
     Engine,
-    composite::{Raster, VisibleAction},
+    composite::{DialogSegment, Raster, VisibleAction},
     plan::RenderPlan,
 };
 use forma_assets::{Glyph, GlyphIndex, GlyphPlacement, GlyphTransaction, Ink, RunFont};
@@ -18,17 +18,17 @@ pub(super) fn project<A>(
     engine: &Engine<'_>,
     profile: Profile,
     view: impl Into<forma_model::Resolved<A>>,
+    target: FlatMetrics,
     capabilities: forma_model::Capabilities,
 ) -> Result<(Projection, Bindings<A>), EngineError> {
     let (tree, actions) = view.into().into_shared_parts();
     capabilities.validate(&tree)?;
-    let mut engine = engine.clone();
-    engine.surface = Some(capabilities);
-    let scene = if capabilities.tooltip {
+    let mut scene = if capabilities.tooltip {
         engine.project_with_tooltips(&tree, profile)?
     } else {
         engine.project(&tree, profile)?
     };
+    crate::images::prepare(&[], &mut scene, Some(target))?;
     Ok((scene, actions))
 }
 
@@ -48,9 +48,15 @@ impl DialogPlan {
         targets: &[Hit],
         previous: Option<&GlyphStream>,
     ) -> Result<Arc<GlyphStream>, EngineError> {
-        let raster = self
+        let visual = self
             .scene
             .as_ref()
+            .map(RenderPlan::visual_opacity)
+            .transpose()?
+            .flatten();
+        let mut raster = visual
+            .as_ref()
+            .or(self.scene.as_ref())
             .map(|plan| Raster::flat(plan, index, &self.native))
             .transpose()?;
         if let Some(exit) = &self.exit {
@@ -59,18 +65,30 @@ impl DialogPlan {
                 .find(|target| target.area.key == exit.key.as_str())
                 .ok_or_else(|| EngineError::Unreachable(exit.key.to_string()))?;
             exit.validate(index, target, raster.as_ref())?;
+            if let Some(overlay) = &mut raster {
+                overlay.protected = Some(target.area.bounds);
+            }
         }
         match raster {
-            Some(overlay) => append(
-                index,
-                profile,
-                FlatMetrics::Dialog,
-                &self.base,
-                &overlay,
-                self.exit.is_some(),
-                previous,
-            )
-            .map(Arc::new),
+            Some(overlay) => {
+                let draw = |step| {
+                    append(
+                        index,
+                        profile,
+                        FlatMetrics::Dialog,
+                        &self.base,
+                        &overlay,
+                        step,
+                        previous,
+                    )
+                    .map(Arc::new)
+                };
+                if !overlay.can_reduce() {
+                    draw(1)
+                } else {
+                    forma_font_compiler::retry_sampling(draw)
+                }
+            }
             None => Ok(Arc::clone(&self.base)),
         }
     }
@@ -82,14 +100,66 @@ pub(super) fn append(
     metrics: FlatMetrics,
     base: &GlyphStream,
     overlay: &Raster<'_>,
-    exact: bool,
+    step: i32,
     previous: Option<&GlyphStream>,
 ) -> Result<GlyphStream, EngineError> {
     let mut rows = Vec::new();
-    for step in [1, 2, 4, 8] {
-        rows.clear();
-        let mut count = base.glyphs + overlay.native.len();
-        let result = overlay
+    let step = if overlay.can_reduce() { step } else { 1 };
+    let mut count = base.glyphs + overlay.native.len();
+    let result = if metrics == FlatMetrics::Dialog && !overlay.native.is_empty() {
+        let mut stamps = Vec::new();
+        overlay
+            .dialog_segments(step, |part| {
+                let (area, color, alpha) = match part {
+                    DialogSegment::Span(r, c, a) => (r, c, a),
+                    DialogSegment::Stamp(stamp) => {
+                        stamps.push(stamp.clone());
+                        return Ok(());
+                    }
+                };
+                tile_rect(area, |tile| {
+                    count += 1;
+                    profile.check_budget("flat tiles", count, profile.budget.glyphs)?;
+                    let row = tile.top / i32::from(metrics.stride());
+                    let top = row * i32::from(metrics.stride());
+                    let (code, advance) = index.measure(&Glyph {
+                        ink: if alpha == 255 {
+                            Ink::Solid
+                        } else {
+                            Ink::Coverage(alpha)
+                        },
+                        width: tile.width as u16,
+                        height: tile.height as u16,
+                        placement: GlyphPlacement::Flat((tile.top - top) as u16),
+                    })?;
+                    stamps.push(forma_font_compiler::Stamp {
+                        hide_unsupported: false,
+                        anchor: Default::default(),
+                        left: tile.left,
+                        top,
+                        kind: StampKind::Char(code),
+                        advance,
+                        color,
+                        font: RunFont::Ui,
+                        style: Default::default(),
+                    });
+                    Ok(())
+                })
+            })
+            .and_then(|()| {
+                stamps.sort_by_key(|s| s.top);
+                forma_font_compiler::append_rows_reusing(
+                    index,
+                    profile,
+                    base.clone(),
+                    metrics,
+                    std::iter::empty(),
+                    &stamps,
+                    previous,
+                )
+            })
+    } else {
+        overlay
             .spans(step, |rect, color, alpha, _| {
                 tile_rect(rect, |tile| {
                     count += 1;
@@ -110,22 +180,12 @@ pub(super) fn append(
                     &overlay.native,
                     previous,
                 )
-            });
-        if !matches!(result, Err(EngineError::Budget { .. })) || exact || step == 8 {
-            return result;
-        }
-    }
-    Err(EngineError::InvalidState("no flat sampling step"))
-}
-
-fn composite_prefix(projection: &Projection, live: bool) -> bool {
-    !projection.layers.is_empty()
-        && !live
-        && projection
-            .static_prefix()
-            .items()
-            .iter()
-            .any(|item| matches!(item.op, forma_scene::DrawOp::Vector { .. }))
+            })
+    };
+    result.map(|mut stream| {
+        stream.downsample = stream.downsample.max((step > 1).then_some(step as u8));
+        stream
+    })
 }
 
 pub(super) fn compile(
@@ -133,13 +193,10 @@ pub(super) fn compile(
     projection: &mut Projection,
     key: Option<forma_model::NodeId>,
 ) -> Result<DialogPlan, EngineError> {
-    let skip_prefix = composite_prefix(projection, key.is_some());
     let mut native = Vec::new();
     let deferred = (!projection.layers.is_empty()).then_some(&mut native);
     let mut trace = Vec::new();
-    let base = Arc::new(if skip_prefix {
-        GlyphStream::default()
-    } else {
+    let base = Arc::new({
         let batch = projection.static_prefix();
         let sample = if let Some(key) = &key {
             let target = projection
@@ -165,7 +222,7 @@ pub(super) fn compile(
             }
         }
     }
-    let scene = compile_layers(atlas, projection, FlatMetrics::Dialog, skip_prefix)?;
+    let scene = compile_layers(atlas, projection, FlatMetrics::Dialog)?;
     Ok(DialogPlan {
         base,
         native: native.into(),
@@ -178,7 +235,6 @@ pub(super) fn compile_layers(
     atlas: &mut GlyphTransaction<'_>,
     projection: &mut Projection,
     metrics: FlatMetrics,
-    skip_prefix: bool,
 ) -> Result<Option<RenderPlan>, EngineError> {
     if projection.layers.is_empty() {
         return Ok(None);
@@ -188,60 +244,47 @@ pub(super) fn compile_layers(
         .iter()
         .any(|source| source.layer.is_some());
     for row in 0..metrics.stride() {
-        for width in TILE_SIZES {
-            for height in TILE_SIZES {
-                for ink in [
-                    Ink::Solid,
-                    Ink::Coverage(64),
-                    Ink::Coverage(128),
-                    Ink::Coverage(192),
-                    Ink::Hit,
-                ] {
-                    if ink == Ink::Hit && (metrics != FlatMetrics::Dialog || !moving_hits) {
-                        continue;
-                    }
-                    let top = if ink == Ink::Hit {
-                        row + metrics.stride()
-                    } else {
-                        row
-                    };
+        atlas.require_tiles(GlyphPlacement::Flat(row), forma_assets::TileSet::Full)?;
+        if metrics == FlatMetrics::Dialog && moving_hits {
+            for width in TILE_SIZES {
+                for height in TILE_SIZES {
                     atlas.intern(Glyph {
-                        ink,
+                        ink: Ink::Hit,
                         width,
                         height,
-                        placement: GlyphPlacement::Flat(top),
+                        placement: GlyphPlacement::Flat(row + metrics.stride()),
                     })?;
                 }
             }
         }
     }
     let mut recorder = RecipeRecorder::collect(atlas, projection.layout.profile);
-    layers(&mut recorder, projection, skip_prefix).map(Some)
+    layers(&mut recorder, projection, metrics).map(Some)
 }
 
 fn layers(
     recorder: &mut RecipeRecorder<'_, '_>,
     projection: &mut Projection,
-    skip_prefix: bool,
+    metrics: FlatMetrics,
 ) -> Result<RenderPlan, EngineError> {
-    let prefix = if skip_prefix {
-        0
-    } else {
-        projection.static_prefix().span_count()
-    };
-    RenderPlan::build(recorder, projection, crate::plan::Output::Flat { prefix })
+    let prefix = projection.static_prefix().span_count();
+    RenderPlan::build(
+        recorder,
+        projection,
+        crate::plan::Output::Flat { prefix, metrics },
+    )
 }
 
 pub(super) fn render_layers(
     index: &GlyphIndex,
     projection: &mut Projection,
-    skip_prefix: bool,
+    metrics: FlatMetrics,
 ) -> Result<Option<RenderPlan>, EngineError> {
     if projection.layers.is_empty() {
         return Ok(None);
     }
     let mut recorder = RecipeRecorder::read(index, projection.layout.profile);
-    layers(&mut recorder, projection, skip_prefix).map(Some)
+    layers(&mut recorder, projection, metrics).map(Some)
 }
 
 pub(super) fn render(
@@ -249,25 +292,24 @@ pub(super) fn render(
     projection: &mut Projection,
     key: Option<forma_model::NodeId>,
 ) -> Result<DialogPlan, EngineError> {
-    let skip_prefix = composite_prefix(projection, key.is_some());
     let mut native = Vec::new();
     let deferred = (!projection.layers.is_empty()).then_some(&mut native);
     let mut trace = Vec::new();
-    let base = Arc::new(if skip_prefix {
-        GlyphStream::default()
-    } else {
+    let base = Arc::new({
         let batch = projection.static_prefix();
         forma_font_compiler::render_dialog_base(
             index,
             batch,
-            key.is_some().then_some(&mut trace),
+            key.as_ref()
+                .and_then(|k| projection.targets.iter().find(|t| t.area.key == k.as_str()))
+                .map(|t| (t.area.bounds, &mut trace)),
             deferred,
         )?
     });
     let exit = key
         .map(|key| VisibleAction::new(projection, key, index, trace).map(Arc::new))
         .transpose()?;
-    let scene = render_layers(index, projection, skip_prefix)?;
+    let scene = render_layers(index, projection, FlatMetrics::Dialog)?;
     Ok(DialogPlan {
         base,
         native: native.into(),

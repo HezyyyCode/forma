@@ -4,19 +4,20 @@ mod hud;
 mod image;
 mod nine_slice;
 mod recipe;
+mod sampling;
 mod vector;
 
 use crate::{GlyphRun, GlyphStream, GlyphStyle, RunContent, spacing};
 pub use flat::{
     append_rows, append_rows_reusing, compile, compile_dialog_base, compile_in, compile_world,
-    render, render_dialog_base, render_world, same_image_row,
+    render, render_dialog_base, render_world, render_world_at, same_image_row,
 };
 pub use focus::{WorldMarker, compile_focus, world_focus};
 use forma_assets::{
     Glyph, GlyphIndex, GlyphPlacement, GlyphTransaction, Ink, MaterialId, RunFont, SlicePart,
     positioning::Material,
 };
-use forma_model::{EngineError, Insets, Profile, Rect};
+use forma_model::{EngineError, Profile, Rect};
 use forma_scene::{DrawOp, Primitive, SmolStr, native_metrics};
 pub use hud::{HudWriter, assemble};
 use nine_slice::{tile, tiles};
@@ -26,7 +27,8 @@ fn strip_width(remaining: i32) -> i32 {
     1 << remaining.ilog2().min(8)
 }
 
-const MAX_RECIPE_STAMPS: usize = 65_536;
+/// Safety limit for intermediate drawings before composition.
+pub const MAX_RECIPE_STAMPS: usize = 65_536;
 /// Text metrics for surfaces laid out in horizontal lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlatMetrics {
@@ -36,6 +38,25 @@ pub enum FlatMetrics {
     World,
 }
 impl FlatMetrics {
+    /// Explain why a projected client object cannot be drawn on this grid.
+    pub fn unsupported_image(
+        self,
+        quad: forma_assets::positioning::ObjectQuad,
+    ) -> Option<&'static str> {
+        if self == Self::Dialog
+            && (quad.bounds.width != native_metrics::ASSET_SIZE
+                || quad.bounds.height != native_metrics::ASSET_SIZE
+                || quad.angle != 0
+                || quad.alpha != 255)
+        {
+            Some("transformed dialog image")
+        } else if quad.visible != quad.bounds {
+            Some("partial native image clip")
+        } else {
+            None
+        }
+    }
+
     /// Return the vertical distance between consecutive lines in logical pixels.
     pub const fn stride(self) -> u16 {
         match self {
@@ -56,7 +77,7 @@ impl FlatMetrics {
 /// Logical line height of a native dialog.
 pub const LINE_HEIGHT: u16 = FlatMetrics::Dialog.stride();
 /// Supported tile side lengths in ascending order.
-pub const TILE_SIZES: [u16; 5] = [1, 4, 16, 64, 256];
+pub use forma_assets::TILE_SIZES;
 
 /// Partition a rectangle into supported tile dimensions in row-major order.
 ///
@@ -118,12 +139,15 @@ struct Output<'a> {
     anchor: forma_model::Anchor,
     profile: Profile,
     stream: GlyphStream,
+    image: Option<crate::WorldImage>,
     previous: &'a [GlyphRun],
     text: String,
     stamps: usize,
     fraction: i32,
     grid: native_metrics::PenGrid,
     trace: Option<Vec<Stamp>>,
+    ordered: bool,
+    image_step: i32,
     flat_rows: Vec<FlatRow>,
 }
 impl<'a> Output<'a> {
@@ -132,12 +156,15 @@ impl<'a> Output<'a> {
             profile,
             anchor: Default::default(),
             stream: GlyphStream::default(),
+            image: None,
             previous: &[],
             text: String::new(),
             stamps: 0,
             fraction: 0,
             grid: native_metrics::PenGrid::Flat,
             trace: None,
+            ordered: false,
+            image_step: 1,
             flat_rows: Vec::new(),
         }
     }
@@ -336,6 +363,19 @@ impl<'a> Output<'a> {
         }
         Ok(())
     }
+    // Spacing and line breaks have no ink. Both UI and carrier fonts
+    // include the spacing provider, so reuse an adjacent unstyled run.
+    fn cursor_style(&self) -> (RunFont, u32) {
+        self.stream
+            .runs
+            .last()
+            .filter(|run| {
+                matches!(run.font, RunFont::Ui | RunFont::Carrier(_))
+                    && run.style() == GlyphStyle::default()
+                    && matches!(run.content, RunContent::Text(_))
+            })
+            .map_or((RunFont::Ui, 0xffffff), |run| (run.font, run.color))
+    }
     fn finish(mut self, end: i32) -> Result<GlyphStream, EngineError> {
         if !self.flat_rows.is_empty() {
             let mut rows = std::mem::take(&mut self.flat_rows);
@@ -343,7 +383,10 @@ impl<'a> Output<'a> {
             rows.sort_by_key(|entry| entry.row);
             let mut current = 0_i32;
             let mut cursor = 0_usize;
-            let mut placed: Vec<(i64, i64, i32, i32, usize)> = Vec::new();
+            // Bucket by horizontal spans within each client line. Exact
+            // subpixel bounds still decide every overlap.
+            let mut placed =
+                std::collections::BTreeMap::<i64, Vec<(i64, i64, i32, i32, usize)>>::new();
             let mut grouped: Vec<(usize, usize)> = Vec::new();
             while cursor < rows.len() {
                 let row = rows[cursor].row;
@@ -352,7 +395,7 @@ impl<'a> Output<'a> {
                 // Assign minimal non-overlapping depth group per interval to preserve
                 // painter's order while grouping matching (font, color) runs.
                 placed.clear();
-                placed.reserve(slice.len());
+
                 grouped.clear();
                 grouped.reserve(slice.len());
                 for (idx, entry) in slice.iter().enumerate() {
@@ -365,15 +408,26 @@ impl<'a> Output<'a> {
                         }
                         _ => (origin, i64::from(entry.right) << 16),
                     };
+                    let first = left >> 20;
+                    let last = (right - 1) >> 20;
                     let group = placed
-                        .iter()
+                        .range(first..=last.max(first))
+                        .flat_map(|(_, entries)| entries)
                         .filter(|&&(l, r, t, b, _)| {
                             left < r && right > l && entry.top < b && entry.bottom > t
                         })
                         .map(|&(_, _, _, _, g)| g + 1)
                         .max()
                         .unwrap_or(0);
-                    placed.push((left, right, entry.top, entry.bottom, group));
+                    for bucket in first..=last {
+                        placed.entry(bucket).or_default().push((
+                            left,
+                            right,
+                            entry.top,
+                            entry.bottom,
+                            group,
+                        ));
+                    }
                     grouped.push((group, idx));
                 }
                 grouped.sort_by_key(|&(group, idx)| {
@@ -381,9 +435,16 @@ impl<'a> Output<'a> {
                     (group, e.font, e.color, e.style, e.left)
                 });
                 if row > current {
-                    self.seek(end, 0xffffff)?;
+                    let (font, color) = self.cursor_style();
+                    self.seek_with_font(end, color, font, None)?;
                     for _ in current..row {
-                        self.emit('\n', 0xffffff, -self.stream.advance)?;
+                        self.emit_styled(
+                            StampKind::Char('\n'),
+                            color,
+                            font,
+                            GlyphStyle::default(),
+                            -self.stream.advance,
+                        )?;
                     }
                     current = row;
                 }
@@ -401,7 +462,8 @@ impl<'a> Output<'a> {
                 cursor = end_idx;
             }
         }
-        self.seek(end, 0xffffff)?;
+        let (font, color) = self.cursor_style();
+        self.seek_with_font(end, color, font, None)?;
         self.flush_text();
         if self.stream.runs.len() < self.stream.runs.capacity() / 2 {
             self.stream.runs.shrink_to_fit();
@@ -451,6 +513,7 @@ impl<'a> Output<'a> {
                 .check_budget("recipe stamps", self.stamps + 1, MAX_RECIPE_STAMPS)?;
             self.stamps += 1;
             recipe.0.push(Stamp {
+                hide_unsupported: false,
                 anchor: self.anchor,
                 left,
                 top,
@@ -464,6 +527,7 @@ impl<'a> Output<'a> {
         }
         if let Some(trace) = &mut self.trace {
             trace.push(Stamp {
+                hide_unsupported: false,
                 anchor: self.anchor,
                 left,
                 top,
@@ -512,23 +576,13 @@ impl Pen<'_, '_> {
                 advance,
             ));
         }
-        self.output
-            .place(&mut self.recipe, rect.left, rect.top, code, advance, color)
+        self.place_glyph(rect.left, rect.top, code, advance, color)
     }
     fn prepare_tiles(&mut self, tag: MaterialId) -> Result<(), EngineError> {
         if let Glyphs::Collect(atlas) = &mut self.atlas
             && !self.prepared.contains(&tag)
         {
-            for width in TILE_SIZES {
-                for height in TILE_SIZES {
-                    atlas.intern(Glyph {
-                        ink: Ink::Solid,
-                        width,
-                        height,
-                        placement: GlyphPlacement::Hud(tag),
-                    })?;
-                }
-            }
+            atlas.require_tiles(GlyphPlacement::Hud(tag), forma_assets::TileSet::Opaque)?;
             self.prepared.push(tag);
         }
         Ok(())
@@ -624,15 +678,26 @@ impl Pen<'_, '_> {
     fn draw(&mut self, item: &Primitive) -> Result<(), EngineError> {
         self.output.anchor = item.options.anchor;
         let bounds = item.bounds;
+        // Runtime sampling can clip the pixels directly, without a new shader material.
+        let local_clip = if let DrawOp::Image { image, .. } = &item.op {
+            let index = match &self.atlas {
+                Glyphs::Read(i) => *i,
+                Glyphs::Collect(tx) => tx.index(),
+            };
+            let resource = index.resource(image)?;
+            item.local_clip && !resource.retained()
+        } else {
+            item.local_clip
+        };
         let transformed_vector = self.transform != forma_model::Affine2::IDENTITY
             && matches!(item.op, DrawOp::Vector { .. });
         let Some(mut visible) = (if transformed_vector {
             self.retained.or(Some(item.clip))
         } else if self.retained.is_some() {
             bounds.intersect(item.clip)
-        } else if item.local_clip
+        } else if local_clip
             && self.recipe.is_some()
-            && !matches!(item.op, DrawOp::Fill(_) | DrawOp::NativeAsset(_))
+            && !matches!(item.op, DrawOp::Fill(_) | DrawOp::NativeAsset { .. })
         {
             Some(bounds)
         } else {
@@ -643,21 +708,24 @@ impl Pen<'_, '_> {
             return Ok(());
         };
         if self.recipe.is_some()
-            && !matches!(item.op, DrawOp::NativeText { .. } | DrawOp::NativeAsset(_))
+            && !matches!(
+                item.op,
+                DrawOp::NativeText { .. } | DrawOp::NativeAsset { .. }
+            )
         {
             let mut material = Material {
                 effect: item.options.effect,
                 fit: item.options.fit,
                 ..Material::default()
             };
-            if item.local_clip
+            if local_clip
                 && !matches!(item.op, DrawOp::Fill(_))
                 && item.clip.intersect(material.clip) == Some(item.clip)
             {
-                material.clip = item
-                    .clip
-                    .intersect(self.retained.unwrap_or(material.clip))
-                    .unwrap_or(material.clip);
+                let Some(clip) = item.clip.intersect(self.retained.unwrap_or(material.clip)) else {
+                    return Ok(());
+                };
+                material.clip = clip;
                 visible = bounds;
             } else if let Some(fixed) = self.retained {
                 material.clip = fixed;
@@ -724,15 +792,9 @@ impl Pen<'_, '_> {
         match &item.op {
             DrawOp::Fill(color) if self.retained.is_some() => self.tiles(visible, *color, 255)?,
             DrawOp::Fill(color) => self.fill(visible, *color)?,
-            DrawOp::NineSlice {
-                sprite,
-                border,
-                color,
-            } => self.nine_slice(bounds, visible, sprite, *border, *color)?,
             DrawOp::TextRun { id, alpha, color } => {
                 let key = forma_assets::SliceKey::new(
                     forma_assets::SliceSource::Text(*id),
-                    Insets::default(),
                     bounds,
                     visible,
                     self.placement(visible.top)?,
@@ -828,11 +890,20 @@ impl Pen<'_, '_> {
                     }
                 }
             }
-            DrawOp::NativeAsset(asset) => {
+            DrawOp::NativeAsset { asset, .. } => {
                 if let Some(metrics) = self.flat_metrics {
-                    let bounds = forma_model::ImageFit::None.resolve(bounds, 8, 8);
-                    if visible.intersect(bounds) != Some(bounds) {
-                        return Ok(());
+                    if let Some(reason) =
+                        metrics.unsupported_image(forma_assets::positioning::ObjectQuad {
+                            bounds,
+                            visible,
+                            angle: 0,
+                            alpha: 255,
+                        })
+                    {
+                        if item.unsupported == Some(forma_model::UnsupportedPolicy::Hide) {
+                            return Ok(());
+                        }
+                        return Err(EngineError::Unavailable(reason));
                     }
                     let row = metrics.native_row(bounds.top, self.output.profile.height);
                     let top = i32::from(row) * i32::from(metrics.stride());
@@ -843,7 +914,7 @@ impl Pen<'_, '_> {
                         top,
                         bottom: top + native_metrics::ASSET_SIZE,
                         kind: StampKind::Asset {
-                            asset: asset.clone(),
+                            asset: asset.as_ref().clone(),
                             size: [bounds.width, bounds.height],
                             angle: 0,
                             alpha: 255,
@@ -866,7 +937,7 @@ impl Pen<'_, '_> {
                         bounds.left,
                         bounds.top,
                         StampKind::Asset {
-                            asset: asset.clone(),
+                            asset: asset.as_ref().clone(),
                             size: [bounds.width, bounds.height],
                             angle: 0,
                             alpha: 255,
@@ -880,25 +951,17 @@ impl Pen<'_, '_> {
                 }
             }
             DrawOp::Mask { alpha, color } => self.mask(bounds, visible, alpha, *color, 1)?,
-            DrawOp::Sprite(name, color) if visible == bounds => {
-                self.stamp(bounds, Ink::Sprite(name.clone()), *color)?;
-            }
-            DrawOp::Sprite(name, color) => {
-                if let Glyphs::Collect(transaction) = &self.atlas {
-                    let sprite = transaction.sprite(name)?;
-                    if bounds.width != i32::from(sprite.width)
-                        || bounds.height != i32::from(sprite.height)
-                    {
-                        return Err(EngineError::MissingGlyph(name.clone()));
-                    }
+            DrawOp::Image {
+                image,
+                source,
+                sampling,
+                tint,
+                animation,
+            } => {
+                if let Some(sheet) = animation {
+                    self.collect_frames(sheet, bounds, visible, *source, *tint)?;
                 }
-                self.nine_slice(bounds, visible, name, Insets::default(), *color)?;
-            }
-            DrawOp::Image { name, source, tint } => {
-                self.image(bounds, visible, name, *source, *tint)?;
-            }
-            DrawOp::ImageNineSlice { name, border, tint } => {
-                self.image_nine_slice(bounds, visible, name, *border, *tint)?;
+                self.pixels(bounds, visible, image, *source, *sampling, *tint)?;
             }
             DrawOp::Vector {
                 graphic,

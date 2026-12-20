@@ -114,7 +114,7 @@ impl<A> Node<A> {
 
     /// Set how an image or vector fills its bounds. Other paints are unchanged.
     pub fn fit(mut self, fit_mode: ImageFit) -> Self {
-        if let Some(Paint::Image { fit, .. } | Paint::Vector { fit, .. }) = &mut self.paint {
+        if let Some(Paint::Image(crate::ImageSpec { fit, .. })) = &mut self.paint {
             *fit = fit_mode;
         }
         self
@@ -155,8 +155,34 @@ impl<A> Node<A> {
         self.dynamic()
     }
 
+    /// Local commands in paint order, including nested drawing scopes.
+    pub fn local_draws(&self) -> impl Iterator<Item = &crate::Draw> {
+        self.draws
+            .iter()
+            .chain(&self.foregrounds)
+            .flat_map(crate::Draw::walk)
+    }
+    /// Image sources owned by this node, in paint order.
+    pub fn image_sources(&self) -> impl Iterator<Item = &crate::ImageSource> {
+        let background = match &self.style.appearance.background {
+            Some(crate::Background::Image(i)) => Some(&i.source),
+            _ => None,
+        };
+        background.into_iter().chain(
+            self.draws
+                .iter()
+                .map(|d| &d.paint)
+                .chain(&self.paint)
+                .chain(self.foregrounds.iter().map(|d| &d.paint))
+                .flat_map(crate::Paint::image_sources),
+        )
+    }
+
     /// Sample all sprite sheets at elapsed time since the surface opened.
     pub fn sample_images(&mut self, elapsed: std::time::Duration) {
+        if let Some(crate::Background::Image(i)) = &mut self.style.appearance.background {
+            i.source.sample(elapsed);
+        }
         for paint in self.paint.iter_mut().chain(
             self.draws
                 .iter_mut()
@@ -256,10 +282,7 @@ impl<A> Node<A> {
 impl<A> Node<A> {
     /// Whether any possible branch requests an animated material.
     pub fn has_effects(&self) -> bool {
-        self.draws
-            .iter()
-            .chain(&self.foregrounds)
-            .any(|d| d.effect.animated())
+        self.local_draws().any(|d| d.effect.animated())
             || self.children.iter().any(Self::has_effects)
             || self.variants.iter().any(|(_, v)| v.has_effects())
             || self.tooltip.as_deref().is_some_and(Node::has_effects)
@@ -267,7 +290,7 @@ impl<A> Node<A> {
     /// Select static ink for reduced motion without changing layout or actions.
     pub fn clear_effects(&mut self) {
         for draw in self.draws.iter_mut().chain(&mut self.foregrounds) {
-            draw.effect = crate::Effect::NONE;
+            draw.clear_effects();
         }
         for child in &mut self.children {
             child.clear_effects();
@@ -282,8 +305,38 @@ impl<A> Node<A> {
 }
 
 impl<A> Node<A> {
+    /// Select the opening frame without altering transitions or effects.
+    pub fn freeze_images(&mut self) {
+        if let Some(crate::Background::Image(spec)) = &mut self.style.appearance.background {
+            spec.reduce_motion();
+        }
+        if let Some(skin) = &mut self.skin {
+            std::sync::Arc::make_mut(skin).freeze_images();
+        }
+        for paint in self.paint.iter_mut().chain(
+            self.draws
+                .iter_mut()
+                .chain(&mut self.foregrounds)
+                .map(|draw| &mut draw.paint),
+        ) {
+            paint.reduce_motion();
+        }
+        for child in self
+            .children
+            .iter_mut()
+            .chain(self.variants.iter_mut().map(|(_, node)| node))
+        {
+            child.freeze_images();
+        }
+        if let Some(tip) = &mut self.tooltip {
+            tip.freeze_images();
+        }
+    }
     /// Resolve an entire tree for a viewer who requested reduced motion.
     pub fn reduce_motion(&mut self) {
+        if let Some(crate::Background::Image(spec)) = &mut self.style.appearance.background {
+            spec.reduce_motion();
+        }
         if let Some(skin) = &mut self.skin {
             std::sync::Arc::make_mut(skin).reduce_motion();
         }
@@ -306,11 +359,11 @@ impl<A> Node<A> {
             scroll.behavior = Some(crate::ScrollBehavior::Immediate);
         }
         for draw in self.draws.iter_mut().chain(&mut self.foregrounds) {
-            draw.effect = crate::Effect::NONE;
-            draw.paint.sample_image(std::time::Duration::ZERO);
+            draw.clear_effects();
+            draw.paint.reduce_motion();
         }
         if let Some(paint) = &mut self.paint {
-            paint.sample_image(std::time::Duration::ZERO);
+            paint.reduce_motion();
         }
         for child in &mut self.children {
             child.reduce_motion();

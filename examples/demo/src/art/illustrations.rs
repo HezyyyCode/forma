@@ -61,17 +61,25 @@ fn contours(width: u16, height: u16) -> Mask {
 
 pub(super) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
     let side = ISLAND_SIDE * DENSITY;
-    atlas.register_image_dense(
-        "destinations".into(),
-        bitmap(include_bytes!("../../art/destinations.png"), 3 * side, side)?,
+    atlas.register_image(
+        "destinations",
+        forma::assets::PixelRegistration::new(bitmap(
+            include_bytes!("../../art/destinations.png"),
+            3 * side,
+            side,
+        )?)
+        .dense(),
     )?;
-    atlas.register("map-contours".into(), contours(256, ISLAND_SIDE))?;
-    atlas.register("contours".into(), contours(162, ISLAND_SIDE / 2))?;
+    atlas.register_mask("map-contours", contours(256, ISLAND_SIDE))?;
+    atlas.register_mask("contours", contours(162, ISLAND_SIDE / 2))?;
     let sheet = Image::from_png(include_bytes!("../../art/objects.png"))?;
-    atlas.register_image_dense("objects".into(), sheet)?;
+    atlas.register_image(
+        "objects",
+        forma::assets::PixelRegistration::new(sheet).dense(),
+    )?;
     let [width, height] = super::MAP_SIZE;
     atlas.register_image(
-        "archipelago".into(),
+        "archipelago",
         bitmap(include_bytes!("../../art/map.png"), width, height)?,
     )
 }

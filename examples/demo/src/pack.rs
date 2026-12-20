@@ -303,13 +303,13 @@ pub fn pack_atlas() -> Result<Atlas, EngineError> {
     Ok(atlas)
 }
 
-/// Render the demo samples and return the largest drawing size in bytes.
+/// Render the demo samples and return the largest drawing size in bytes and coarsest sampling step.
 ///
 /// # Errors
 ///
 /// Reports missing resources, invalid layouts or exceeded rendering budgets.
-pub fn validate_pack(index: &GlyphIndex) -> Result<usize, EngineError> {
-    let extra = matchday::validate(index)
+pub fn validate_pack(index: &GlyphIndex) -> Result<(usize, u8), EngineError> {
+    let (extra, mut step) = matchday::validate(index)
         .map_err(|e| EngineError::Layout(format!("match validation: {e}")))?;
     // The shared score can remain pinned during playback.
     let engine = engine(index.text());
@@ -321,6 +321,11 @@ pub fn validate_pack(index: &GlyphIndex) -> Result<usize, EngineError> {
             crate::msg::CATALOG.default_locale(),
         ))?,
     )?;
+    let mut measure = |stream: &forma::drawing::GlyphStream| {
+        step = step.max(stream.downsample.unwrap_or(1));
+        stream.bytes
+    };
+    let score_bytes = measure(score.stream());
     let mut hud_bytes = 0;
     music_samples(|player| {
         let root = music::LAYOUT.place(player.hud())?;
@@ -335,9 +340,9 @@ pub fn validate_pack(index: &GlyphIndex) -> Result<usize, EngineError> {
                 .ok_or(EngineError::InvalidState(
                     "music HUD missing client segment",
                 ))?;
-            hud_bytes = hud_bytes.max(score.stream().bytes + segment.stream().bytes);
+            hud_bytes = hud_bytes.max(score_bytes + measure(segment.stream()));
         }
-        hud_bytes = hud_bytes.max(score.stream().bytes + strip.stream().bytes);
+        hud_bytes = hud_bytes.max(score_bytes + measure(strip.stream()));
         Ok(())
     })?;
     validate_samples(|state| match state.page().presentation() {
@@ -351,18 +356,18 @@ pub fn validate_pack(index: &GlyphIndex) -> Result<usize, EngineError> {
                     limit: 8192,
                 });
             }
-            Ok(frame.stream().bytes)
+            Ok(measure(frame.stream()))
         }
         Presentation::NativeDialog | Presentation::LiveNativeDialog { .. } => {
-            Ok(state.dialog(index)?.stream().bytes)
+            Ok(measure(state.dialog(index)?.stream()))
         }
         Presentation::NativeForm => Ok(0),
     })
-    .map(|largest| largest.max(extra).max(hud_bytes))
+    .map(|largest| (largest.max(extra).max(hud_bytes), step))
 }
 
 fn validate_samples(
-    render: impl Fn(&Demo) -> Result<usize, EngineError>,
+    mut render: impl FnMut(&Demo) -> Result<usize, EngineError>,
 ) -> Result<usize, EngineError> {
     let mut largest = 0;
     samples(|state| {
@@ -405,7 +410,8 @@ mod tests {
                 assert!(frame.stream().title_nbt_bytes() <= 8192, "map at {x}, {y}");
             }
         }
-        let largest = validate_pack(&decoded).unwrap();
+        let (largest, step) = validate_pack(&decoded).unwrap();
+        assert!(matches!(step, 1 | 2 | 4 | 8));
         assert!(
             largest <= 24_576,
             "largest component {largest} exceeded 24 KiB"

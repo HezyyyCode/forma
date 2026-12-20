@@ -1,22 +1,6 @@
 use super::{Atlas, DENSITY, EngineError, ICON, Mask};
 use zeno::{Cap, Join, Stroke, Transform};
 
-// Bitmap font advances are measured up to the last nonzero column. A single
-// nearly transparent texel column keeps optical padding inside the icon box.
-fn register_texture(atlas: &mut Atlas, name: String, mut mask: Mask) -> Result<(), EngineError> {
-    let stride = usize::from(mask.width);
-    for row in mask
-        .alpha
-        .chunks_exact_mut(stride)
-        .take(usize::from(DENSITY))
-    {
-        for pixel in &mut row[stride - usize::from(DENSITY)..] {
-            *pixel = (*pixel).max(1);
-        }
-    }
-    atlas.register_texture(name, mask)
-}
-
 const ICONS: &[(&str, &str)] = &[
     (
         "music-note",
@@ -146,14 +130,14 @@ pub(super) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
         if let Some(stroke) = &mut stroke {
             vector.style(stroke.cap(Cap::Round).join(Join::Round));
         }
-        register_texture(
-            atlas,
+        atlas.register_mask(
             name.to_owned(),
-            Mask {
+            forma::assets::PixelRegistration::new(Mask {
                 width: side,
                 height: side,
                 alpha: vector.render().0,
-            },
+            })
+            .dense(),
         )?;
     }
     Ok(())

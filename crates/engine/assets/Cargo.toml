@@ -12,7 +12,8 @@ publish = false
 workspace = true
 
 [features]
-pack = ["dep:forma-vector", "dep:png", "dep:tempfile", "dep:zip"]
+verify = ["dep:zip"]
+pack = ["verify", "dep:forma-vector", "dep:png", "dep:tempfile"]
 
 [dependencies]
 forma-scene.workspace = true

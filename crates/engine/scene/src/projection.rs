@@ -50,8 +50,6 @@ pub struct TooltipMotion {
     pub owner: String,
     /// Mounted clip and its initial layer.
     pub clip: Option<(Arc<forma_model::Animation>, forma_model::Layer)>,
-    /// Sprite sheets in paint order.
-    pub images: Vec<forma_model::ImageSource>,
 }
 
 /// Geometry, drawing commands and input routes produced by one layout pass.
@@ -252,6 +250,10 @@ pub struct LayerState {
 /// Layout data retained to recompose a layer without measuring the tree again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneNode {
+    /// Declaration that owns this layer, including anonymous drawing scopes.
+    pub key: crate::SmolStr,
+    /// Painter scope. Present only on draw-only layers, never on input nodes.
+    pub group: Option<forma_model::GroupEffect>,
     /// Owning layout node index.
     pub node: usize,
     /// Parent layer index, if this layer inherits a transform.

@@ -1,8 +1,13 @@
 use super::*;
+use crate::ImageSource;
 use crate::{Affine2, FillRule, Gradient, GradientStop, VectorPaint};
 
 fn graphic(draw: &Draw) -> &Arc<VectorGraphic> {
-    let Paint::Vector { graphic, .. } = &draw.paint else {
+    let Paint::Image(crate::ImageSpec {
+        source: ImageSource::Vector(graphic),
+        ..
+    }) = &draw.paint
+    else {
         panic!("expected a vector draw");
     };
     graphic
@@ -37,21 +42,22 @@ fn mixed_groups_preserve_order_clips_and_effect_boundaries() {
                 });
             });
         });
-        let [front, label, back, pulse] = list.0.as_slice() else {
-            panic!("an intervening label or a changed effect must end a batch");
+        let [group] = list.0.as_slice() else { panic!() };
+        let Paint::Group(effect, items) = &group.paint else {
+            panic!()
+        };
+        assert_eq!(group.clip, Some(Rect::new(5, 4, 8, 8)));
+        assert_eq!(group.bounds, Rect::new(5, 4, 24, 24));
+        assert_eq!(matches!(effect, crate::GroupEffect::Clip(..)), clip);
+        let [front, label, back, pulse] = items.as_slice() else {
+            panic!()
         };
         assert!(matches!(label.paint, Paint::Text(_)));
-        assert_eq!(label.clip, Some(Rect::new(6, 5, 7, 7)));
-        assert_eq!(label.bounds, Rect::new(6, 5, 10, 10));
+        assert_eq!(label.clip, Some(inner));
+        assert_eq!(label.bounds, inner);
+        assert_eq!(front.effect, Effect::NONE);
         assert_eq!(back.effect, Effect::NONE);
         assert_eq!(pulse.effect, Effect::pulse());
-        for draw in [front, back, pulse] {
-            assert_eq!(draw.clip, Some(Rect::new(5, 4, 8, 8)));
-            assert!(matches!(
-                (clip, graphic(draw).commands.as_slice()),
-                (true, [VectorCommand::Clip { .. }]) | (false, [VectorCommand::Transform { .. }])
-            ));
-        }
     }
 }
 
@@ -67,23 +73,16 @@ fn nested_vectors_fit_the_source_view_box_and_preserve_local_clips() {
             });
         });
     });
-    let [VectorCommand::Transform { commands, .. }] = graphic(&draws.0[0]).commands.as_slice()
-    else {
+    let Paint::Group(_, children) = &draws.0[0].paint else {
         panic!()
     };
-    let [VectorCommand::Clip { path, commands, .. }] = commands.as_slice() else {
-        panic!()
-    };
-    assert_eq!(**path, Path::rect(clip));
-    let [VectorCommand::Transform { transform, .. }] = commands.as_slice() else {
-        panic!()
-    };
-    assert_eq!(transform.map([5., 7.]), [7., 3.]);
-    assert_eq!(transform.map([15., 17.]), [27., 23.]);
+    assert_eq!(children[0].clip, Some(clip));
+    assert_eq!(children[0].bounds, Rect::new(2, 3, 30, 20));
+    assert_eq!(graphic(&children[0]).view_box_size(), [10, 10]);
 }
 
 #[test]
-fn opacity_detaches_shared_colors_once_and_reuses_owned_graphics() {
+fn opacity_preserves_shared_ink_and_groups_overlapping_draws() {
     let bounds = Rect::new(0, 0, 12, 12);
     let mut source = VectorGraphic::new(12., 12.);
     let path = Arc::new(Path::rect(bounds));
@@ -108,8 +107,11 @@ fn opacity_detaches_shared_colors_once_and_reuses_owned_graphics() {
             p.vector(bounds, owned, ImageFit::Fill);
         });
     });
-    assert!(!Arc::ptr_eq(graphic(&draws.0[0]), &source));
-    assert_eq!(Arc::as_ptr(graphic(&draws.0[1])), address);
+    let Paint::Group(crate::GroupEffect::Opacity(128), draws) = &draws.0[0].paint else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(graphic(&draws[0]), &source));
+    assert_eq!(Arc::as_ptr(graphic(&draws[1])), address);
     let colors = |g: &VectorGraphic| {
         let [
             VectorCommand::Stroke {
@@ -127,9 +129,9 @@ fn opacity_detaches_shared_colors_once_and_reuses_owned_graphics() {
         [stops[0].color, stops[1].color]
     };
     assert_eq!(colors(&source), [0xff123456, 0x80123456]);
-    for draw in &draws.0 {
-        assert_eq!(colors(graphic(draw)), [0x80123456, 0x40123456]);
-        assert_eq!(graphic(draw).as_ref(), &source.with_opacity(128));
+    for draw in draws {
+        assert_eq!(colors(graphic(draw)), [0xff123456, 0x80123456]);
+        assert_eq!(graphic(draw).as_ref(), source.as_ref());
     }
 }
 

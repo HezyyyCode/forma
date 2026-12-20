@@ -3,7 +3,7 @@ use super::{Fragment, FramePatch, RenderPlan};
 use crate::motion::{Interpolate, Rgb};
 use forma_assets::GlyphIndex;
 use forma_font_compiler::RecipeRecorder;
-use forma_model::{EngineError, ImageSource, Motion, Rect};
+use forma_model::{EngineError, Motion, Rect};
 use forma_scene::{DrawOp, Primitive};
 use forma_scene::{SmolStr, StatePaint};
 use std::time::Duration;
@@ -72,12 +72,11 @@ impl States {
                 key: key.into(),
                 timing: state.transition,
                 sprites: state
-                    .sprites
+                    .alternatives
                     .iter()
-                    .filter_map(|(slot, src)| {
-                        let items = &state.alternatives[usize::from(*slot) - 1].0;
-                        Sheet::new(items, std::slice::from_ref(src), clip)
-                            .map(|sheet| (*slot, sheet))
+                    .enumerate()
+                    .filter_map(|(i, (items, _))| {
+                        Sheet::new(items, clip).map(|sheet| ((i + 1) as u8, sheet))
                     })
                     .collect(),
                 base,
@@ -118,26 +117,19 @@ struct Tip {
 #[derive(Debug)]
 struct Sheet {
     items: Box<[Primitive]>,
-    images: Vec<(usize, ImageSource)>,
+    images: Vec<(usize, Arc<forma_model::PixelImage>)>,
     clip: Rect,
 }
 impl Sheet {
-    fn new(items: &[Primitive], sources: &[ImageSource], clip: Rect) -> Option<Arc<Self>> {
+    fn new(items: &[Primitive], clip: Rect) -> Option<Arc<Self>> {
         let mut images = Vec::new();
         for (i, item) in items.iter().enumerate() {
-            let DrawOp::Image {
-                name,
-                source: Some(crop),
+            if let DrawOp::Image {
+                animation: Some(src),
                 ..
             } = &item.op
-            else {
-                continue;
-            };
-            if let Some(src) = sources.iter().find(|src| {
-                matches!(src, ImageSource::Animated { sheet, fps: 1.., .. } if sheet.name.as_ref() == name)
-                    && src.frames().and_then(|mut f| f.next()) == Some(*crop)
-            }) {
-                images.push((i, src.clone()));
+            {
+                images.push((i, Arc::clone(src)));
             }
         }
         (!images.is_empty()).then(|| {
@@ -157,21 +149,16 @@ impl Sheet {
         let mut items = self.items.to_vec();
         let mut delay = Duration::MAX;
         for (i, sheet) in &self.images {
-            let ImageSource::Animated { fps, .. } = sheet else {
+            let Some((at, next)) = sheet.sample_at(elapsed) else {
                 continue;
             };
-            let fps = u128::from(*fps);
-            let phase = elapsed.as_nanos() * fps;
-            let mut frames = sheet
-                .frames()
-                .ok_or(EngineError::InvalidState("invalid animation grid"))?;
-            let at = (phase / 1_000_000_000 % frames.len() as u128) as usize;
             if let DrawOp::Image { source, .. } = &mut items[*i].op {
-                *source = frames.nth(at);
+                *source = sheet
+                    .frames()
+                    .and_then(|mut f| f.nth(at))
+                    .ok_or(EngineError::InvalidState("invalid image frame"))?;
             }
-            delay = delay.min(Duration::from_nanos(
-                (1_000_000_000 - phase % 1_000_000_000).div_ceil(fps) as u64,
-            ));
+            delay = delay.min(next);
         }
         Ok((
             recorder.alternative(|r| Fragment::record(r, layer, &items, self.clip))?,
@@ -250,7 +237,7 @@ impl States {
         {
             tip.clips.push((key.into(), Arc::clone(anim), *layer));
         }
-        if let Some(sheet) = Sheet::new(items, &motion.images, clip) {
+        if let Some(sheet) = Sheet::new(items, clip) {
             tip.images.push((index, sheet));
         }
     }
@@ -367,7 +354,7 @@ impl RenderPlan {
         let layer = part
             .layer
             .ok_or(EngineError::InvalidState("missing state layer"))?;
-        self.stamps = self.stamps - self.fragments[i].recipe.0.len() + part.recipe.0.len();
+        self.stamps = self.stamps - self.fragments[i].stamps() + part.stamps();
         self.fragments[i] = part;
         if alpha == 255 {
             self.states.opacity.remove(&layer);
@@ -401,8 +388,12 @@ impl RenderPlan {
         if play.next.is_some() || play.tip.is_some() {
             self.states.playback = Some(Box::new(play));
         }
-        self.profile
-            .check_budget("glyphs", self.stamps, self.profile.budget.glyphs)?;
+        // The frame budget counts emitted glyphs after compositing.
+        self.profile.check_budget(
+            "recipe stamps",
+            self.stamps,
+            forma_font_compiler::MAX_RECIPE_STAMPS,
+        )?;
         Ok(changed || playing)
     }
 
@@ -604,7 +595,7 @@ impl RenderPlan {
 
     // Apply opacity only to a drawing snapshot. Even alpha zero must not move the input target.
     pub(crate) fn visual_opacity(&self) -> Result<Option<Self>, EngineError> {
-        if self.states.opacity.is_empty() {
+        if self.states.opacity.is_empty() && !self.fragments.iter().any(|p| p.drawing.is_some()) {
             return Ok(None);
         }
         let mut visual = self.clone();
@@ -615,6 +606,87 @@ impl RenderPlan {
             dirty[id] = true;
         }
         forma_layout::recompose(&visual.nodes, &mut visual.layer_states, &mut dirty)?;
+        visual.expand_drawings()?;
         Ok(Some(visual))
+    }
+
+    // Compile local scopes into a transient composition snapshot. Bindings, layout,
+    // interaction clocks and the retained fragment indices stay on the original plan.
+    fn expand_drawings(&mut self) -> Result<(), EngineError> {
+        if !self.fragments.iter().any(|p| p.drawing.is_some()) {
+            return Ok(());
+        }
+        let mut nodes = self.nodes.to_vec();
+        let mut fragments = Vec::new();
+        for part in self.fragments.iter() {
+            let Some(parts) = &part.drawing else {
+                fragments.push(part.clone());
+                continue;
+            };
+            let owner = part
+                .layer
+                .ok_or(EngineError::InvalidState("missing drawing owner"))?;
+            let mut scopes = BTreeMap::new();
+            for (scope, run) in parts.iter() {
+                let mut parent = owner;
+                let mut chain = Vec::new();
+                let mut cursor = scope.as_ref();
+                while let Some(s) = cursor {
+                    if let Some(&id) = scopes.get(&Arc::as_ptr(s)) {
+                        parent = id;
+                        break;
+                    }
+                    chain.push(s);
+                    cursor = s.parent.as_ref();
+                }
+                for s in chain.into_iter().rev() {
+                    let mut node = nodes[owner].clone();
+                    node.parent = Some(parent);
+                    node.group = Some(s.effect.clone());
+                    node.anchor = None;
+                    node.style = None;
+                    node.label = None;
+                    node.bounds = s.bounds;
+                    node.origin = s.bounds;
+                    node.content = s.bounds;
+                    node.fixed = s.clip;
+                    node.clip_children = true;
+                    node.layer = forma_model::Layer {
+                        pivot: Some([0, 0]),
+                        draw_only: true,
+                        ..Default::default()
+                    };
+                    match &s.effect {
+                        forma_model::GroupEffect::Opacity(alpha) => node.layer.opacity = *alpha,
+                        forma_model::GroupEffect::Transform(transform) => {
+                            node.layer.transform = *transform
+                        }
+                        forma_model::GroupEffect::Clip(..) => {}
+                    }
+                    parent = nodes.len();
+                    scopes.insert(Arc::as_ptr(s), parent);
+                    nodes.push(node);
+                }
+                let mut run = run.clone();
+                run.layer = Some(parent);
+                fragments.push(run);
+            }
+        }
+        let mut states: Vec<_> = self.layer_states.iter().cloned().collect();
+        let mut dirty = vec![false; states.len()];
+        for node in &nodes[states.len()..] {
+            let mut state = states[node
+                .parent
+                .ok_or(EngineError::InvalidState("missing drawing parent"))?]
+            .clone();
+            state.pose = node.layer;
+            state.scroll = [0, 0];
+            states.push(state);
+            dirty.push(true);
+        }
+        self.nodes = nodes.into();
+        self.fragments = fragments.into();
+        self.layer_states = states.into();
+        forma_layout::recompose(&self.nodes, &mut self.layer_states, &mut dirty)
     }
 }

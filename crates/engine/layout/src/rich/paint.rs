@@ -34,14 +34,7 @@ impl TextBox {
             }
             Layout::Inline { atoms, lines } => {
                 for line in lines {
-                    self.inline(
-                        engine,
-                        out,
-                        &atoms[line.range.clone()],
-                        &line,
-                        top,
-                        style.align,
-                    )?;
+                    self.inline(out, &atoms[line.range.clone()], &line, top, style.align)?;
                     top += line.height;
                 }
             }
@@ -135,6 +128,8 @@ impl TextBox {
 
     fn primitive(&self, bounds: Rect, op: DrawOp) -> Primitive {
         Primitive {
+            scope: None,
+            unsupported: None,
             local_clip: false,
             options: Default::default(),
             node: self.node,
@@ -178,7 +173,6 @@ impl TextBox {
 
     fn inline(
         &self,
-        engine: &Engine<'_>,
         out: &mut Projection,
         atoms: &[Atom<'_>],
         line: &Line,
@@ -259,8 +253,7 @@ impl TextBox {
                         self.node,
                         Rect::new(pen.round(), y, w, h),
                         self.clip,
-                        (&i.image.source, &i.image.style, &i.image.fit),
-                        engine.surface,
+                        &i.image,
                     )?;
                     pen += native_metrics::TextAdvance::pixels(w + i32::from(i.gap));
                 }

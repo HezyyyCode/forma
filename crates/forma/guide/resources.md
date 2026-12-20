@@ -80,7 +80,7 @@ assert_eq!(prompt.tree().children.len(), 2);
 | --- | --- | --- |
 | A menu, modal, success label or conditional drawing | `Program::sample(model)` | Open that state in the preview after rebuilding. |
 | A special row outside the initial window | `Program::sample_viewport` with a surface ID and full list path | Scroll to the row and run `check --full`. |
-| A bitmap | `Workbench::image` or `image_png` using the same `ImageRef` as the view | Match the logical dimensions. Use the dense variants for 3× source bitmaps. |
+| A bitmap | `Workbench::image` using the same `ImageRef` as the view | Match the logical dimensions. Use `PixelRegistration::new(image).dense()` for 3× source bitmaps. |
 | A translated font or additional script | `Workbench::font` with the font bytes and `Program::localization` with the catalog | Switch locales and inspect wrapping in the narrowest layout. |
 | Custom graphics compiled outside program views | `Workbench::configure_atlas` to set up the atlas or `precompile` to compile extra states | Use the same registrations for preview, export and the plugin. |
 

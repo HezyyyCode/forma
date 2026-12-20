@@ -67,7 +67,7 @@ impl<'a> HudWriter<'a> {
                 angle,
                 alpha,
             }
-            .encode()?;
+            .encode_with(self.index.object_templates())?;
             stamp.color = color;
             self.output
                 .seek_with_font(target, color, stamp.font, Some(&stamp.kind))?;

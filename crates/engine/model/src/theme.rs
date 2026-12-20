@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 pub(crate) use skin::LabelSkin;
-pub use skin::{ColorValue, FillValue, PaintPatch, PartStyle, Skin};
+pub use skin::{ColorValue, FillValue, ImagePatch, PaintPatch, PartStyle, Skin};
 use std::{
     any::{Any, TypeId},
     borrow::Cow,

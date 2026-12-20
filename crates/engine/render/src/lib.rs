@@ -35,7 +35,7 @@ pub use canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CanvasFeedback, CanvasFrame};
 pub use forma_assets::{Atlas, GlyphIndex, HUD_BACK, HUD_FORWARD, HUD_OVERLAY, cursor};
 pub use forma_font_compiler::{
     ComponentSize, FlatMetrics, GlyphRun, GlyphStream, GlyphStyle, LINE_HEIGHT, RunContent,
-    StampKind, WorldMarker, spacing, world_focus,
+    StampKind, WorldImage, WorldMarker, spacing, world_focus,
 };
 pub use forma_layout::{CustomLayout, Engine};
 pub use forma_model::{Affine2, Direction, DisplayList, EngineError, Layer, Painter};
@@ -62,6 +62,7 @@ pub const fn viewport_offset(anchor: Anchor) -> i32 {
 
 // Discover carriers from projected drawing operations, including generated paths,
 // rounded borders, gradients and inactive tooltip layers.
+mod images;
 fn discover_vectors(
     atlas: &mut forma_assets::GlyphTransaction<'_>,
     projection: &forma_scene::Projection,
@@ -78,7 +79,7 @@ fn discover_vectors(
                 .filter_map(|s| s.states.as_deref())
                 .flat_map(|s| s.alternatives.iter().flat_map(|(items, _)| items)),
         )
-        .any(|item| matches!(item.op, forma_scene::DrawOp::Vector { .. }))
+        .any(|item| item.op.uses_vectors())
     {
         atlas.require_vectors(forma_assets::VectorSupport {
             hud: surface.is_none(),

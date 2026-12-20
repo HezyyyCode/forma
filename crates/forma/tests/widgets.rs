@@ -394,24 +394,96 @@ fn rtl_slider_uses_the_same_origin_for_pointer_drag_and_fill() {
 
 #[test]
 fn inventory_slot_scales_the_image_without_changing_hit_bounds() {
-    let view = stack([item_slot(NativeAsset::item("minecraft:item/diamond"), 64)
-        .size(56, 56)
-        .on_press("take")])
-    .resolve(&Theme::default().with_font(forma_model::Font::Native))
+    for item in ["diamond", "emerald", "apple", "compass_16"] {
+        let asset = NativeAsset::item(format!("minecraft:item/{item}"));
+        let view = stack([item_slot(asset.clone(), 64).size(56, 56).on_press("take")])
+            .resolve(&Theme::default().with_font(forma_model::Font::Native))
+            .unwrap();
+        let scene = Engine::default()
+            .project(view.tree(), Profile::new(120, 80))
+            .unwrap();
+        let image = scene
+            .display_list
+            .iter()
+            .find(|p| {
+                matches!(&p.op, forma_scene::DrawOp::NativeAsset { asset: actual, .. }
+                if actual.as_ref() == &asset)
+            })
+            .unwrap();
+        assert_eq!(image.bounds, forma_model::Rect::new(8, 8, 40, 40));
+        let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+        assert_eq!(
+            frame.action(frame.at(54., 28.).unwrap()).and_then(confirm),
+            Some("take")
+        );
+        assert!(frame.at(57., 28.).is_none());
+    }
+}
+
+#[test]
+fn inventory_avatar_uses_the_requested_size_and_position() {
+    let profile = forma_model::PlayerProfile {
+        name: Some("Player".into()),
+        uuid: None,
+    };
+    for size in [8, 28, 56] {
+        let view = stack([avatar::<()>(&profile).size(size, size).at(4, 6)])
+            .resolve(&Theme::default())
+            .unwrap();
+        let scene = Engine::default()
+            .project(view.tree(), Profile::new(96, 80))
+            .unwrap();
+        let expected = NativeAsset::PlayerHead {
+            profile: profile.clone(),
+            hat: true,
+        };
+        let head = scene
+            .display_list
+            .iter()
+            .find(|p| {
+                matches!(&p.op, forma_scene::DrawOp::NativeAsset { asset, .. }
+                if asset.as_ref() == &expected)
+            })
+            .unwrap();
+        assert_eq!(
+            head.bounds,
+            forma_model::Rect::new(4, 6, size.into(), size.into())
+        );
+        CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+    }
+}
+
+#[test]
+fn custom_slots_respect_explicit_size_position_and_absent_badges() {
+    let asset = NativeAsset::item("minecraft:item/diamond");
+    let view = stack([
+        slot::<()>(
+            image(asset.clone()).size(16, 24),
+            Some(canvas(|_| {}).size(5, 7).at(2, 4)),
+        )
+        .size(56, 56),
+        slot(image(asset).height(12), None).size(56, 56).at(60, 0),
+    ])
+    .resolve(&Theme::default())
     .unwrap();
     let scene = Engine::default()
-        .project(view.tree(), Profile::new(120, 80))
+        .project(view.tree(), Profile::new(120, 60))
         .unwrap();
-    let image = scene
+    let icons = scene
         .display_list
         .iter()
-        .find(|p| matches!(p.op, forma_scene::DrawOp::NativeAsset(_)))
-        .unwrap();
-    assert_eq!(image.bounds, forma_model::Rect::new(8, 8, 40, 40));
-    let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
+        .filter(|p| matches!(p.op, forma_scene::DrawOp::NativeAsset { .. }))
+        .map(|p| p.bounds)
+        .collect::<Vec<_>>();
     assert_eq!(
-        frame.action(frame.at(54., 28.).unwrap()).and_then(confirm),
-        Some("take")
+        icons,
+        [Rect::new(20, 20, 16, 16), Rect::new(82, 22, 12, 12)]
     );
-    assert!(frame.at(57., 28.).is_none());
+    assert!(
+        scene
+            .layout
+            .boxes
+            .iter()
+            .any(|b| b.bounds == Rect::new(5, 7, 5, 7))
+    );
 }

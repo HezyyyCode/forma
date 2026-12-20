@@ -155,7 +155,7 @@ impl FramePatch {
     ) -> Self {
         self.redraw(key, DisplayList::record(|p| p.value(paint, fraction)))
     }
-    /// Replace the drawing list of a named editable layer.
+    /// Replace the drawing list once. Animated sources use their current sample or frame zero.
     #[must_use]
     pub fn redraw(mut self, key: impl Into<String>, list: DisplayList) -> Self {
         self.0.entry(key.into()).or_default().list = Some(list);
@@ -211,7 +211,7 @@ impl RenderPlan {
                 .get(key)
                 .ok_or_else(|| EngineError::UnknownLayer(key.clone()))?;
             if change.list.is_some() {
-                retained -= self.fragments[binding.fragment].recipe.0.len();
+                retained -= self.fragments[binding.fragment].stamps();
             }
         }
         Ok(retained)
@@ -230,7 +230,9 @@ impl RenderPlan {
         let retained = self.retained_stamps(&patch)?;
         let mut recorder = RecipeRecorder::replacing(index, self.profile, retained);
         let engine = forma_layout::Engine::new(index.text());
-        let engine = engine.with_resources(index.layers(), index.native_fonts());
+        let engine = engine
+            .with_resources(index.layers(), index.native_fonts())
+            .with_pixels(index);
         let mut dirty = Vec::new();
         let mut geometry_changed = false;
         for (key, change) in patch.0 {
@@ -244,7 +246,7 @@ impl RenderPlan {
                 Arc::make_mut(&mut self.named).insert(binding.layer);
             }
             if let Some(list) = change.list {
-                let (items, inferred) = engine.record(
+                let (mut items, inferred) = engine.record(
                     self.profile,
                     node.origin,
                     node.content,
@@ -255,6 +257,19 @@ impl RenderPlan {
                 )?;
                 // Release each intermediate before allocating the next representation.
                 drop(list);
+                for item in &mut items {
+                    if let forma_scene::DrawOp::Image { animation, .. } = &mut item.op {
+                        *animation = None;
+                    }
+                    crate::images::prepare_item(
+                        item,
+                        match self.output {
+                            super::Output::Screen => None,
+                            super::Output::Flat { metrics, .. } => Some(metrics),
+                        },
+                        &key,
+                    )?;
+                }
                 if matches!(self.output, super::Output::Flat { .. })
                     && items
                         .iter()

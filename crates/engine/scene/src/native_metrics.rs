@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Version of the font metrics and HUD positioning protocol shared by pack and verifier.
-pub const TEXT_FORMAT: &str = "native-26.4-images-2";
+pub const TEXT_FORMAT: &str = "native-26.4-images-3";
 
 /// Native line height in logical pixels.
 pub const LINE_HEIGHT: i32 = 9;
 /// Baseline from the top of a native line.
 pub const BASELINE: i32 = 7;
 /// Native sprite side length.
-pub const ASSET_SIZE: i32 = 8;
+pub const ASSET_SIZE: i32 = forma_model::NativeAsset::SIDE;
 /// Native sprite pen movement.
 pub const ASSET_ADVANCE: i32 = 9;
 

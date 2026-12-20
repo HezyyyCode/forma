@@ -125,7 +125,7 @@ fn write_field(
         Field::Color(rgb) => write_color(out, rgb, b"0123456789abcdef"),
         Field::Ascii(value) => {
             use std::io::Write;
-            // Font IDs (at most "forma:v/flat/255/255") are ASCII.
+            // Font IDs (at most "forma:vf255/255") are ASCII.
             // Their Java string length is exactly the number of bytes written.
             let mut buffer = std::io::Cursor::new([0; 32]);
             buffer

@@ -31,7 +31,7 @@ fn native_flat_rows_snap_to_the_nearest_complete_line_for_static_and_retained_vi
             let world =
                 WorldPanelFrame::compile(&engine, &mut atlas, Profile::new(80, height), root)
                     .unwrap();
-            assert_eq!(row(world.planes().last().unwrap()), world_row);
+            assert_eq!(row(world.planes().last().unwrap().as_ref()), world_row);
         }
     }
 }
@@ -44,7 +44,7 @@ fn mixed_type_sizes_native_text_and_inline_items_share_a_baseline() {
     let rich = RichText::new()
         .span(TextSpan::new("Atlas").font(Font::baked()).size(24))
         .span(TextSpan::new("地圖").font(Font::Native))
-        .asset(NativeAsset::item("minecraft:item/map"))
+        .image(NativeAsset::item("minecraft:item/map"))
         .span(TextSpan::new("12").font(Font::baked_charset("12")).size(12));
     let fonts = support::fonts();
     let scene = Engine::new(&fonts)
@@ -60,7 +60,7 @@ fn mixed_type_sizes_native_text_and_inline_items_share_a_baseline() {
     let item = scene
         .display_list
         .iter()
-        .find(|draw| matches!(draw.op, DrawOp::NativeAsset(_)))
+        .find(|draw| matches!(draw.op, DrawOp::NativeAsset { .. }))
         .unwrap();
     assert_eq!(item.bounds.top, native.bounds.top);
 }
@@ -210,7 +210,7 @@ fn native_text_respects_the_same_line_limit_for_breaks_and_wrapping() {
         .push("one   \n")
         .span(TextSpan::new("two").color(0x123456))
         .push("\nthree")
-        .asset(NativeAsset::item("minecraft:item/map"));
+        .image(NativeAsset::item("minecraft:item/map"));
     let scene = Engine::default()
         .project(&view(rich, 2), Profile::new(120, 64))
         .unwrap();
@@ -224,7 +224,7 @@ fn native_text_respects_the_same_line_limit_for_breaks_and_wrapping() {
         !scene
             .display_list
             .iter()
-            .any(|p| matches!(p.op, DrawOp::NativeAsset(_)))
+            .any(|p| matches!(p.op, DrawOp::NativeAsset { .. }))
     );
     let wrapped = Engine::default()
         .project(
@@ -304,6 +304,7 @@ fn world_separates_graphics_and_native_ink_and_reuses_the_unedited_plane() {
         assert!(frame.plane_ids().all(|id| id.is_dynamic() == dynamic));
         assert!(
             frame.planes()[text]
+                .stream
                 .runs
                 .iter()
                 .any(|r| r.as_text().is_some_and(|s| s.contains("Total points 0")))
@@ -312,10 +313,13 @@ fn world_separates_graphics_and_native_ink_and_reuses_the_unedited_plane() {
             let next = frame
                 .patched(atlas.index(), FramePatch::default().translate("root", 0, 1))
                 .unwrap();
-            assert!(Arc::ptr_eq(&next.planes()[text], &frame.planes()[text]));
+            assert!(Arc::ptr_eq(
+                &next.planes()[text].stream,
+                &frame.planes()[text].stream
+            ));
             assert!(!Arc::ptr_eq(
-                &next.planes()[1 - text],
-                &frame.planes()[1 - text]
+                &next.planes()[1 - text].stream,
+                &frame.planes()[1 - text].stream
             ));
         }
     }
@@ -342,7 +346,7 @@ fn custom_font_is_shared_by_pack_layout_and_native_output() {
         index.native_fonts().measure("iii", false, false).units(),
         12 * 65536 + 49152
     );
-    let stream = &frame.planes()[0];
+    let stream = &frame.planes()[0].stream;
     let text: String = stream.runs.iter().filter_map(|run| run.as_text()).collect();
     assert!(text.contains("iii�"));
     assert!(text.contains(positioning::FRACTIONS[1]));
@@ -502,9 +506,7 @@ fn partially_clipped_native_lines_do_not_snap_back_onto_the_canvas() {
     for retained in [false, true] {
         let label = Node::<()>::text(
             "label",
-            RichText::new()
-                .span(TextSpan::new("Hi").font(Font::Native))
-                .asset(forma_model::NativeAsset::item("minecraft:item/map")),
+            RichText::new().span(TextSpan::new("Hi").font(Font::Native)),
         )
         .size(48, 9)
         .at(0, -4);
@@ -588,41 +590,28 @@ fn world_images_batch_at_their_requested_scale_in_static_and_retained_panels() {
         .unwrap();
         assert_eq!(frame.planes().len(), 1);
         assert_eq!(
-            frame.planes()[0].world_image,
-            Some((forma_model::Rect::new(8, 8, 40, 40), 0, 255))
+            frame.planes()[0].image,
+            Some(forma_render::WorldImage {
+                bounds: forma_model::Rect::new(8, 8, 40, 40),
+                angle: 0,
+                alpha: 255
+            })
         );
     }
 }
 
 #[test]
-fn image_sources_share_layout_and_dialog_fallback_preserves_destination() {
-    use forma_model::{Capabilities, ImageRef, ImageSpec, NativeAsset, Rect};
+fn native_images_use_requested_destination() {
+    use forma_model::{ImageSpec, NativeAsset, Rect};
     use forma_scene::DrawOp;
-    let image = ImageSpec::native(
-        NativeAsset::item("minecraft:item/apple"),
-        ImageRef::new("test:apple", 16, 16),
-    );
+    let image = ImageSpec::new(NativeAsset::item("minecraft:item/apple"));
     let root = Node::stack("root").child(Node::image("apple", image).height(28).at(7, 5));
-    for (surface, live) in [
-        (Capabilities::SCREEN, true),
-        (Capabilities::WORLD_PANEL, true),
-        (Capabilities::NATIVE_DIALOG, false),
-    ] {
-        let engine = Engine {
-            surface: Some(surface),
-            ..Default::default()
-        };
-        let scene = engine.project(&root, Profile::new(80, 48)).unwrap();
-        let [draw] = scene.display_list.as_slice() else {
-            panic!("expected one image")
-        };
-        assert_eq!(draw.bounds, Rect::new(7, 5, 28, 28));
-        if live {
-            assert!(matches!(draw.op, DrawOp::NativeAsset(_)));
-        } else {
-            assert!(matches!(&draw.op,DrawOp::Image {name,..} if name == "test:apple"));
-        }
-    }
+    let scene = Engine::default()
+        .project(&root, Profile::new(80, 48))
+        .unwrap();
+    let draw = &scene.display_list[0];
+    assert_eq!(draw.bounds, Rect::new(7, 5, 28, 28));
+    assert!(matches!(draw.op, DrawOp::NativeAsset { .. }));
 }
 
 #[test]
@@ -646,9 +635,146 @@ fn inline_image_reserves_requested_advance_and_aligns_to_text_baseline() {
     let image = scene
         .display_list
         .iter()
-        .find(|p| matches!(p.op, DrawOp::NativeAsset(_)))
+        .find(|p| matches!(p.op, DrawOp::NativeAsset { .. }))
         .unwrap();
     let text = &scene.layout.lines[0];
     assert_eq!(image.bounds.bottom(), text.baseline);
     assert_eq!(image.bounds.right() + 4, text.bounds.left);
+}
+
+#[test]
+fn image_sampling_includes_background_and_inline_is_repeatable() {
+    use forma_model::{Background, ImageRef, ImageSpec, InlineImage, Paint, TextRun};
+    let image = ImageSpec::new(
+        forma_model::PixelSheet::new(ImageRef::new("test:frames", 16, 8), 2, 1)
+            .play(2)
+            .unwrap(),
+    );
+    let mut node = Node::<()>::new("mixed").paint(Paint::Text(
+        RichText::new().image(InlineImage::new(image.clone())),
+    ));
+    node.style.appearance.background = Some(Background::Image(image));
+    for (ms, expected) in [(550, 1), (1050, 0), (600, 1)] {
+        node.sample_images(std::time::Duration::from_millis(ms));
+        let Some(Background::Image(bg)) = &node.style.appearance.background else {
+            panic!()
+        };
+        let Some(Paint::Text(t)) = &node.paint else {
+            panic!()
+        };
+        let TextRun::Image(run) = &t.runs[0] else {
+            panic!()
+        };
+        assert_eq!(
+            bg.source().pixels().unwrap().region().unwrap().left,
+            expected * 8
+        );
+        assert_eq!(bg, &run.image);
+        assert_eq!(node.image_sources().count(), 2);
+    }
+}
+
+#[test]
+fn world_images_keep_natural_size_pose_and_reject_partial_clips() {
+    use forma::drawing::{FramePatch, WorldPanelFrame};
+    let mut atlas = Atlas::default();
+    let root = Node::<()>::stack("root").child(
+        Node::image(
+            "icon",
+            forma_model::NativeAsset::item("minecraft:item/apple"),
+        )
+        .size(8, 8)
+        .at(20, 20)
+        .dynamic(),
+    );
+    let frame =
+        WorldPanelFrame::compile(&Engine::default(), &mut atlas, Profile::new(64, 64), root)
+            .unwrap();
+    let faded = frame
+        .patched(atlas.index(), FramePatch::default().opacity("icon", 128))
+        .unwrap();
+    assert_eq!(faded.planes()[0].image.unwrap().alpha, 128);
+    let scaled = frame
+        .patched(
+            atlas.index(),
+            FramePatch::default().transform("icon", forma_model::Affine2::scale(2., 2.).unwrap()),
+        )
+        .unwrap();
+    assert_eq!(scaled.planes()[0].image.unwrap().bounds.width, 16);
+    assert!(matches!(
+        frame.patched(
+            atlas.index(),
+            FramePatch::default().translate("icon", -24, 0)
+        ),
+        Err(EngineError::Unsupported { .. })
+    ));
+    assert_eq!(frame.planes()[0].image.unwrap().alpha, 255);
+}
+
+#[test]
+fn retained_pixels_stay_visible_when_partly_clipped() {
+    use forma::drawing::{FramePatch, WorldPanelFrame};
+    use forma_model::ImageRef;
+    let mut atlas = Atlas::default();
+    atlas
+        .register_image(
+            "test:apple",
+            forma_assets::Image::from_rgba(2, 2, vec![255; 16]).unwrap(),
+        )
+        .unwrap();
+    let root = Node::<()>::stack("root").child(
+        Node::image("icon", ImageRef::new("test:apple", 2, 2))
+            .size(40, 40)
+            .at(10, 10)
+            .dynamic(),
+    );
+    let profile = Profile::new(64, 64);
+    WorldPanelFrame::compile(&Engine::default(), &mut atlas, profile, root.clone()).unwrap();
+    atlas.seal();
+    let original =
+        WorldPanelFrame::render(&Engine::default(), atlas.index(), profile, root).unwrap();
+    let clipped = original
+        .patched(
+            atlas.index(),
+            FramePatch::default().translate("icon", -15, 0),
+        )
+        .unwrap();
+    assert_eq!(clipped.planes().len(), 1);
+    assert!(!clipped.planes()[0].id.is_native());
+    let restored = clipped
+        .patched(atlas.index(), FramePatch::default().translate("icon", 0, 0))
+        .unwrap();
+    assert_eq!(restored.planes(), original.planes());
+}
+
+#[test]
+fn hiding_a_world_image_preserves_other_display_ids_and_streams() {
+    use forma::drawing::{FramePatch, WorldPanelFrame};
+    let mut atlas = Atlas::default();
+    let icon = |key, y| {
+        Node::<()>::image(key, forma_model::NativeAsset::item("minecraft:item/apple"))
+            .size(16, 16)
+            .at(10, y)
+            .dynamic()
+    };
+    let root = Node::stack("root")
+        .child(icon("first", 4))
+        .child(icon("second", 32));
+    let frame =
+        WorldPanelFrame::compile(&Engine::default(), &mut atlas, Profile::new(64, 64), root)
+            .unwrap();
+    assert_eq!(frame.planes().len(), 2);
+    let hidden = frame
+        .patched(atlas.index(), FramePatch::default().visible("first", false))
+        .unwrap();
+    assert_eq!(hidden.planes().len(), 1);
+    assert_eq!(hidden.planes()[0].id, frame.planes()[1].id);
+    assert!(Arc::ptr_eq(
+        &hidden.planes()[0].stream,
+        &frame.planes()[1].stream
+    ));
+    let restored = hidden
+        .patched(atlas.index(), FramePatch::default().visible("first", true))
+        .unwrap();
+    assert_eq!(restored.planes(), frame.planes());
 }

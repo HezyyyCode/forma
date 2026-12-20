@@ -10,8 +10,8 @@ use crate::msg;
 use forma::assets::GlyphIndex;
 use forma::model::{
     Accessibility, Align, Availability, Background, Color, Control, Corners, EngineError, Font,
-    Gap, ImageFit, ImageSource, ImageStyle, Insets, Layout, Metrics, NineSliceSource, Node, Paint,
-    Position, Rect, Rgba, Role, Size, Style, TextAlign, TextSpan, Theme, ThemeLayer, Typography,
+    Gap, ImageFit, ImageSpec, Insets, Layout, Metrics, Node, Paint, Position, Rect, Rgba, Role,
+    Size, Style, TextAlign, TextSpan, Theme, ThemeLayer, Typography,
 };
 #[cfg(feature = "build")]
 use forma::render::CanvasFrame;
@@ -134,11 +134,12 @@ fn sprite(key: impl Into<String>, name: String, width: u16, height: u16, color: 
             height: Size::Px(height),
             ..Style::default()
         })
-        .paint(Paint::Image {
-            source: ImageSource::Sprite(name),
-            style: ImageStyle::default().tint(color),
-            fit: ImageFit::Fill,
-        })
+        .paint(
+            ImageSpec::new(forma::model::SpriteRef::new(name, width, height))
+                .tint(color)
+                .fit(ImageFit::Fill)
+                .paint(),
+        )
 }
 
 impl Ui {

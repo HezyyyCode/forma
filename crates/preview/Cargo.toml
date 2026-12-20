@@ -13,9 +13,9 @@ workspace = true
 
 [features]
 default = []
-build = ["forma-render/catalog"]
+build = ["dep:base64", "dep:sha1", "forma-render/catalog", "forma-assets/pack"]
 server = [
-    "dep:base64", "dep:form_urlencoded", "dep:gloo-net", "dep:js-sys",
+    "dep:sha1", "dep:base64", "dep:form_urlencoded", "dep:gloo-net", "dep:js-sys",
     "dep:leptos", "dep:tokio", "dep:wasm-bindgen-cli-support",
 ]
 wasm = [
@@ -39,6 +39,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sha1 = { workspace = true, optional = true }
 leptos = { workspace = true, features = ["ssr"], optional = true }
 form_urlencoded = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["io-util", "macros", "net", "sync", "time"] }

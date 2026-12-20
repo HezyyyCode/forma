@@ -6,10 +6,7 @@ mod vectors;
 
 #[cfg(feature = "build")]
 use forma::assets::{Atlas, Image, Mask};
-use forma::model::{
-    Background, ImageFit, ImageRef, ImageSource, ImageStyle, Insets, NineSliceSource, Node, Paint,
-    Rect,
-};
+use forma::model::{Background, ImageRef, Insets, Node, Paint, Rect};
 #[cfg(feature = "build")]
 use forma::model::{DENSITY, EngineError};
 
@@ -34,22 +31,31 @@ impl Surface {
     }
 
     pub(crate) fn background(self, color: u32) -> Background {
-        Background::NineSlice {
-            source: NineSliceSource::Sprite(self.name.into()),
-            border: Insets::all(self.radius.into()),
-            tint: color,
-        }
+        Background::Image(
+            forma::model::ImageSpec::new(
+                forma::model::PixelImage::new(forma::model::SpriteRef::new(
+                    self.name,
+                    2 * u16::from(self.radius) + 1,
+                    2 * u16::from(self.radius) + 1,
+                ))
+                .nine_slice(Insets::all(self.radius.into())),
+            )
+            .tint(color),
+        )
     }
 
     pub(crate) fn tint(self, color: u32) -> Paint {
-        Paint::Image {
-            source: ImageSource::NineSlice {
-                source: NineSliceSource::Sprite(self.name.into()),
-                border: Insets::all(self.radius.into()),
-            },
-            style: ImageStyle::default().tint(color),
-            fit: ImageFit::Fill,
-        }
+        Paint::Image(
+            forma::model::ImageSpec::new(
+                forma::model::PixelImage::new(forma::model::SpriteRef::new(
+                    self.name,
+                    2 * u16::from(self.radius) + 1,
+                    2 * u16::from(self.radius) + 1,
+                ))
+                .nine_slice(Insets::all(self.radius.into())),
+            )
+            .tint(color),
+        )
     }
 }
 
@@ -65,14 +71,17 @@ pub(crate) const TRACK: Surface = Surface::new("hud-track", 1);
 const FADE: u16 = 36;
 
 pub(crate) fn hud_shade() -> Paint {
-    Paint::Image {
-        source: ImageSource::NineSlice {
-            source: NineSliceSource::Sprite("hud-shade".into()),
-            border: Insets::all(FADE),
-        },
-        style: ImageStyle::default().tint(0x080a0e),
-        fit: ImageFit::Fill,
-    }
+    Paint::Image(
+        forma::model::ImageSpec::new(
+            forma::model::PixelImage::new(forma::model::SpriteRef::new(
+                "hud-shade",
+                2 * FADE + 1,
+                2 * FADE + 1,
+            ))
+            .nine_slice(Insets::all(FADE)),
+        )
+        .tint(0x080a0e),
+    )
 }
 
 pub(crate) fn badge() -> ImageRef {
@@ -86,15 +95,17 @@ pub(crate) fn thumbnail<A>(
     side: u16,
 ) -> Node<A> {
     Node::new(key).size(side, side).draw(|p| {
-        p.bitmap(
+        p.image(
             Rect::new(0, 0, side.into(), side.into()),
-            ImageRef::new("objects", 418, 418),
-            ImageStyle::default().source(Rect::new(
-                column as i32 * 139,
-                row as i32 * 139,
-                139,
-                139,
-            )),
+            forma::model::ImageSpec::new(
+                forma::model::PixelImage::new(ImageRef::new("objects", 418, 418)).crop(Rect::new(
+                    column as i32 * 139,
+                    row as i32 * 139,
+                    139,
+                    139,
+                )),
+            )
+            .fit(forma::model::ImageFit::Fill),
         );
     })
 }
@@ -152,11 +163,11 @@ fn shade_mask() -> Mask {
 }
 
 #[cfg(feature = "build")]
-fn card_edge() -> Result<Mask, EngineError> {
+fn card_edge() -> Mask {
     // Keep the one-pixel rim legible against night skies. Its empty middle
     // contributes no tiles, regardless of the area of the card.
-    let mut outer = Mask::rounded(CARD_EDGE.radius)?;
-    let inner = Mask::rounded(CARD_EDGE.radius - 1)?;
+    let mut outer = Mask::rounded(CARD_EDGE.radius);
+    let inner = Mask::rounded(CARD_EDGE.radius - 1);
     let stride = usize::from(outer.width);
     let rows = outer.alpha.chunks_exact_mut(stride).skip(1);
     for (row, inset) in rows.zip(inner.alpha.chunks_exact(stride - 2)) {
@@ -167,12 +178,12 @@ fn card_edge() -> Result<Mask, EngineError> {
     for pixel in &mut outer.alpha {
         *pixel /= 8;
     }
-    Ok(outer)
+    outer
 }
 
 #[cfg(feature = "build")]
 pub(crate) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
-    atlas.register(CARD_EDGE.name.into(), card_edge()?)?;
+    atlas.register_mask(CARD_EDGE.name.to_string(), card_edge())?;
     for (surface, opacity) in [
         (SHEET, 250),
         (GLASS, 222),
@@ -182,20 +193,21 @@ pub(crate) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
         (INSET, 36),
         (TRACK, 76),
     ] {
-        let mut mask = Mask::rounded(surface.radius)?;
+        let mut mask = Mask::rounded(surface.radius);
         for alpha in &mut mask.alpha {
             *alpha = (u16::from(*alpha) * opacity / 255) as u8;
         }
-        atlas.register(surface.name.into(), mask)?;
+        atlas.register_mask(surface.name.to_string(), mask)?;
     }
     for (name, side) in [("pixel", crate::demo::editor::CELL as u16), ("mini", 8)] {
-        atlas.register_texture(
-            name.into(),
-            Mask {
+        atlas.register_mask(
+            name,
+            forma::assets::PixelRegistration::new(Mask {
                 width: side * DENSITY,
                 height: side * DENSITY,
                 alpha: vec![255; usize::from(side * DENSITY).pow(2)],
-            },
+            })
+            .dense(),
         )?;
     }
     for (name, side) in [
@@ -232,8 +244,8 @@ pub(crate) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
                 });
             }
         }
-        atlas.register(
-            name.into(),
+        atlas.register_mask(
+            name,
             Mask {
                 width: side,
                 height: side,
@@ -241,8 +253,8 @@ pub(crate) fn register(atlas: &mut Atlas) -> Result<(), EngineError> {
             },
         )?;
     }
-    atlas.register("hud-shade".into(), shade_mask())?;
-    atlas.register_image("emblem".into(), badge_image()?)?;
+    atlas.register_mask("hud-shade", shade_mask())?;
+    atlas.register_image("emblem", badge_image()?)?;
     vectors::register(atlas)?;
     illustrations::register(atlas)
 }

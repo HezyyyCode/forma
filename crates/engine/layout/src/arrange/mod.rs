@@ -1,28 +1,6 @@
 use crate::{Engine, Measure};
-use forma_model::{
-    Align, EngineError, ImageSource, Layout, NineSliceSource, Node, Paint, Rect, Size, Style,
-    TrackLimit,
-};
-use forma_scene::{Constraint, native_metrics};
-
-fn source_natural_size(source: &ImageSource) -> (i32, i32) {
-    match source {
-        ImageSource::Native { .. } => (native_metrics::ASSET_SIZE, native_metrics::ASSET_SIZE),
-        ImageSource::Vector(g) => g.view_box_size().into(),
-        ImageSource::Animated {
-            sheet, cols, rows, ..
-        } => (
-            i32::from(sheet.width) / i32::from((*cols).max(1)),
-            i32::from(sheet.height) / i32::from((*rows).max(1)),
-        ),
-        ImageSource::Static(image)
-        | ImageSource::NineSlice {
-            source: NineSliceSource::Image(image),
-            ..
-        } => (i32::from(image.width), i32::from(image.height)),
-        ImageSource::Sprite(_) | ImageSource::NineSlice { .. } => (0, 0),
-    }
-}
+use forma_model::{Align, EngineError, Layout, Node, Paint, Rect, Size, Style, TrackLimit};
+use forma_scene::Constraint;
 use std::collections::HashMap;
 
 mod flex;
@@ -142,10 +120,9 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
                 Constraint::MaxContent
             };
             width = crate::rich::measure(self.engine, rich, &style.typography, constraint)?.width;
-        } else if let Some(Paint::Image { source, style, .. }) = &view.paint {
-            let (w, h) = style
-                .source
-                .map_or_else(|| source_natural_size(source), |r| (r.width, r.height));
+        } else if let Some(Paint::Image(spec)) = &view.paint {
+            spec.validate()?;
+            let [w, h] = spec.natural_size();
             width = match (view.style.width, view.style.height) {
                 (Size::Auto, Size::Px(height)) if h > 0 && w > 0 => {
                     let inner = (i32::from(height) - view.style.padding.vertical()).max(0);
@@ -153,8 +130,6 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
                 }
                 _ => w,
             };
-        } else if let Some(Paint::Vector { graphic, .. }) = &view.paint {
-            width = graphic.view_box_size()[0];
         } else if let Some(Paint::StaticLayer(layer)) = &view.paint {
             width = layer.width.into();
         }
@@ -229,8 +204,7 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
                         view.paint,
                         Some(
                             Paint::Text(_)
-                                | Paint::Image { .. }
-                                | Paint::Vector { .. }
+                                | Paint::Image(forma_model::ImageSpec { .. })
                                 | Paint::StaticLayer(_)
                         )
                     )))
@@ -261,16 +235,9 @@ impl<'engine, 'registry> Solver<'engine, 'registry> {
             )?;
             height = measured.height;
             baseline = measured.baseline;
-        } else if let Some(Paint::Image { source, style, .. }) = &view.paint {
-            let (img_w, img_h) = source_natural_size(source);
-            let (nat_w, nat_h) = style.source.map_or((img_w, img_h), |r| (r.width, r.height));
-            height = if inner > 0 && nat_w > 0 && inner != nat_w {
-                (i64::from(nat_h) * i64::from(inner) / i64::from(nat_w)).max(1) as i32
-            } else {
-                nat_h
-            };
-        } else if let Some(Paint::Vector { graphic, .. }) = &view.paint {
-            let [nat_w, nat_h] = graphic.view_box_size();
+        } else if let Some(Paint::Image(spec)) = &view.paint {
+            spec.validate()?;
+            let [nat_w, nat_h] = spec.natural_size();
             height = if inner > 0 && nat_w > 0 && inner != nat_w {
                 (i64::from(nat_h) * i64::from(inner) / i64::from(nat_w)).max(1) as i32
             } else {

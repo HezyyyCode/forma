@@ -60,11 +60,11 @@ assert_eq!(screen.tree().children.len(), 2);
 
 Use the same `ImageSpec` in `image`, `Node::image`, `Painter::image`, `Background::Image` and `InlineImage::new`. The box controls layout and hit testing. The fit and anchor control where the artwork lands inside it. The default is centered `Contain`. Use `Cover` to crop, `Fill` to stretch, `ScaleDown` to prevent enlargement or `None` for intrinsic pixels. Providing one dimension lets layout infer the other from the source aspect ratio.
 
-A live item or head measures 8 × 8 without a size. On the HUD and world panels, a 56 × 56 default slot leaves three pixels of padding on each side and centers a 40 × 40 image in the remaining space. Use `slot(content, badge)` for arbitrary views and `ItemSlotStyle` to adjust padding, content size, badge anchor and offset. For inline text use `RichText::new().image(InlineImage::new(gem).size(16, 16).gap(3))`.
+A live item or head measures 8 × 8 without a size. On the HUD and world panels, a 56 × 56 default slot leaves three pixels of padding on each side and centers a 40 × 40 image in the remaining space. Use `slot(content, badge)` for arbitrary views or `slot(content, None)` to omit the badge and `ItemSlotStyle` to adjust padding, content size, badge anchor and offset. For inline text use `RichText::new().image(InlineImage::new(gem).size(16, 16).gap(3))`.
 
-Native dialogs use the client's 8 × 8 objects on its text grid. Supply `ImageSpec::native(asset, bitmap_or_vector)` for an alternative that can fill a larger dialog box. The same fallback handles a requested tint or an unsupported layout crop. Register bitmap pixels before compiling. A vector fallback also participates in painter path clips, transforms and opacity groups.
+Native dialogs use 8 × 8 objects on the text grid. Inspect `ctx.capabilities.native_images` when choosing a source. Select a packaged bitmap, mask or vector for a larger dialog image or a partially clipped world image. Each declaration has exactly one source.
 
-HUD objects support rectangular sizing, square rotation and opacity up to 255 pixels per side, or a single clipped edge on a square up to 511 pixels per side. Rotation uses 64 steps per turn. A live texture cannot be sampled on the server. For arbitrary masks, multiple simultaneous effects or animated clipping, choose pack-owned artwork directly. The preview uses placeholders for live textures.
+HUD objects support rectangular sizing, rotated translucent squares up to 255 pixels per side, translucent rectangles up to 64 pixels per axis and a single clipped edge on a square up to 511 pixels per side. The pack can also store 32 size and viewport pairs for rotating rectangles and clipping multiple edges during movement. Rotation uses 64 steps per turn. Opacity uses 64 levels. A live texture cannot be sampled on the server. For arbitrary masks, multiple simultaneous effects or animated clipping, choose pack-owned artwork directly. The preview uses placeholders for live textures.
 
 ## Draw and hit-test a custom control
 
@@ -124,15 +124,19 @@ assert!(map.tree().action.is_none());
 # Ok::<(), EngineError>(())
 ```
 
-`fill_rgba` takes an explicit alpha value. `rounded_rect` takes radii in clockwise order from the top left. Use `p.mask` for a single alpha bitmap or register a reusable mask with `Workbench::sprite` and draw it by name with `p.sprite`. For a scalable frame with fixed corners use `p.nine_slice` with a named sprite or `p.image_nine_slice` with a full-color bitmap.
+`fill_rgba` takes an explicit alpha value. `rounded_rect` takes radii in clockwise order from the top left. Use `p.mask` for a single alpha bitmap or register a reusable mask with `Workbench::sprite` and pass its `SpriteRef` to `p.image`. Both masks and bitmaps support `PixelImage::new(source).tiled()` and `PixelImage::new(source).nine_slice(border)`.
 
 ## Draw a packaged image or vector
 
-`ImageRef` identifies a bitmap by name and logical dimensions. Register matching pixels with the workbench or atlas before rendering. `image` displays the reference directly. Use `Painter::image_fit` inside a canvas for precise placement.
+`ImageRef` identifies a bitmap by name and logical dimensions. Register matching pixels with the workbench or atlas before rendering. `image` displays the reference directly. Use `p.image(bounds, ImageSpec::new(source).fit(ImageFit::Cover))` for precise placement.
+
+Choose a storage policy with `PixelRegistration::new(source).strategy(strategy)` at registration on the atlas or workbench. `PixelStrategy::Precompile` stores recipes for declared sizes, crops and clips. `PrecompileAndRetain` also retains source pixels for unseen geometry. `Runtime` samples the registered pixels directly. Runtime sampling increases index size and quantizes coverage.
+
+Unsupported native geometry returns an error by default. `UnsupportedPolicy::Hide` preserves layout and hit targets while omitting the artwork. `IgnoreEffects` permits dropping decorative effects only. Invalid resources always produce errors.
 
 ```rust
 use forma::prelude::*;
-use forma::drawing::{ImageFit, ImageRef, ImageStyle, parse_svg};
+use forma::drawing::{ImageRef, parse_svg};
 use std::sync::Arc;
 
 const FLAG: ImageRef = ImageRef::new("team:flag", 16, 8);
@@ -140,14 +144,16 @@ let mark = Arc::new(parse_svg(
     r##"<svg viewBox="0 0 16 16"><path fill="#42c9a7" d="M1 8L7 14L15 2Z"/></svg>"##
 )?);
 let art = canvas(move |p| {
-    p.image_fit(Rect::new(0, 0, 32, 32), FLAG, ImageStyle::default(), ImageFit::Contain);
-    p.translate(36, 0, |p| p.vector(Rect::new(0, 0, 32, 32), mark, ImageFit::Contain));
+    p.image(Rect::new(0, 0, 32, 32), FLAG);
+    p.translate(36, 0, |p| p.image(Rect::new(0, 0, 32, 32), mark));
 }).size(68, 32);
 let row = row([image::<()>(FLAG), art]).gap(8);
 let _ = row.resolve(&Theme::dark())?;
 # Ok::<(), EngineError>(())
 ```
 
-This checks the view declaration. Rendering also needs the bitmap named `team:flag`. `Contain` preserves the whole image, `Cover` crops to fill, `Fill` stretches and `None` keeps the original size. Use `image_png` for ordinary PNG bytes and `image_dense_png` for a bitmap at three times the logical dimensions on both axes. For an animated sprite sheet, pass its column count, row count and frames per second to `p.animated_image`. Each cell must occupy a whole number of source pixels.
+This checks the view declaration. Rendering also needs the bitmap named `team:flag`. `Contain` preserves the whole image, `Cover` crops to fill, `Fill` stretches and `None` keeps the original size. Decode PNG bytes with `Image::from_png`. Use `PixelRegistration::new(image).dense()` for a bitmap at three times the logical dimensions on both axes. Create a grid with `PixelSheet::new(source, cols, rows)`. Select `sheet.frame(index)?` for a zero-based static cell or `sheet.play(fps)?` for cyclic playback at a positive rate. Each cell must occupy a whole number of source pixels. A crop is relative to the selected cell. Tiling and nine-slice borders apply to the crop. Leave at least one source pixel in the center on each axis. When a destination is smaller than the combined borders, the borders shrink proportionally and the center disappears on that axis. Tiled and nine-slice images default to `Fill`. Override placement with `ImageSpec::new(pixels).fit(...)`.
 
-Parse complex SVGs once when preparing resources. Share the `Arc` and clone the handle for each view. For procedural paths use `fill_path` and `stroke_path`. A paint-only transform inside a vector group does not move the parent’s click region. Apply a view transform when paint and input need to move together.
+The default transaction budget allows 4,096 additional animation frame recipes. Use `Atlas::set_image_frame_budget` or `Workbench::image_frame_budget` to adjust it. Choose runtime sampling explicitly for large animations. Static layers accept fixed cells only. Snapshot dialogs select the opening frame. A redraw patch draws the current sample once. Keep cyclic playback in the view tree. Runtime sampling supports new geometry on prepared materials and editable layers, including initially empty ones.
+
+Parse complex SVGs once when preparing resources. Share the `Arc` and clone the handle for each view. For procedural paths use `fill_path` and `stroke_path`. Painter transforms use the top left of the supplied bounds as the local origin. A path mask clips the entire group. `p.opacity` multiplies alpha after overlapping draws have been blended. These scopes affect drawing only. On a dynamic node, `FramePatch::redraw` replaces the full list including its group hierarchy. An empty list clears it. Use `FramePatch` for changes to the containing layer’s pose. Apply a view transform when paint and input need to move together.

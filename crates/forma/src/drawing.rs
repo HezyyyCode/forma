@@ -13,7 +13,8 @@ pub use crate::{PassiveNode, widgets};
 pub use forma_model::{
     Availability, Capabilities, Control, Cursor, CursorIcon, CursorPalette, CursorSize,
     CursorStyle, Direction, FormField, FormValue, FormValues, HitBehavior, InteractionState,
-    Modifiers, MouseButton, NativeForm, Node, PointerSettings, Role, Shortcut, SoundCue, Tone,
+    Modifiers, MouseButton, NativeForm, NativeImages, Node, PointerSettings, Role, Shortcut,
+    SoundCue, Tone,
 };
 // Resolve layout, theme and motion.
 pub use forma_model::{
@@ -25,22 +26,23 @@ pub use forma_model::{
 
 // Draw text, images, paths and native assets.
 pub use forma_model::{
-    DisplayList, Effect, Fill, FillRule, Fx, Gradient, GradientStop, ImageFallback, ImageFit,
-    ImageRef, ImageSource, ImageSpec, ImageStyle, InlineAlign, InlineImage, LineCap, LineJoin,
-    NativeAsset, NineSliceSource, Oscillator, Paint, Painter, Path, PathBuilder, PathCmd,
-    PlayerProfile, Rect, Rgba, RichText, StaticLayerRef, Stroke, TextRun, TextSpan, VectorCommand,
-    VectorGraphic, VectorPaint, ViewportFit, Wave,
+    DisplayList, Effect, Fill, FillRule, Fx, Gradient, GradientStop, ImageFit, ImageRef,
+    ImageSampling, ImageSource, ImageSpec, InlineAlign, InlineImage, LineCap, LineJoin,
+    NativeAsset, Oscillator, Paint, Painter, Path, PathBuilder, PathCmd, PixelImage, PixelRef,
+    PixelSheet, PlayerProfile, Rect, Rgba, RichText, SpriteRef, StaticLayerRef, Stroke, TextRun,
+    TextSpan, UnsupportedPolicy, VectorCommand, VectorGraphic, VectorPaint, ViewportFit, Wave,
 };
 pub use forma_vector::{parse_path_data, parse_svg};
 
 // Compile resources and render frames.
 pub use forma_assets::{
-    CarrierFont, CarrierSurface, Image, Mask, NativeFonts, RunFont, VectorSupport,
+    CarrierFont, CarrierSurface, Image, Mask, NativeFonts, PixelRegistration, PixelStrategy,
+    RunFont, VectorSupport,
 };
 pub use forma_model::{EngineError, Profile, RenderBudget};
 pub use forma_render::{
     Anchor, Atlas, CANVAS_HEIGHT, CANVAS_WIDTH, CanvasFrame, CustomLayout, Damage, Engine,
     FramePatch, GlyphIndex, GlyphRun, GlyphStream, GlyphStyle, HudPlacement, NativeDialogFrame,
-    NativeDialogSpec, PointerHit, RunContent, StampKind, WorldPanelFrame, WorldPlane, WorldPlaneId,
-    motion, native_metrics,
+    NativeDialogSpec, PointerHit, RunContent, StampKind, WorldImage, WorldPanelFrame, WorldPlane,
+    WorldPlaneId, motion, native_metrics,
 };

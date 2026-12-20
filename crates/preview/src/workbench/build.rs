@@ -198,20 +198,16 @@ impl Workbench {
         }
         let atlas = catalog.assets();
         for (name, mask) in &self.registry.sprites {
-            atlas.register(name.clone(), mask.clone())?;
+            atlas.register_mask(name.clone(), mask.clone())?;
         }
-        for (name, density, image) in &self.registry.images {
-            if *density == 1 {
-                atlas.register_image(name.clone(), image.clone())?;
-            } else {
-                atlas.register_image_dense(name.clone(), image.clone())?;
-            }
-        }
-        if self.registry.vector_support.any() {
-            atlas.enable_vectors(self.registry.vector_support)?;
+        for (name, image) in &self.registry.images {
+            atlas.register_image(name.clone(), image.clone())?;
         }
         for hook in &self.registry.atlas_hooks {
             hook(atlas)?;
+        }
+        if self.registry.vector_support.any() {
+            atlas.enable_vectors(self.registry.vector_support)?;
         }
         for (target, draw, theme) in &self.registry.layers {
             target.validate()?;
@@ -338,16 +334,16 @@ impl Workbench {
     }
 
     /// Replay every registered workbench entry against a decoded `GlyphIndex` and return
-    /// the largest rendered drawing JSON payload in bytes.
+    /// the largest drawing JSON size in bytes and coarsest sampling step.
     ///
     /// # Errors
     ///
     /// Reports duplicate entries, invalid samples, missing glyphs or exceeded rendering
     /// budgets.
-    pub fn validate(&self, index: &GlyphIndex) -> Result<usize, EngineError> {
+    pub fn validate(&self, index: &GlyphIndex) -> Result<(usize, u8), EngineError> {
         self.validate_with(index, Coverage::Quick)
     }
-    /// Replay the same windows used by the corresponding atlas build.
+    /// Replay the atlas windows and return the largest JSON size and coarsest sampling step.
     ///
     /// # Errors
     /// Reports invalid declarations, missing glyphs and drawing budget failures.
@@ -355,23 +351,28 @@ impl Workbench {
         &self,
         index: &GlyphIndex,
         coverage: Coverage,
-    ) -> Result<usize, EngineError> {
+    ) -> Result<(usize, u8), EngineError> {
         self.validate_entries()?;
         let engine = self.engine(index.text());
-        let mut largest = 0_usize;
+        let mut largest = 0;
+        let mut step = 1;
+        let mut measure = |stream: &forma_render::GlyphStream| {
+            step = step.max(stream.downsample.unwrap_or(1));
+            stream.bytes
+        };
         self.visit_samples(coverage, |sample| {
             let bytes = match sample {
-                Sample::Canvas(view) => CanvasFrame::render(&engine, index, view)?.stream().bytes,
+                Sample::Canvas(view) => {
+                    measure(CanvasFrame::render(&engine, index, view)?.stream())
+                }
                 Sample::NativeDialog(spec) => {
-                    NativeDialogFrame::render(&engine, index, *spec)?
-                        .stream()
-                        .bytes
+                    measure(NativeDialogFrame::render(&engine, index, *spec)?.stream())
                 }
                 Sample::WorldPanel(profile, view) => {
                     WorldPanelFrame::render(&engine, index, profile, view)?
                         .planes()
                         .iter()
-                        .map(|plane| plane.bytes)
+                        .map(|plane| measure(&plane.stream))
                         .sum()
                 }
                 Sample::NativeForm(form) => {
@@ -382,7 +383,7 @@ impl Workbench {
             largest = largest.max(bytes);
             Ok(())
         })?;
-        Ok(largest)
+        Ok((largest, step))
     }
 
     /// Compile resources and create a session ready for its first render.

@@ -62,10 +62,14 @@ impl Ui {
             .on_click(Action::Open(page))
             .draw(|p| {
                 if compact {
-                    p.sprite(
+                    p.image(
                         Rect::new(26, i32::from(center) - 9, 18, 18),
-                        example.icon,
-                        mark,
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                            example.icon,
+                            18,
+                            18,
+                        ))
+                        .tint(mark),
                     );
                 } else {
                     p.translate(18, i32::from(center) - 38, |p| thumbnail(p, page));
@@ -75,7 +79,11 @@ impl Ui {
                     20,
                     self.theme.color(Color::Control),
                 );
-                p.sprite(Rect::new(583, i32::from(center) - 9, 18, 18), "arrow", mark);
+                p.image(
+                    Rect::new(583, i32::from(center) - 9, 18, 18),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("arrow", 18, 18))
+                        .tint(mark),
+                );
             })
             .child(at(
                 self.heading(format!("{key}-title"), self.locale.text(example.title), 21)
@@ -200,17 +208,29 @@ fn thumbnail(p: &mut Painter<'_>, page: DemoPage) {
             // that would need pixel compositing throughout the list slide.
             for (x, y) in [(32, 48), (110, 28)] {
                 p.rounded(Rect::new(x - 11, y - 11, 22, 22), 11, ink);
-                p.sprite(Rect::new(x - 4, y - 4, 8, 8), "dot", white);
+                p.image(
+                    Rect::new(x - 4, y - 4, 8, 8),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("dot", 8, 8))
+                        .tint(white),
+                );
             }
             for step in 0..5 {
-                p.sprite(Rect::new(48 + step * 11, 41 - step * 3, 4, 4), "point", ink);
+                p.image(
+                    Rect::new(48 + step * 11, 41 - step * 3, 4, 4),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("point", 4, 4))
+                        .tint(ink),
+                );
             }
         }
         DemoPage::Position => {
             p.fill(Rect::new(18, 37, 108, 2), white);
             p.fill(Rect::new(71, 9, 2, 58), white);
             p.rounded(Rect::new(55, 21, 34, 34), 16, ink);
-            p.sprite(Rect::new(63, 29, 18, 18), "focus", white);
+            p.image(
+                Rect::new(63, 29, 18, 18),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("focus", 18, 18))
+                    .tint(white),
+            );
         }
         DemoPage::Typography => p.text(Rect::new(0, 13, 144, 58), "Aa", ink, typeface(42, 690)),
         DemoPage::Progress => {
@@ -242,7 +262,11 @@ fn thumbnail(p: &mut Painter<'_>, page: DemoPage) {
             for (i, color) in [0xf49278, ink, white, 0x869dde].into_iter().enumerate() {
                 p.rounded(Rect::new(24 + 26 * i as i32, 18, 19, 40), 8, color);
             }
-            p.sprite(Rect::new(102, 29, 18, 18), "pen", white);
+            p.image(
+                Rect::new(102, 29, 18, 18),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("pen", 18, 18))
+                    .tint(white),
+            );
         }
         DemoPage::Chart | DemoPage::Activity | DemoPage::Tempo => {
             for (i, h) in [19, 34, 27, 46, 36, 24].into_iter().enumerate() {
@@ -257,7 +281,11 @@ fn thumbnail(p: &mut Painter<'_>, page: DemoPage) {
             p.fill(Rect::new(39, 36, 66, 4), white);
             for x in [28, 60, 92] {
                 p.rounded(Rect::new(x, 26, 24, 24), 12, ink);
-                p.sprite(Rect::new(x + 3, 29, 18, 18), "gem", white);
+                p.image(
+                    Rect::new(x + 3, 29, 18, 18),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("gem", 18, 18))
+                        .tint(white),
+                );
             }
         }
         DemoPage::Motion => {
@@ -274,7 +302,11 @@ fn thumbnail(p: &mut Painter<'_>, page: DemoPage) {
             p.rounded(Rect::new(23, 43, 42, 14), 6, ink);
             p.rounded(Rect::new(51, 19, 14, 38), 6, ink);
             p.rounded(Rect::new(51, 19, 38, 14), 6, ink);
-            p.sprite(Rect::new(100, 18, 16, 16), "orb", 0xee6950);
+            p.image(
+                Rect::new(100, 18, 16, 16),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("orb", 16, 16))
+                    .tint(0xee6950),
+            );
         }
         DemoPage::Images | DemoPage::Vectors | DemoPage::Market => {
             p.rounded(Rect::new(26, 18, 40, 40), 20, ink);

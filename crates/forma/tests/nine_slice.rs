@@ -4,10 +4,7 @@
 use forma_assets::{Atlas, Mask, SliceKey};
 use forma_font_compiler::{GlyphStream, RunContent, compile};
 use forma_layout::Engine;
-use forma_model::{
-    Background, EngineError, ImageFit, ImageSource, ImageStyle, Insets, NineSliceSource, Node,
-    Paint, Profile, Rect, Rgba, Size, Style,
-};
+use forma_model::{Background, EngineError, Insets, Node, Paint, Profile, Rect, Rgba, Size, Style};
 
 fn replay(atlas: &Atlas, stream: &GlyphStream, width: usize, height: usize) -> Vec<u8> {
     let mut pixels = vec![0; width * height];
@@ -47,23 +44,23 @@ fn replay(atlas: &Atlas, stream: &GlyphStream, width: usize, height: usize) -> V
     pixels
 }
 
-fn panel(border: Insets, color: u32) -> Node {
-    Node::new("panel").paint(Paint::Image {
-        source: ImageSource::NineSlice {
-            source: NineSliceSource::Sprite("card".into()),
-            border,
-        },
-        style: ImageStyle::default().tint(color),
-        fit: ImageFit::Fill,
-    })
+fn panel(border: Insets, color: u32, [w, h]: [u16; 2]) -> Node {
+    Node::image(
+        "panel",
+        forma_model::ImageSpec::new(
+            forma_model::PixelImage::new(forma_model::SpriteRef::new("card", w, h))
+                .nine_slice(border),
+        )
+        .tint(color),
+    )
 }
 
 #[test]
 fn sprites_and_masks_clip_to_content_and_replay_from_the_index() {
     let mut atlas = Atlas::default();
     atlas
-        .register(
-            "mark".into(),
+        .register_mask(
+            "mark",
             Mask {
                 width: 4,
                 height: 3,
@@ -76,7 +73,13 @@ fn sprites_and_masks_clip_to_content_and_replay_from_the_index() {
             padding: Insets::all(1),
             ..Style::default()
         })
-        .draw(|painter| painter.sprite(Rect::new(-1, -1, 4, 3), "mark", 0xffffff))
+        .draw(|painter| {
+            painter.image(
+                Rect::new(-1, -1, 4, 3),
+                forma_model::ImageSpec::new(forma_model::SpriteRef::new("mark", 4, 3))
+                    .tint(0xffffff),
+            )
+        })
         .draw(|painter| {
             painter.paint(
                 Rect::new(4, 0, 3, 2),
@@ -102,14 +105,14 @@ fn sprites_and_masks_clip_to_content_and_replay_from_the_index() {
 
 #[test]
 fn rounded_corners_reuse_locked_glyphs_across_index_restore_and_tints() {
-    let source = Mask::rounded(4).unwrap();
+    let source = Mask::rounded(4);
     let mut atlas = Atlas::default();
-    atlas.register("card".into(), source).unwrap();
+    atlas.register_mask("card", source).unwrap();
     let mut original = Vec::new();
     for tint in [0x123456, 0xabcdef] {
         let profile = Profile::new(310, 62);
         let projection = Engine::default()
-            .project(&panel(Insets::all(4), tint), profile)
+            .project(&panel(Insets::all(4), tint, [9, 9]), profile)
             .unwrap();
         let plan = compile(&mut atlas, projection.static_batch().unwrap()).unwrap();
         let restored = forma_assets::GlyphIndex::decode(&atlas.index().encode().unwrap()).unwrap();
@@ -140,8 +143,8 @@ fn asymmetric_tiling_retains_phase_through_clipping_and_power_of_two_splits() {
         .collect();
     let mut atlas = Atlas::default();
     atlas
-        .register(
-            "card".into(),
+        .register_mask(
+            "card",
             Mask {
                 width: 6,
                 height: 5,
@@ -155,7 +158,7 @@ fn asymmetric_tiling_retains_phase_through_clipping_and_power_of_two_splits() {
         bottom: 1,
         left: 1,
     };
-    let view = Node::new("clip").child(panel(border, 0xffffff).styled(Style {
+    let view = Node::new("clip").child(panel(border, 0xffffff, [6, 5]).styled(Style {
         position: forma_model::Position::Absolute(-3, -1),
         width: Size::Px(278),
         height: Size::Px(13),
@@ -195,8 +198,7 @@ fn asymmetric_tiling_retains_phase_through_clipping_and_power_of_two_splits() {
 fn slice_recipes_are_transactional_and_immutable_after_sealing() {
     let mut atlas = Atlas::default();
     let key = SliceKey {
-        source: "transparent".into(),
-        border: [0; 4],
+        source: forma_assets::SliceSource::Text(0),
         size: [4, 4],
         placement: forma_assets::GlyphPlacement::Flat(0),
         clip: [0, 0, 4, 4],
@@ -209,6 +211,28 @@ fn slice_recipes_are_transactional_and_immutable_after_sealing() {
         Err(EngineError::InvalidState("transaction aborted"))
     );
     assert!(atlas.index().recipe(&key).is_none());
+    let outside = SliceKey {
+        clip: [3, 0, 2, 4],
+        ..key.clone()
+    };
+    assert!(
+        atlas
+            .transaction(|tx| tx.record(outside, Vec::new()))
+            .is_err()
+    );
+    let missing = SliceKey {
+        source: forma_assets::SliceSource::Pixels {
+            resource: forma_model::ImageRef::new("missing", 4, 4).into(),
+            region: [0, 0, 4, 4],
+            sampling: forma_model::ImageSampling::Scale,
+        },
+        ..key.clone()
+    };
+    assert!(
+        atlas
+            .transaction(|tx| tx.record(missing, Vec::new()))
+            .is_err()
+    );
     atlas
         .transaction(|transaction| transaction.record(key.clone(), Vec::new()))
         .unwrap();
@@ -235,19 +259,19 @@ fn slice_recipes_are_transactional_and_immutable_after_sealing() {
 fn invalid_borders_and_missing_assets_rollback_prior_paint() {
     let mut atlas = Atlas::default();
     let profile = Profile::new(5, 9);
-    let mut view = panel(Insets::all(3), 0xffffff);
+    let mut view = panel(Insets::all(3), 0xffffff, [7, 7]);
     view.style.appearance.background = Some(Background::Solid(Rgba::rgb(0)));
     let projection = Engine::default().project(&view, profile).unwrap();
     assert!(matches!(
         compile(&mut atlas, projection.static_batch().unwrap()),
         Err(EngineError::MissingGlyph(_))
     ));
-    atlas
-        .register("card".into(), Mask::rounded(3).unwrap())
-        .unwrap();
-    assert!(matches!(
-        compile(&mut atlas, projection.static_batch().unwrap()),
-        Err(EngineError::Layout(_))
-    ));
+    atlas.register_mask("card", Mask::rounded(3)).unwrap();
     assert!(atlas.glyphs().is_empty());
+    view.style.appearance.background = None;
+    let projection = Engine::default().project(&view, profile).unwrap();
+    let stream = compile(&mut atlas, projection.static_batch().unwrap()).unwrap();
+    assert_eq!(replay(&atlas, &stream, 5, 9)[4 * 5 + 2], 255);
+    let invalid = panel(Insets::all(4), 0xffffff, [7, 7]);
+    assert!(Engine::default().project(&invalid, profile).is_err());
 }

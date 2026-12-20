@@ -58,11 +58,24 @@ impl PreviewExport {
     /// Reports resource encoding, Cargo build, WebAssembly binding and filesystem failures.
     pub fn write(
         &self,
-        atlas: &Atlas,
+        atlas: &mut Atlas,
         output: impl AsRef<Path>,
     ) -> Result<PathBuf, Box<dyn Error>> {
-        let html = self.document(atlas)?;
         let output = output.as_ref();
+        if output.join("forma.zip").try_exists()?
+            && !atlas
+                .prepare_pack()?
+                .stage_client_archive(output)?
+                .matches_existing_archive()?
+        {
+            return Err(
+                "forma.zip differs from the current atlas, rebuild with `pack --with-preview`"
+                    .into(),
+            );
+        }
+        let bytes = PreviewBundle::encode(atlas)?;
+        let html = self.document(&bytes)?;
+        PreviewBundle::verify_html(&html, &atlas.index().encode()?, Some(&bytes))?;
         fs::create_dir_all(output)?;
         let staging = tempfile::tempdir_in(output)?;
         let staged = staging.path().join("index.html");
@@ -72,11 +85,10 @@ impl PreviewExport {
         Ok(file)
     }
 
-    pub(super) fn document(&self, atlas: &Atlas) -> Result<String, Box<dyn Error>> {
-        let resources = PreviewBundle::encode(atlas)?;
+    pub(super) fn document(&self, resources: &[u8]) -> Result<String, Box<dyn Error>> {
         let mut command = self.spec.command(None, &[])?;
         command.args(["--target", "wasm32-unknown-unknown"]);
         let wasm = self.spec.library(&mut command, &["wasm"])?;
-        Ok(web::offline_html(&wasm, &resources)?)
+        Ok(web::offline_html(&wasm, resources)?)
     }
 }

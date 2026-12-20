@@ -91,7 +91,7 @@ fn native_asset_separates_adjacent_fills_in_a_translucent_group() -> Result<(), 
         .opacity(128)
         .draw(|paint| {
             paint.fill(Rect::new(0, 0, 8, 8), color);
-            paint.native(
+            paint.image(
                 Rect::new(0, 0, 16, 16),
                 forma_model::NativeAsset::item("minecraft:item/map"),
             );
@@ -417,7 +417,13 @@ fn patches_reuse_assets_and_recompute_occlusion_from_original_shapes() {
     assert_eq!(redraw(progress).stream(), redraw(filled).stream());
     let invalid = FramePatch::default().translate("base", 0, 40).redraw(
         "top",
-        DisplayList::record(|painter| painter.sprite(Rect::new(0, 0, 20, 20), "unknown", 0xffffff)),
+        DisplayList::record(|painter| {
+            painter.image(
+                Rect::new(0, 0, 20, 20),
+                forma_model::ImageSpec::new(forma_model::SpriteRef::new("unknown", 20, 20))
+                    .tint(0xffffff),
+            )
+        }),
     );
     assert!(original.patched(index, invalid).is_err());
     assert_eq!(original.bounds(0), Some(Rect::new(60, 80, 48, 32)));

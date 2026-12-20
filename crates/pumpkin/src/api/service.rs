@@ -8,15 +8,18 @@ use std::{
     time::Instant,
 };
 
-const SERVICE: &str = "forma:runtime/v1";
+const SERVICE: &str = "forma:runtime/v3";
 impl Payload for Runtime {
     fn get_name_static() -> &'static str {
         // Pumpkin compares the payload name before interpreting the shared Rust type.
-        concat!(
-            "forma:runtime/v1/",
-            env!("CARGO_PKG_VERSION"),
-            "/motion-channel-clock/cursor/native-26.4/pack-3"
-        )
+        static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!(
+                "{SERVICE}/{}/motion-channel-clock/cursor/native-26.4/index-{}",
+                env!("CARGO_PKG_VERSION"),
+                forma::assets::INDEX_VERSION
+            )
+        });
+        &NAME
     }
     fn get_name(&self) -> &'static str {
         Self::get_name_static()

@@ -82,11 +82,19 @@ pub struct PaintPatch {
     /// Shadow replacement.
     pub shadow: Option<Shadow>,
     /// Image in the existing content rectangle.
-    pub image: Option<ImageSource>,
+    pub image: Option<ImagePatch>,
     /// RGB image multiplier.
     pub tint: Option<ColorValue>,
     /// Opacity multiplier.
     pub opacity: Option<u8>,
+}
+/// Mutually exclusive ways to change image content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ImagePatch {
+    /// Replace the entire declaration.
+    Replace(crate::ImageSpec),
+    /// Replace pixel operations and retain placement, policy and tint.
+    Source(ImageSource),
 }
 impl PaintPatch {
     /// Override the background.
@@ -109,10 +117,23 @@ impl PaintPatch {
         self.shadow = Some(shadow);
         self
     }
-    /// Use a new image source.
-    pub fn image(mut self, image: ImageSource) -> Self {
-        self.image = Some(image);
+    /// Replace the entire image declaration.
+    pub fn image(mut self, image: impl Into<crate::ImageSpec>) -> Self {
+        self.image = Some(ImagePatch::Replace(image.into()));
         self
+    }
+    /// Replace artwork and its pixel operations, restart playback and retain placement and tint.
+    pub fn image_source(mut self, source: impl Into<ImageSource>) -> Self {
+        self.replace_source(source.into());
+        self
+    }
+    fn replace_source(&mut self, mut next: ImageSource) {
+        next.sample(std::time::Duration::ZERO);
+        if let Some(ImagePatch::Replace(spec)) = &mut self.image {
+            spec.source = next;
+        } else {
+            self.image = Some(ImagePatch::Source(next));
+        }
     }
     /// Tint the image.
     pub fn tint(mut self, tint: impl Into<ColorValue>) -> Self {
@@ -129,8 +150,10 @@ impl PaintPatch {
         if later.background.is_some() {
             self.background.clone_from(&later.background)
         }
-        if later.image.is_some() {
-            self.image.clone_from(&later.image)
+        match &later.image {
+            Some(ImagePatch::Source(src)) => self.replace_source(src.clone()),
+            Some(ImagePatch::Replace(_)) => self.image.clone_from(&later.image),
+            None => {}
         }
         self.foreground = later.foreground.or(self.foreground);
         self.border = later.border.or(self.border);
@@ -158,21 +181,19 @@ impl PaintPatch {
         if let Some(shadow) = self.shadow {
             style.appearance.shadow = Some(shadow)
         }
-        if let Some(image) = &self.image {
-            if let Some(Paint::Image { source, style, .. }) = paint {
-                style.source = None;
-                source.clone_from(image)
+        if let Some(ImagePatch::Replace(image)) = &self.image {
+            *paint = Some(image.clone().paint());
+        }
+        if let Some(ImagePatch::Source(next)) = &self.image {
+            if let Some(Paint::Image(crate::ImageSpec { source, .. })) = paint {
+                source.clone_from(next);
             } else {
-                *paint = Some(Paint::Image {
-                    source: image.clone(),
-                    style: Default::default(),
-                    fit: crate::ImageFit::Fill,
-                });
+                *paint = Some(crate::ImageSpec::new(next.clone()).paint());
             }
         }
         if let Some(ColorValue::Rgb(rgb)) = self.tint {
-            if let Some(Paint::Image { style, .. }) = paint {
-                style.tint = rgb
+            if let Some(Paint::Image(crate::ImageSpec { tint, .. })) = paint {
+                *tint = rgb
             } else if let Some(bg) = &mut style.appearance.background {
                 bg.tint(rgb)
             }
@@ -399,11 +420,18 @@ pub struct Skin {
 impl Skin {
     pub(crate) fn reduce_motion(&mut self) {
         self.transition = crate::Motion::immediate();
+        self.freeze_images();
+    }
+    pub(crate) fn freeze_images(&mut self) {
         for patch in self.states.iter_mut().flatten() {
-            if matches!(patch.image, Some(ImageSource::Animated { .. }))
-                && let Some(ImageSource::Animated { fps, .. }) = &mut Arc::make_mut(patch).image
-            {
-                *fps = 0;
+            let patch = Arc::make_mut(patch);
+            if let Some(FillValue::Paint(Background::Image(spec))) = &mut patch.background {
+                spec.reduce_motion();
+            }
+            match &mut patch.image {
+                Some(ImagePatch::Replace(spec)) => spec.reduce_motion(),
+                Some(ImagePatch::Source(src)) => src.freeze(),
+                _ => {}
             }
         }
     }

@@ -123,12 +123,28 @@ impl GlyphRun {
     }
 }
 
+/// Transform of the first object in an independently positioned world row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldImage {
+    /// Unrotated logical destination.
+    pub bounds: forma_model::Rect,
+    /// Clockwise rotation in sixty-fourths of a turn.
+    pub angle: u8,
+    /// Effective opacity.
+    pub alpha: u8,
+}
+
+/// Finished world drawing and its independent placement.
+pub struct WorldRow {
+    /// Client payload.
+    pub stream: GlyphStream,
+    /// Object placement, absent for conventional text rows.
+    pub image: Option<WorldImage>,
+}
+
 /// An ordered client drawing with cursor metrics and resource usage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlyphStream {
-    /// First glyph of a separately positioned world image row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub world_image: Option<(forma_model::Rect, u8, u8)>,
     /// Text and native object components in drawing order.
     pub runs: Vec<GlyphRun>,
     /// Final signed position of the horizontal cursor.
@@ -139,6 +155,9 @@ pub struct GlyphStream {
     pub glyphs: usize,
     /// Recorded JSON component size in bytes.
     pub bytes: usize,
+    /// Coarsest image sampling step used for this drawing. None means full precision.
+    #[serde(skip)]
+    pub downsample: Option<u8>,
 }
 
 // The resource IDs emitted by RunFont are ASCII. JSON and modified UTF-8

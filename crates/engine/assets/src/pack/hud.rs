@@ -80,6 +80,7 @@ pub(super) fn write(
     write: &mut impl FnMut(&str, &[u8]) -> io::Result<()>,
     materials: &[Material],
     values: &[forma_model::ValuePaint],
+    objects: &[crate::positioning::ObjectTemplate],
 ) -> io::Result<()> {
     let mut cases = String::new();
     for (index, material) in materials.iter().enumerate() {
@@ -111,7 +112,22 @@ pub(super) fn write(
         };
         writeln!(templates,"case {i}: box = vec4({}, {}, {}, {}); ink = vec4({r}, {g}, {blue}, 255)/255.0; params = vec3({kind}, {k}, {l}); break;",b.left,b.top,b.width,b.height).map_err(io::Error::other)?;
     }
+    let mut windows = String::new();
+    for (i, t) in objects.iter().enumerate() {
+        let [w, h] = t.size;
+        let c = t.clip;
+        writeln!(
+            windows,
+            "case {i}: size=vec2({w},{h}); return vec4({}, {}, {}, {});",
+            c.left,
+            c.top,
+            c.right(),
+            c.bottom()
+        )
+        .map_err(io::Error::other)?;
+    }
     let canvas = include_str!("hud/canvas.glsl")
+        .replace("@WINDOWS@", &windows)
         .replace("@VALUE_TAG@", &crate::positioning::VALUE_TAG.to_string())
         .replace("@TEMPLATES@", &templates)
         .replace("@STRIDE@", &STRIDE.to_string())

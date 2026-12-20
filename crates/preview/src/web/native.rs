@@ -86,7 +86,9 @@ pub(crate) fn live_page() -> io::Result<LivePage> {
 pub fn offline_html(module: &Path, resources: &[u8]) -> io::Result<String> {
     let mut output = bind(module)?;
     let url = data_url(&output.wasm_mut().emit_wasm());
-    Ok(render_document(&url, output.js(), Some(resources)))
+    let mut page = render_document(&url, output.js(), Some(resources));
+    page.push_str(&crate::bundle::page_footer(&page));
+    Ok(page)
 }
 
 fn bind(module: &Path) -> io::Result<Output> {

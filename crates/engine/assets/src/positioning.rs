@@ -119,15 +119,21 @@ impl CarrierFont {
     pub fn font_id(self) -> String {
         self.to_string()
     }
+
+    // Repeated in every vector run. Keep the wire name short and share it
+    // with the resource pack writer so both always use the same provider.
+    pub(crate) fn path(self) -> impl std::fmt::Display {
+        let prefix = match self.surface {
+            CarrierSurface::Hud => "vh",
+            CarrierSurface::Flat => "vf",
+        };
+        std::fmt::from_fn(move |f| write!(f, "{prefix}{}/{}", self.size, self.variant))
+    }
 }
 
 impl std::fmt::Display for CarrierFont {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.surface {
-            CarrierSurface::Hud if self.variant == 0 => write!(f, "forma:v/hud/{}", self.size),
-            CarrierSurface::Hud => write!(f, "forma:v/hud/{}/{}", self.size, self.variant),
-            CarrierSurface::Flat => write!(f, "forma:v/flat/{}/{}", self.size, self.variant),
-        }
+        write!(f, "forma:{}", self.path())
     }
 }
 
@@ -209,8 +215,14 @@ impl Material {
 }
 
 /// Compact reference to an indexed HUD material.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "usize", into = "usize")]
 pub struct MaterialId(u8);
+impl From<MaterialId> for usize {
+    fn from(id: MaterialId) -> Self {
+        id.index()
+    }
+}
 
 impl TryFrom<usize> for MaterialId {
     type Error = EngineError;
@@ -480,7 +492,50 @@ pub struct ObjectQuad {
     /// Opacity byte.
     pub alpha: u8,
 }
+/// A reusable HUD image size and stationary clipping window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectTemplate {
+    /// Full logical size.
+    pub size: [i32; 2],
+    /// Clip in canvas coordinates.
+    pub clip: Rect,
+}
+impl ObjectTemplate {
+    /// The shader has five bits for a template identifier.
+    pub const LIMIT: usize = 32;
+    pub(crate) fn valid(self) -> bool {
+        self.size.iter().all(|v| (1..=4096).contains(v))
+            && self.clip.intersect(Material::default().clip) == Some(self.clip)
+    }
+}
 impl ObjectQuad {
+    /// Encode direct geometry first, then try a matching packaged window.
+    ///
+    /// # Errors
+    /// Returns an error when neither representation covers the requested quad.
+    pub fn encode_with(self, templates: &[ObjectTemplate]) -> Result<(i32, u32), EngineError> {
+        self.encode().or_else(|error| {
+            let b = self.bounds;
+            if !(-64..960).contains(&b.left)
+                || !(-484..540).contains(&b.top)
+                || self.angle >= 64
+                || (self.angle != 0 && b != self.visible)
+            {
+                return Err(error);
+            }
+            let Some(id) = templates.iter().take(ObjectTemplate::LIMIT).position(|t| {
+                t.size == [b.width, b.height] && b.intersect(t.clip) == Some(self.visible)
+            }) else {
+                return Err(error);
+            };
+            let data = (640 << 10)
+                | ((id as i32) << 12)
+                | (i32::from(self.angle) << 6)
+                | ((i32::from(self.alpha) * 63 + 127) / 255);
+            Ok(Self::pack(0, data, b.left + 64, b.top + 484))
+        })
+    }
+
     /// Reserve columns 1536..2048 of each anchor bank. Every 16 columns
     /// hold eight origins and their corresponding right vertices.
     /// # Errors
@@ -488,7 +543,7 @@ impl ObjectQuad {
     pub fn encode(self) -> Result<(i32, u32), EngineError> {
         let b = self.bounds;
         let v = self.visible;
-        let unsupported = EngineError::Unavailable("native image geometry requires a fallback");
+        let unsupported = EngineError::Unavailable("unsupported native image geometry");
         if v.left < 0
             || v.top < 0
             || v.right() > 960
@@ -497,7 +552,23 @@ impl ObjectQuad {
         {
             return Err(unsupported);
         }
-        let (mode, data) = if self.angle != 0 || self.alpha != 255 {
+        // Heights above the logical canvas are reserved for extended quads.
+        // The low 18 bits hold two six-bit side lengths and six-bit opacity.
+        let (mode, data) = if b == v
+            && self.angle == 0
+            && self.alpha != 255
+            && b.width != b.height
+            && (1..=64).contains(&b.width)
+            && (1..=64).contains(&b.height)
+        {
+            (
+                0,
+                (768 << 10)
+                    | (b.width - 1)
+                    | ((b.height - 1) << 6)
+                    | (((i32::from(self.alpha) * 63 + 127) / 255) << 12),
+            )
+        } else if self.angle != 0 || self.alpha != 255 {
             if b != v || b.width != b.height || b.width > 255 {
                 return Err(unsupported);
             }
@@ -523,15 +594,22 @@ impl ObjectQuad {
             let edge = cuts.iter().position(|&x| x > 0).ok_or(unsupported)?;
             (2, b.width | (cuts[edge] << 9) | ((edge as i32) << 18))
         };
+        Ok(Self::pack(mode, data, v.left, v.top))
+    }
+    fn pack(mode: i32, data: i32, x: i32, y: i32) -> (i32, u32) {
         let row = 32 + mode * 256 + (data >> 12);
         let column = (data >> 4) & 255;
-        Ok((
+        (
             1536 + (column / 8) * 16 + column % 8 - row * STRIDE,
-            (v.left | (v.top << 10) | ((data & 15) << 20)) as u32,
-        ))
+            (x | (y << 10) | ((data & 15) << 20)) as u32,
+        )
     }
     /// Decode the unanchored pen and component RGB for preview.
     pub fn decode(pen: i32, rgb: u32) -> Option<Self> {
+        Self::decode_with(pen, rgb, &[])
+    }
+    /// Decode an object against the templates in the matching pack.
+    pub fn decode_with(pen: i32, rgb: u32, templates: &[ObjectTemplate]) -> Option<Self> {
         let col = pen.rem_euclid(STRIDE) - 1536;
         let row = -pen.div_euclid(STRIDE) - 32;
         if col < 0 || col % 16 >= 8 || !(0..768).contains(&row) {
@@ -548,6 +626,19 @@ impl ObjectQuad {
         let (mut angle, mut alpha) = (0, 255);
         let mut v = b;
         match row / 256 {
+            0 if (640..768).contains(&b.height) => {
+                let template = templates.get(((data >> 12) & 31) as usize)?;
+                b = Rect::new(b.left - 64, b.top - 484, template.size[0], template.size[1]);
+                v = b.intersect(template.clip)?;
+                angle = ((data >> 6) & 63) as u8;
+                alpha = (((data & 63) * 255 + 31) / 63) as u8;
+            }
+            0 if b.height >= 768 => {
+                b.width = (data & 63) + 1;
+                b.height = ((data >> 6) & 63) + 1;
+                alpha = ((((data >> 12) & 63) * 255 + 31) / 63) as u8;
+                v = b;
+            }
             1 => {
                 b.width = data & 255;
                 b.height = b.width;
@@ -588,6 +679,41 @@ impl ObjectQuad {
 mod object_tests {
     use super::*;
 
+    #[test]
+    fn packaged_window_keeps_the_original_origin_and_both_clipped_edges() {
+        let bounds = Rect::new(-3, -10, 80, 48);
+        let visible = Rect::new(0, 0, 77, 38);
+        let quad = ObjectQuad {
+            bounds,
+            visible,
+            alpha: 85,
+            angle: 0,
+        };
+        let table = [ObjectTemplate {
+            size: [80, 48],
+            clip: Material::default().clip,
+        }];
+        let (pen, rgb) = quad.encode_with(&table).unwrap();
+        assert_eq!(ObjectQuad::decode_with(pen, rgb, &table), Some(quad));
+        assert!(ObjectQuad::decode(pen, rgb).is_none());
+    }
+    #[test]
+    fn translucent_rectangles_share_the_hud_geometry_codec() {
+        for (w, h) in [(40, 20), (1, 64), (64, 63)] {
+            let bounds = Rect::new(12, 31, w, h);
+            let quad = ObjectQuad {
+                bounds,
+                visible: bounds,
+                angle: 0,
+                alpha: 128,
+            };
+            let (pen, rgb) = quad.encode().unwrap();
+            let decoded = ObjectQuad::decode(pen, rgb).unwrap();
+            assert_eq!(decoded.bounds, bounds);
+            assert_eq!(decoded.visible, bounds);
+            assert!(decoded.alpha.abs_diff(128) <= 2);
+        }
+    }
     #[test]
     fn native_quad_round_trips_size_pose_and_each_clip_edge() {
         for bounds in [

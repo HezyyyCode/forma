@@ -632,78 +632,87 @@ fn tooltip_clip_starts_on_show_and_is_private_to_the_world_viewer() {
 
 #[test]
 fn hover_sprite_schedules_only_while_active() {
-    use forma::drawing::{Image, ImageSource};
-    use std::time::Duration;
-    let time = Duration::from_millis;
-    let mut atlas = Atlas::default();
-    let sheet = ImageRef::new("sheet", 2, 1);
-    atlas
-        .register_image(
-            "sheet".into(),
-            Image::from_rgba(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255]).unwrap(),
+    for source_only in [false, true] {
+        use forma::drawing::Image;
+        use std::time::Duration;
+        let time = Duration::from_millis;
+        let mut atlas = Atlas::default();
+        let sheet = ImageRef::new("sheet", 4, 1);
+        atlas
+            .register_image(
+                "sheet",
+                Image::from_rgba(
+                    4,
+                    1,
+                    vec![0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 255],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let source = forma_model::PixelSheet::new(sheet, 2, 1).play(4).unwrap();
+        let patch = PaintPatch::default();
+        let style = ButtonStyle::default().hovered(if source_only {
+            patch.image_source(source)
+        } else {
+            patch.image(forma_model::ImageSpec::new(
+                source.crop(forma_model::Rect::new(1, 0, 1, 1)),
+            ))
+        });
+        let theme = Theme::dark().with_style(style);
+        let build = |theme: &Theme| {
+            stack([button("A").size(32, 20).on_press(())])
+                .resolve(theme)
+                .unwrap()
+        };
+        let frame = CanvasFrame::compile(
+            &Engine::new(&crate::support::fonts()),
+            &mut atlas,
+            build(&theme),
         )
         .unwrap();
-    let style =
-        ButtonStyle::default().hovered(PaintPatch::default().image(ImageSource::Animated {
-            sheet,
-            cols: 2,
-            rows: 1,
-            fps: 4,
-        }));
-    let theme = Theme::dark().with_style(style);
-    let build = |theme: &Theme| {
-        stack([button("A").size(32, 20).on_press(())])
-            .resolve(theme)
-            .unwrap()
-    };
-    let frame = CanvasFrame::compile(
-        &Engine::new(&crate::support::fonts()),
-        &mut atlas,
-        build(&theme),
-    )
-    .unwrap();
-    atlas.seal();
-    let id = frame.at(10., 10.).unwrap();
-    let start = frame
-        .with_interaction(atlas.index(), time(333), Some(id), None, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(start.next_interaction_change(), Some(time(250)));
-    assert!(
-        start
-            .with_interaction(atlas.index(), time(500), Some(id), None, None)
-            .unwrap()
-            .is_none()
-    );
-    let next = start
-        .with_interaction(atlas.index(), time(583), Some(id), None, None)
-        .unwrap()
-        .unwrap();
-    assert_ne!(start.stream(), next.stream());
-    let rest = next
-        .with_interaction(atlas.index(), time(600), None, None, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(rest.next_interaction_change(), None);
-    assert_eq!(rest.stream(), frame.stream());
-    let reduced = theme.accessible(&Accessibility {
-        reduced_motion: true,
-        ..Default::default()
-    });
-    let still = CanvasFrame::render(
-        &Engine::new(&crate::support::fonts()),
-        atlas.index(),
-        build(&reduced),
-    )
-    .unwrap();
-    assert_eq!(
-        still
+        atlas.seal();
+        let id = frame.at(10., 10.).unwrap();
+        let start = frame
             .with_interaction(atlas.index(), time(333), Some(id), None, None)
             .unwrap()
+            .unwrap();
+        assert_eq!(start.next_interaction_change(), Some(time(250)));
+        assert!(
+            start
+                .with_interaction(atlas.index(), time(500), Some(id), None, None)
+                .unwrap()
+                .is_none()
+        );
+        let next = start
+            .with_interaction(atlas.index(), time(583), Some(id), None, None)
             .unwrap()
-            .next_interaction_change(),
-        None
-    );
+            .unwrap();
+        assert_ne!(start.stream(), next.stream());
+        let rest = next
+            .with_interaction(atlas.index(), time(600), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rest.next_interaction_change(), None);
+        assert_eq!(rest.stream(), frame.stream());
+        let reduced = theme.accessible(&Accessibility {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        let still = CanvasFrame::render(
+            &Engine::new(&crate::support::fonts()),
+            atlas.index(),
+            build(&reduced),
+        )
+        .unwrap();
+        assert_eq!(
+            still
+                .with_interaction(atlas.index(), time(333), Some(id), None, None)
+                .unwrap()
+                .unwrap()
+                .next_interaction_change(),
+            None
+        );
+    }
 }
 
 #[test]
@@ -723,7 +732,7 @@ fn progress_uses_the_same_measured_fill_with_and_without_motion() {
             .unwrap();
             let ink = &root.tree().children[0].children[0].draws;
             sizes.push(if width == 0 {
-                assert!(matches!(&ink[0].paint, forma::model::Paint::Vector{graphic,..} if graphic.commands.is_empty()));
+                assert!(matches!(&ink[0].paint, forma::model::Paint::Image(spec) if matches!(spec.source(),forma_model::ImageSource::Vector(graphic) if graphic.commands.is_empty())));
                 0
             } else {ink[0].bounds.width});
             let frame =

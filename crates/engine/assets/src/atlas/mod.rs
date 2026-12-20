@@ -44,10 +44,11 @@ impl std::fmt::Display for PackHash {
 /// Build-time registry of glyphs, images, text and material definitions.
 #[derive(Debug, Default)]
 pub struct Atlas {
+    frame_limit: Option<usize>,
     index: Arc<GlyphIndex>,
     glyphs: Vec<Glyph>,
     sprites: BTreeMap<String, Mask>,
-    textures: BTreeMap<String, Mask>,
+
     images: BTreeMap<String, (u16, Image)>,
     sealed: bool,
     pub(super) published: Option<PackHash>,
@@ -72,6 +73,7 @@ impl Atlas {
         layer: forma_scene::StaticLayer,
     ) -> Result<(), EngineError> {
         layer.validate(target)?;
+        self.index.validate_layer(&layer)?;
         let name = target.name.as_ref();
         if self.sealed || self.index.layers.contains_key(name) {
             return Err(EngineError::Layout(format!(
@@ -84,80 +86,73 @@ impl Atlas {
         Ok(())
     }
 
-    /// Register a high-density sprite and derive its logical mask before collecting glyphs.
-    ///
+    /// Register physical mask samples and return their logical reference.
     /// # Errors
-    ///
-    /// Rejects late or duplicate registration, invalid dimensions, coverage or advance.
-    pub fn register_texture(&mut self, name: String, mask: Mask) -> Result<(), EngineError> {
+    /// Rejects malformed data, duplicate names or sealed writes.
+    pub fn register_mask(
+        &mut self,
+        target: impl Into<crate::PixelTarget<forma_model::SpriteRef>>,
+        source: impl Into<crate::PixelRegistration<Mask>>,
+    ) -> Result<forma_model::SpriteRef, EngineError> {
+        let reg = source.into();
+        let m = &reg.data;
+        let size = reg.dimensions(m.width, m.height)?;
+        let name = target.into().resolve(size)?;
         if self.sealed
-            || !self.glyphs.is_empty()
-            || self.textures.contains_key(&name)
-            || mask.width == 0
-            || mask.height == 0
-            || mask.width > 256
-            || mask.height > 256
-            || !mask.width.is_multiple_of(DENSITY)
-            || !mask.height.is_multiple_of(DENSITY)
-            || mask.alpha.len() != usize::from(mask.width) * usize::from(mask.height)
+            || self.sprites.contains_key(&name)
+            || m.alpha.len() != usize::from(m.width) * usize::from(m.height)
         {
-            return Err(EngineError::Layout("invalid high-density texture".into()));
+            return Err(EngineError::Layout(format!("invalid mask: {name}")));
         }
-        let width = mask.width / DENSITY;
-        let height = mask.height / DENSITY;
-        let used = mask
-            .alpha
-            .chunks_exact(usize::from(mask.width))
-            .filter_map(|row| row.iter().rposition(|value| *value != 0))
-            .max()
-            .map_or(0, |last| {
-                (last + 1 + usize::from(DENSITY / 2)) / usize::from(DENSITY)
-            });
-        if used != usize::from(width) {
-            return Err(EngineError::Layout("invalid texture metrics".into()));
-        }
-        self.register(
-            name.clone(),
-            Mask {
-                width,
-                height,
-                alpha: reduce(mask.width, &mask.alpha, |alpha| *alpha),
-            },
-        )?;
-        self.textures.insert(name, mask);
-        Ok(())
+        let entry = self.prepare_resource(size, reg.density, reg.strategy, &m.alpha)?;
+        Arc::make_mut(&mut self.index)
+            .resources
+            .masks
+            .insert(name.clone(), entry);
+        self.sprites.insert(name.clone(), reg.data);
+        Ok(forma_model::SpriteRef::new(name, size[0], size[1]))
     }
-
-    /// Register an image with one sample per logical pixel.
-    ///
+    /// Register physical bitmap samples.
     /// # Errors
-    ///
-    /// Rejects duplicate names and writes to a sealed atlas.
-    pub fn register_image(&mut self, name: String, image: Image) -> Result<(), EngineError> {
-        if self.sealed || self.images.contains_key(&name) {
-            return Err(EngineError::Layout(format!("invalid image: {name}")));
-        }
-        self.images.insert(name, (1, image));
-        Ok(())
-    }
-
-    /// Register an image sampled at [`DENSITY`] pixels per logical unit.
-    ///
-    /// # Errors
-    ///
-    /// Rejects duplicate names, sealed atlases and dimensions indivisible by the density.
-    pub fn register_image_dense(&mut self, name: String, image: Image) -> Result<(), EngineError> {
+    /// Rejects malformed data, duplicate names or sealed writes.
+    pub fn register_image(
+        &mut self,
+        target: impl Into<crate::PixelTarget<forma_model::ImageRef>>,
+        source: impl Into<crate::PixelRegistration<Image>>,
+    ) -> Result<(), EngineError> {
+        let reg = source.into();
+        let m = &reg.data;
+        let size = reg.dimensions(m.width, m.height)?;
+        let name = target.into().resolve(size)?;
         if self.sealed
             || self.images.contains_key(&name)
-            || !image.width.is_multiple_of(DENSITY)
-            || !image.height.is_multiple_of(DENSITY)
+            || m.rgba.len() as u64 != 4 * u64::from(m.width) * u64::from(m.height)
         {
-            return Err(EngineError::Layout(format!("invalid dense image: {name}")));
+            return Err(EngineError::Layout(format!("invalid image: {name}")));
         }
-        self.images.insert(name, (DENSITY, image));
+        let entry = self.prepare_resource(size, reg.density, reg.strategy, &m.rgba)?;
+        Arc::make_mut(&mut self.index)
+            .resources
+            .bitmaps
+            .insert(name.clone(), entry);
+        self.images.insert(name, (reg.density, reg.data));
         Ok(())
     }
-
+    fn prepare_resource(
+        &mut self,
+        size: [u16; 2],
+        density: u16,
+        strategy: crate::PixelStrategy,
+        data: &[u8],
+    ) -> Result<crate::RuntimeImage, EngineError> {
+        if strategy != crate::PixelStrategy::Precompile {
+            if !self.index.has_runtime_images() {
+                self.transaction(|tx| tx.activate_sampling())?;
+            }
+            Arc::make_mut(&mut self.index).retained_images += 1;
+        };
+        Ok(crate::RuntimeImage::new(size, density, strategy, data))
+    }
     /// Borrow an image together with its sampling density.
     ///
     /// # Errors
@@ -170,6 +165,10 @@ impl Atlas {
             .ok_or_else(|| EngineError::MissingGlyph(name.into()))
     }
 
+    /// Set the maximum extra animation recipes per transaction.
+    pub fn set_image_frame_budget(&mut self, limit: usize) {
+        self.frame_limit = Some(limit);
+    }
     /// Configure vector carriers for the requested presentation modes.
     ///
     /// # Errors
@@ -180,48 +179,31 @@ impl Atlas {
             return Err(EngineError::Unavailable("sealed atlas"));
         }
         let index = Arc::make_mut(&mut self.index);
+        let hud = if support.hud {
+            let default = positioning::Material::default();
+            let slot = index
+                .materials
+                .iter()
+                .position(|m| *m == default)
+                .unwrap_or(index.materials.len());
+            let id = crate::MaterialId::try_from(slot)?;
+            if slot == index.materials.len() {
+                index.materials.push(default);
+            }
+            Some(id)
+        } else {
+            None
+        };
         index.vector_support = support;
-        if support.hud && index.materials.is_empty() {
-            index.materials.push(positioning::Material::default());
-        }
-        const TILE_SIZES: [u16; 5] = [1, 4, 16, 64, 256];
-        let inks = [
-            Ink::Solid,
-            Ink::Coverage(64),
-            Ink::Coverage(128),
-            Ink::Coverage(192),
-        ];
-        if support.hud {
-            let placement =
-                crate::GlyphPlacement::Hud(crate::positioning::MaterialId::try_from(0)?);
-            for ink in &inks {
-                for &width in &TILE_SIZES {
-                    for &height in &TILE_SIZES {
-                        self.intern(Glyph {
-                            ink: ink.clone(),
-                            width,
-                            height,
-                            placement,
-                        })?;
-                    }
-                }
+        if let Some(tag) = hud {
+            for glyph in crate::TileSet::Full.glyphs(crate::GlyphPlacement::Hud(tag)) {
+                self.intern(glyph)?;
             }
         }
         if support.world || support.dialog {
-            let stride = if support.world { 10 } else { 9 };
-            for top in 0..stride {
-                let placement = crate::GlyphPlacement::Flat(top);
-                for ink in &inks {
-                    for &width in &TILE_SIZES {
-                        for &height in &TILE_SIZES {
-                            self.intern(Glyph {
-                                ink: ink.clone(),
-                                width,
-                                height,
-                                placement,
-                            })?;
-                        }
-                    }
+            for row in 0..if support.world { 10 } else { 9 } {
+                for g in crate::TileSet::Full.glyphs(crate::GlyphPlacement::Flat(row)) {
+                    self.intern(g)?;
                 }
             }
         }
@@ -230,12 +212,7 @@ impl Atlas {
 
     /// Return the number of source samples per logical pixel on each axis.
     pub fn density(&self, glyph: &Glyph) -> u16 {
-        match glyph.ink {
-            Ink::RoundEdge { .. } if glyph.texture_height() <= 256 / DENSITY => DENSITY,
-            Ink::Dense(_) | Ink::DenseRgba(_) => DENSITY,
-            Ink::Sprite(ref name) if self.textures.contains_key(name) => DENSITY,
-            _ => 1,
-        }
+        glyph.density()
     }
 
     /// Get straight-alpha texture pixels, borrowing compatible RGBA storage when possible.
@@ -289,8 +266,6 @@ impl Atlas {
                 glyph.height * DENSITY,
                 right,
             ))
-        } else if let Ink::Sprite(name) = &glyph.ink {
-            Cow::Borrowed(self.textures[name].alpha.as_slice())
         } else if let Ink::Dense(data) = &glyph.ink {
             Cow::Borrowed(data.as_ref())
         } else if let Ink::DenseRgba(data) = &glyph.ink {
@@ -329,6 +304,10 @@ impl Atlas {
     pub fn seal(&mut self) {
         self.sealed = true;
     }
+    /// Whether additional recipes can no longer be registered.
+    pub fn is_sealed(&self) -> bool {
+        self.sealed
+    }
     /// Borrow the current mapping from drawing resources to glyphs and advances.
     pub fn index(&self) -> &GlyphIndex {
         &self.index
@@ -342,42 +321,11 @@ impl Atlas {
     pub fn published(&self) -> Option<PackHash> {
         self.published
     }
-    /// Register a sprite mask whose rightmost column contributes to its advance.
-    ///
-    /// # Errors
-    ///
-    /// Rejects sealed atlases, duplicate names, invalid dimensions and inconsistent coverage.
-    pub fn register(&mut self, name: String, mask: Mask) -> Result<(), EngineError> {
-        if self.sealed
-            || mask.width == 0
-            || mask.height == 0
-            || mask.width > 256
-            || mask.height > 256
-            || mask.alpha.len() != usize::from(mask.width) * usize::from(mask.height)
-            || self.sprites.contains_key(&name)
-            || !mask
-                .alpha
-                .chunks_exact(usize::from(mask.width))
-                .any(|row| row.last() != Some(&0))
-        {
-            return Err(EngineError::Layout(name));
-        }
-        if mask.width == mask.height && mask.width % 2 == 1 && mask.width > 1 {
-            let radius = mask.width / 2;
-            if mask == Mask::rounded(radius as u8)? {
-                Arc::make_mut(&mut self.index)
-                    .rounded
-                    .insert(name.clone(), radius);
-            }
-        }
-        self.sprites.insert(name, mask);
-        Ok(())
-    }
     /// Borrow registered glyphs in character allocation order.
     pub fn glyphs(&self) -> &[Glyph] {
         &self.glyphs
     }
-    /// Look up the logical alpha mask of a sprite.
+    /// Look up the physical alpha mask of a sprite.
     ///
     /// # Errors
     ///
@@ -389,6 +337,9 @@ impl Atlas {
     }
     /// Find the glyph associated with an allocated character.
     pub fn lookup(&self, code: char) -> Option<&Glyph> {
+        if let Some((g, _)) = self.index.tiles.entries.get(&code) {
+            return Some(g);
+        }
         self.glyphs
             .get(u32::from(code).checked_sub(GLYPH_START)? as usize)
     }
@@ -412,6 +363,13 @@ impl Atlas {
         }
         if let Some(pair) = self.index.get(&glyph) {
             return Ok(pair);
+        }
+        if let Some(key) = crate::tiles::TileKey::from_glyph(&glyph) {
+            if !self.index.valid_placement(glyph.placement) {
+                return Err(EngineError::Layout("invalid tile material".into()));
+            }
+            Arc::make_mut(&mut self.index).tiles.insert(key.code());
+            return Ok((key.code(), i32::from(glyph.width) + 1));
         }
         if self.glyphs.len() >= LIMIT {
             return Err(EngineError::Budget {
@@ -483,13 +441,6 @@ impl Atlas {
             {
                 return Err(EngineError::Layout("invalid dense RGBA texture".into()));
             }
-            Ink::Sprite(name)
-                if !self.sprites.get(name).is_some_and(|mask| {
-                    mask.width == glyph.width && mask.height == glyph.height
-                }) =>
-            {
-                return Err(EngineError::MissingGlyph(name.clone()));
-            }
             _ => {}
         }
         let code = char::from_u32(GLYPH_START + self.glyphs.len() as u32)
@@ -523,11 +474,6 @@ impl Atlas {
                 255;
                 usize::from(glyph.width) * usize::from(glyph.height)
             ]),
-            Ink::Sprite(name) => Cow::Borrowed(
-                self.sprites
-                    .get(name)
-                    .map_or(&[], |mask| mask.alpha.as_slice()),
-            ),
             Ink::Rgba(rgba) => Cow::Owned(rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect()),
             Ink::DenseRgba(rgba) => Cow::Owned(reduce(
                 glyph.width * DENSITY,

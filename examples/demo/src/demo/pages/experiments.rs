@@ -787,7 +787,7 @@ impl Ui {
         Ok(stack(
             "vectors-showcase",
             [
-                at(Widget::vector("svg-emblem", svg_graphic), 24, 42, 48, 48),
+                at(Widget::image("svg-emblem", svg_graphic), 24, 42, 48, 48),
                 at(art_canvas, 120, 32, 120, 80),
                 at(diamond_btn, 292, 44, 44, 44),
                 at(Widget::image("rgba-badge", art::badge()), 384, 42, 48, 48),

@@ -23,7 +23,6 @@ pub use forma_model::{CANVAS_HEIGHT, CANVAS_WIDTH};
 /// A foreground canvas with rendering data, semantic nodes and typed input bindings.
 #[derive(Clone, Debug)]
 pub struct CanvasFrame<Action> {
-    quality: i32,
     modal_node: Option<usize>,
     hovered_tooltip: Option<String>,
     declaration: Option<Arc<Node>>,
@@ -72,26 +71,47 @@ impl<Action> CanvasFrame<Action> {
         view: impl Into<forma_model::Resolved<Action>>,
         budget: RenderBudget,
     ) -> Result<Self, EngineError> {
+        if atlas.is_sealed() {
+            return Self::render_with_budget(engine, atlas.index(), view, budget);
+        }
         let (tree, actions) = view.into().into_shared_parts();
         forma_model::Capabilities::SCREEN.validate(&tree)?;
-        if tree.has_effects() {
-            let mut still = (*tree).clone();
-            still.clear_effects();
-            CanvasFrame::<forma_model::ActionId>::compile_with_budget(
-                engine, atlas, still, budget,
-            )?;
-        }
+        atlas.transaction(|tx| {
+            if tree.has_effects() {
+                let mut still = (*tree).clone();
+                still.clear_effects();
+                let (still, bindings) = forma_model::Resolved::from(still).into_shared_parts();
+                CanvasFrame::<forma_model::ActionId>::collect_view(
+                    engine, tx, still, bindings, budget,
+                )?;
+            }
+            Self::collect_view(engine, tx, tree, actions, budget)
+        })
+    }
+    fn collect_view(
+        engine: &Engine<'_>,
+        transaction: &mut forma_assets::GlyphTransaction<'_>,
+        tree: Arc<Node>,
+        actions: Bindings<Action>,
+        budget: RenderBudget,
+    ) -> Result<Self, EngineError> {
+        let atlas = &*transaction;
         let mut profile = Profile::new(CANVAS_WIDTH, CANVAS_HEIGHT);
         profile.budget = budget;
-        let projection = engine
+        let mut projection = engine
             .with_resources(atlas.index().layers(), atlas.index().native_fonts())
+            .with_pixels(atlas.index())
             .project_with_tooltips(&tree, profile)?;
-        atlas.transaction(|transaction| {
-            value::collect(transaction, &tree, &projection.layout.boxes);
-            crate::discover_vectors(transaction, &projection, None)?;
-            let recorder = RecipeRecorder::collect(transaction, projection.layout.profile);
-            Self::build(recorder, projection, actions, tree)
-        })
+        crate::images::collect(&projection, transaction);
+        crate::images::prepare(
+            transaction.index().object_templates(),
+            &mut projection,
+            None,
+        )?;
+        value::collect(transaction, &tree, &projection.layout.boxes);
+        crate::discover_vectors(transaction, &projection, None)?;
+        let recorder = RecipeRecorder::collect(transaction, projection.layout.profile);
+        Self::build(recorder, projection, actions, tree)
     }
 
     /// Render a declaration using an already compiled glyph index.
@@ -132,9 +152,11 @@ impl<Action> CanvasFrame<Action> {
     ) -> Result<Self, EngineError> {
         let mut profile = Profile::new(CANVAS_WIDTH, CANVAS_HEIGHT);
         profile.budget = budget;
-        let projection = engine
+        let mut projection = engine
             .with_resources(index.layers(), index.native_fonts())
+            .with_pixels(index)
             .project_with_tooltips(&tree, profile)?;
+        crate::images::prepare(index.object_templates(), &mut projection, None)?;
         Self::build(
             RecipeRecorder::read(index, projection.layout.profile),
             projection,
@@ -223,9 +245,8 @@ impl<Action> CanvasFrame<Action> {
             next.order = Self::order(&next.targets.hits);
         }
         if changes.stream {
-            let (stream, quality) = plan.stream(index, Some(&self.stream))?;
+            let stream = plan.stream(index, Some(&self.stream))?;
             next.stream = Arc::new(stream);
-            next.quality = quality;
         }
         Ok(next)
     }
@@ -242,28 +263,19 @@ impl<Action> CanvasFrame<Action> {
         let modal_node = forma_layout::active_modal(&projection.modals, &projection.layer_states)
             .map(|item| item.node);
         let profile = projection.layout.profile;
-        let (plan, stream, quality) = if projection.layers.is_empty() {
+        let (plan, stream) = if projection.layers.is_empty() {
             for item in &projection.preload {
                 recorder.preload(item, None)?;
             }
-            let recipe = recorder.record(&projection.display_list)?;
-            (
-                None,
-                forma_font_compiler::assemble(
-                    recorder.index(),
-                    profile,
-                    [(&recipe, [0, 0], None)],
-                )?,
-                1,
-            )
+            let stream = recorder.assemble_static(&projection.display_list)?;
+            (None, stream)
         } else {
             let plan =
                 RenderPlan::build(&mut recorder, &mut projection, crate::plan::Output::Screen)?;
-            let (stream, quality) = plan.stream(recorder.index(), None)?;
-            (Some(plan), stream, quality)
+            let stream = plan.stream(recorder.index(), None)?;
+            (Some(plan), stream)
         };
         Ok(Self {
-            quality,
             static_effects,
             modal_node,
             hovered_tooltip: None,
@@ -330,7 +342,7 @@ impl<Action> CanvasFrame<Action> {
     /// Identify regions to repaint relative to an earlier frame using the same atlas.
     /// Identical static glyphs only require repainting time-dependent effects.
     pub fn damage_since(&self, previous: &Self) -> Damage {
-        if self.quality != previous.quality {
+        if self.stream.downsample != previous.stream.downsample {
             return Damage::Full;
         }
         match (&self.plan, &previous.plan) {

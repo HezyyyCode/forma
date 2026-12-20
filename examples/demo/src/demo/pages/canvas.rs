@@ -1,6 +1,6 @@
 use super::super::editor::{CELL, COLORS, Editor, SIDE};
 use super::*;
-use forma::model::Insets;
+
 use forma::render::DisplayList;
 
 const PREVIEW: i32 = 8;
@@ -15,10 +15,14 @@ fn pixels(editor: &Editor, scale: i32) -> DisplayList {
             for (y, row) in editor.pixels().iter().enumerate() {
                 for (x, &value) in row.iter().enumerate() {
                     if usize::from(value) == index + 1 {
-                        p.sprite(
+                        p.image(
                             Rect::new(x as i32 * scale, y as i32 * scale, scale, scale),
-                            tile,
-                            color,
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                                tile,
+                                scale as u16,
+                                scale as u16,
+                            ))
+                            .tint(color),
                         );
                     }
                 }
@@ -28,8 +32,16 @@ fn pixels(editor: &Editor, scale: i32) -> DisplayList {
             for [x, y] in [editor.origin, editor.cursor].into_iter().flatten() {
                 let x = x as i32 * CELL;
                 let y = y as i32 * CELL;
-                p.sprite(Rect::new(x + 2, y + 2, 16, 16), "orb", 0x13253c);
-                p.sprite(Rect::new(x + 6, y + 6, 8, 8), "dot", 0xffffff);
+                p.image(
+                    Rect::new(x + 2, y + 2, 16, 16),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("orb", 16, 16))
+                        .tint(0x13253c),
+                );
+                p.image(
+                    Rect::new(x + 6, y + 6, 8, 8),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("dot", 8, 8))
+                        .tint(0xffffff),
+                );
             }
         }
     })
@@ -70,11 +82,17 @@ impl Ui {
             .cursor(forma::model::CursorIcon::Crosshair)
             .on_click(Action::Activate)
             .foreground(|p| {
-                p.nine_slice(
+                p.image(
                     Rect::new(0, 0, SQUARE.into(), SQUARE.into()),
-                    "grid",
-                    Insets::default(),
-                    0x13253c,
+                    forma::model::ImageSpec::new(
+                        forma::model::PixelImage::new(forma::model::SpriteRef::new(
+                            "grid",
+                            crate::demo::editor::CELL as u16,
+                            crate::demo::editor::CELL as u16,
+                        ))
+                        .tiled(),
+                    )
+                    .tint(0x13253c),
                 )
             });
         if matches!(tool.selected, 0 | 3) {
@@ -89,14 +107,13 @@ impl Ui {
         // A neutral checker keeps both Snow and Night visible in every UI theme.
         for view in [&mut drawing, &mut mini] {
             view.style.appearance.background = Some(Background::solid(0x495970));
-            view.paint = Some(Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Sprite("checks".into()),
-                    border: Insets::default(),
-                },
-                style: ImageStyle::default().tint(0xffffff),
-                fit: ImageFit::Fill,
-            });
+            view.paint = Some(Paint::Image(
+                forma::model::ImageSpec::new(
+                    forma::model::PixelImage::new(forma::model::SpriteRef::new("checks", 16, 16))
+                        .tiled(),
+                )
+                .tint(0xffffff),
+            ));
         }
         let hint = match tool.selected {
             _ if editor.cursor.is_some() => {
@@ -204,10 +221,16 @@ impl Ui {
                     );
                     p.rounded(Rect::new(5, 5, 48, 38), 8, color);
                     if active {
-                        p.sprite(
+                        p.image(
                             Rect::new(20, 15, 18, 18),
-                            "check",
-                            if i == 7 { 0xffffff } else { 0x14233d },
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                                "check", 18, 18,
+                            ))
+                            .tint(if i == 7 {
+                                0xffffff
+                            } else {
+                                0x14233d
+                            }),
                         );
                     }
                 });

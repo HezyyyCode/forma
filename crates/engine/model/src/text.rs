@@ -105,6 +105,8 @@ pub enum NativeAsset {
 }
 
 impl NativeAsset {
+    /// Natural side of an object glyph in logical pixels.
+    pub const SIDE: i32 = 8;
     /// Select a sprite from `minecraft:items`.
     pub fn item(sprite: impl Into<Cow<'static, str>>) -> Self {
         Self::AtlasSprite {
@@ -288,12 +290,21 @@ pub struct InlineImage {
     /// Baseline correction.
     pub offset: i16,
 }
+impl<T: Into<crate::ImageSpec>> From<T> for InlineImage {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
 impl InlineImage {
-    /// Start with one native cell.
+    /// Start at the intrinsic size of the selected source region.
     pub fn new(image: impl Into<crate::ImageSpec>) -> Self {
+        let image = image.into();
+        let dimensions = image
+            .natural_size()
+            .map(|n| n.clamp(1, i32::from(u16::MAX)) as u16);
         Self {
-            image: image.into(),
-            dimensions: [8, 8],
+            image,
+            dimensions,
             alignment: InlineAlign::Top,
             gap: 1,
             offset: 0,
@@ -382,15 +393,9 @@ impl RichText {
 
     /// Insert a measured inline image.
     #[must_use]
-    pub fn image(mut self, image: InlineImage) -> Self {
-        self.runs.push(TextRun::Image(Box::new(image)));
+    pub fn image(mut self, image: impl Into<InlineImage>) -> Self {
+        self.runs.push(TextRun::Image(Box::new(image.into())));
         self
-    }
-
-    /// Insert a native asset at the end of the paragraph.
-    #[must_use]
-    pub fn asset(self, asset: NativeAsset) -> Self {
-        self.image(InlineImage::new(asset))
     }
 
     /// Whether the paragraph contains no runs.

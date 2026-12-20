@@ -460,7 +460,6 @@ impl PreviewApp for Workbench {
                     };
                     self.retarget_view(spec.root_mut(), &layout)?
                 } else {
-                    spec.root_mut().sample_images(Duration::ZERO);
                     (Tracks::default(), None)
                 };
                 let mut events = Vec::new();

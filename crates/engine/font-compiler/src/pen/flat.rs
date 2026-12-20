@@ -140,7 +140,11 @@ fn emit_native(
     metrics: FlatMetrics,
     stamp: &Stamp,
 ) -> Result<(), EngineError> {
-    let row = metrics.native_row(stamp.top, profile.height);
+    let row = if matches!(stamp.font, RunFont::Native | RunFont::Uniform) {
+        metrics.native_row(stamp.top, profile.height)
+    } else {
+        stamp.top as u16 / metrics.stride()
+    };
     seek_row(output, profile, current, row)?;
     output.seek_with_font(stamp.left, stamp.color, stamp.font, Some(&stamp.kind))?;
     output.emit_styled(
@@ -186,7 +190,7 @@ pub fn compile_dialog_base(
         batch,
         trace.map(|(area, stamps)| Trace {
             stamps,
-            sample_area: Some(area),
+            sample_area: area,
         }),
         native,
     )
@@ -200,15 +204,15 @@ pub fn compile_dialog_base(
 pub fn render_dialog_base(
     index: &GlyphIndex,
     batch: StaticBatch<'_>,
-    trace: Option<&mut Vec<(usize, Stamp)>>,
+    trace: Option<(Rect, &mut Vec<(usize, Stamp)>)>,
     native: Option<&mut Vec<Stamp>>,
 ) -> Result<GlyphStream, EngineError> {
     draw(
         Glyphs::Read(index),
         batch,
-        trace.map(|stamps| Trace {
+        trace.map(|(area, stamps)| Trace {
             stamps,
-            sample_area: None,
+            sample_area: area,
         }),
         native,
     )
@@ -216,7 +220,7 @@ pub fn render_dialog_base(
 
 struct Trace<'a> {
     stamps: &'a mut Vec<(usize, Stamp)>,
-    sample_area: Option<Rect>,
+    sample_area: Rect,
 }
 
 fn prepare<'a, 'b>(
@@ -224,6 +228,7 @@ fn prepare<'a, 'b>(
     batch: StaticBatch<'_>,
     metrics: FlatMetrics,
     trace: Option<&Trace<'_>>,
+    ordered: bool,
 ) -> Result<Pen<'a, 'b>, EngineError> {
     let profile = batch.profile();
     if profile.width == 0 || profile.height == 0 || profile.line_width == 0 {
@@ -231,9 +236,10 @@ fn prepare<'a, 'b>(
     }
     let mut pen = Pen::new(atlas, profile, None);
     pen.flat_metrics = Some(metrics);
+    pen.output.ordered = ordered;
     pen.output.trace = trace.map(|_| Vec::new());
     if matches!(pen.atlas, Glyphs::Collect(_)) {
-        let sample_area = trace.and_then(|trace| trace.sample_area);
+        let sample_area = trace.map(|trace| trace.sample_area);
         for item in batch.preload() {
             pen.draw(item)?;
             pen.output.stream = GlyphStream::default();
@@ -263,8 +269,70 @@ fn draw(
     mut trace: Option<Trace<'_>>,
     native: Option<&mut Vec<Stamp>>,
 ) -> Result<GlyphStream, EngineError> {
-    let mut pen = prepare(atlas, batch, FlatMetrics::Dialog, trace.as_ref())?;
+    let mut atlas = atlas;
+    let mut native = native;
+    let start = trace.as_ref().map_or(0, |t| t.stamps.len());
+    let n = native.as_ref().map_or(0, |v| v.len());
+    crate::retry_sampling(|step| {
+        if let Some(t) = &mut trace {
+            t.stamps.truncate(start);
+        }
+        if let Some(rows) = &mut native {
+            rows.truncate(n);
+        }
+        let glyphs = match &mut atlas {
+            Glyphs::Read(i) => Glyphs::Read(i),
+            Glyphs::Collect(tx) => Glyphs::Collect(tx),
+        };
+        draw_at(glyphs, batch, trace.as_mut(), native.as_deref_mut(), step)
+    })
+}
+fn draw_at(
+    atlas: Glyphs<'_, '_>,
+    batch: StaticBatch<'_>,
+    mut trace: Option<&mut Trace<'_>>,
+    native: Option<&mut Vec<Stamp>>,
+    step: i32,
+) -> Result<GlyphStream, EngineError> {
+    // Only mixed batches can require promotion from absolute glyphs to rows.
+    let index = match &atlas {
+        Glyphs::Read(i) => *i,
+        Glyphs::Collect(tx) => tx.index(),
+    };
+    let mut rows = false;
+    let mut absolute = false;
     for item in batch.items() {
+        use forma_scene::DrawOp;
+        match &item.op {
+            DrawOp::Vector { .. } | DrawOp::NativeText { .. } | DrawOp::NativeAsset { .. } => {
+                rows = true
+            }
+            DrawOp::Image { image, .. } if index.runtime_image(image).is_some() => {
+                rows = true;
+                absolute |= index.resource(image)?.strategy()
+                    == forma_assets::PixelStrategy::PrecompileAndRetain;
+            }
+            _ => absolute = true,
+        }
+    }
+    let ordered = rows && absolute;
+    let mut pen = prepare(atlas, batch, FlatMetrics::Dialog, trace.as_deref(), ordered)?;
+    let protected = trace.as_ref().map(|t| t.sample_area);
+    if ordered && let Glyphs::Collect(tx) = &mut pen.atlas {
+        tx.require_sampling(forma_assets::SamplingTarget::Dialog)?;
+        if !tx.index().has_runtime_images() {
+            for row in 0..FlatMetrics::Dialog.stride() {
+                tx.require_tiles(GlyphPlacement::Flat(row), forma_assets::TileSet::Strips)?;
+            }
+        }
+    }
+    for item in batch.items() {
+        pen.output.image_step =
+            if protected.is_some_and(|area| area.intersect(item.bounds).is_some()) {
+                1
+            } else {
+                step
+            };
         pen.draw(item)?;
         if let (Some(trace), Some(stamps)) = (&mut trace, &mut pen.output.trace) {
             trace
@@ -276,9 +344,10 @@ fn draw(
     // prefix's native ink with retained rows before emitting any line breaks.
     if let Some(native) = native {
         native.extend(pen.output.flat_rows.drain(..).map(|entry| Stamp {
+            hide_unsupported: false,
             anchor: Default::default(),
             left: entry.left,
-            top: entry.top,
+            top: entry.row * i32::from(FlatMetrics::Dialog.stride()),
             kind: entry.kind,
             advance: entry.advance,
             color: entry.color,
@@ -297,7 +366,7 @@ fn draw(
 pub fn compile_world(
     atlas: &mut GlyphTransaction<'_>,
     batch: StaticBatch<'_>,
-) -> Result<Vec<GlyphStream>, EngineError> {
+) -> Result<Vec<crate::WorldRow>, EngineError> {
     planes(Glyphs::Collect(atlas), batch)
 }
 
@@ -309,7 +378,7 @@ pub fn compile_world(
 pub fn render_world(
     index: &GlyphIndex,
     batch: StaticBatch<'_>,
-) -> Result<Vec<GlyphStream>, EngineError> {
+) -> Result<Vec<crate::WorldRow>, EngineError> {
     planes(Glyphs::Read(index), batch)
 }
 
@@ -336,10 +405,14 @@ fn push_image(
     angle: u8,
     alpha: u8,
 ) -> Result<(), EngineError> {
-    let (first, ..) = *output
-        .stream
-        .world_image
-        .get_or_insert((bounds, angle, alpha));
+    let first = output
+        .image
+        .get_or_insert(crate::WorldImage {
+            bounds,
+            angle,
+            alpha,
+        })
+        .bounds;
     output.profile.line_width = u16::MAX;
     let x = ((bounds.left - first.left) * 256 + first.width / 2) / first.width;
     output.seek_phase(x / 32, 0xffffff, RunFont::Ui, (x % 32) * 2048)?;
@@ -349,9 +422,51 @@ fn push_image(
 /// Java puts all glyphs of one TextDisplay on the same depth plane. Place
 /// each primitive just above the foremost ink it overlaps, preserving paint
 /// order while sharing one stream across disjoint controls.
-fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStream>, EngineError> {
+fn planes(
+    atlas: Glyphs<'_, '_>,
+    batch: StaticBatch<'_>,
+) -> Result<Vec<crate::WorldRow>, EngineError> {
+    let mut atlas = atlas;
+    crate::retry_sampling(|step| {
+        let glyphs = match &mut atlas {
+            Glyphs::Read(i) => Glyphs::Read(i),
+            Glyphs::Collect(tx) => Glyphs::Collect(tx),
+        };
+        let rows = planes_at(glyphs, batch, step)?;
+        let profile = batch.profile();
+        profile.check_budget(
+            "world glyphs",
+            rows.iter().map(|r| r.stream.glyphs).sum(),
+            profile.budget.glyphs,
+        )?;
+        profile.check_budget(
+            "world component JSON",
+            rows.iter().map(|r| r.stream.bytes).sum(),
+            profile.budget.component_bytes,
+        )?;
+        Ok(rows)
+    })
+}
+/// Rebuild the static planes when retained content pushes the panel over budget.
+/// # Errors
+/// Reports missing resources, invalid geometry or budget failures.
+pub fn render_world_at(
+    index: &GlyphIndex,
+    batch: StaticBatch<'_>,
+    step: i32,
+) -> Result<Vec<crate::WorldRow>, EngineError> {
+    if !matches!(step, 1 | 2 | 4 | 8) {
+        return Err(EngineError::Field("sampling step".into()));
+    }
+    planes_at(Glyphs::Read(index), batch, step)
+}
+fn planes_at(
+    atlas: Glyphs<'_, '_>,
+    batch: StaticBatch<'_>,
+    step: i32,
+) -> Result<Vec<crate::WorldRow>, EngineError> {
     let profile = batch.profile();
-    let mut pen = prepare(atlas, batch, FlatMetrics::World, None)?;
+    let mut pen = prepare(atlas, batch, FlatMetrics::World, None, false)?;
     let mut planes: Vec<(Vec<Rect>, Output, bool)> = Vec::new();
     for item in batch.items() {
         let Some(area) = item
@@ -363,12 +478,22 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
         };
         let native = matches!(
             item.op,
-            forma_scene::DrawOp::NativeText { .. } | forma_scene::DrawOp::NativeAsset(_)
+            forma_scene::DrawOp::NativeText { .. } | forma_scene::DrawOp::NativeAsset { .. }
         );
-        let scaled = matches!(item.op, forma_scene::DrawOp::NativeAsset(_))
-            && [item.bounds.width, item.bounds.height] != [8, 8];
-        if scaled && area != item.bounds {
-            continue;
+        let scaled = matches!(item.op, forma_scene::DrawOp::NativeAsset { .. });
+        if scaled
+            && let Some(reason) =
+                FlatMetrics::World.unsupported_image(forma_assets::positioning::ObjectQuad {
+                    bounds: item.bounds,
+                    visible: area,
+                    angle: 0,
+                    alpha: 255,
+                })
+        {
+            if item.unsupported == Some(forma_model::UnsupportedPolicy::Hide) {
+                continue;
+            }
+            return Err(EngineError::Unavailable(reason));
         }
         let area = if native && !scaled {
             let metrics = FlatMetrics::World;
@@ -387,8 +512,8 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
         let depth = (first..planes.len())
             .find(|&d| {
                 planes[d].2 == native
-                    && match planes[d].1.stream.world_image {
-                        Some((first, ..)) => scaled && same_image_row(first, area),
+                    && match planes[d].1.image {
+                        Some(first) => scaled && same_image_row(first.bounds, area),
                         None => !scaled,
                     }
             })
@@ -397,13 +522,13 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
             planes.push((Vec::new(), Output::new(profile), native));
         }
         let (occupied, output, _) = &mut planes[depth];
-        if scaled && let forma_scene::DrawOp::NativeAsset(asset) = &item.op {
+        if scaled && let forma_scene::DrawOp::NativeAsset { asset, .. } = &item.op {
             occupied.push(area);
             push_image(
                 output,
                 area,
                 StampKind::Asset {
-                    asset: asset.clone(),
+                    asset: asset.as_ref().clone(),
                     size: [area.width, area.height],
                     angle: 0,
                     alpha: 255,
@@ -414,6 +539,7 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
             )?;
             continue;
         }
+        output.image_step = step;
         let before = output.stream.glyphs;
         let before_rows = output.flat_rows.len();
         std::mem::swap(&mut pen.output, output);
@@ -427,12 +553,15 @@ fn planes(atlas: Glyphs<'_, '_>, batch: StaticBatch<'_>) -> Result<Vec<GlyphStre
         .into_iter()
         .filter(|(occupied, _, _)| !occupied.is_empty())
         .map(|(_, output, _)| {
-            let end = if output.stream.world_image.is_some() {
+            let end = if output.image.is_some() {
                 output.stream.peak
             } else {
                 profile.width.into()
             };
-            output.finish(end)
+            Ok(crate::WorldRow {
+                image: output.image,
+                stream: output.finish(end)?,
+            })
         })
         .collect()
 }

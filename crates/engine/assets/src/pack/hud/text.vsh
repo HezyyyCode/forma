@@ -110,7 +110,18 @@ void main() {
                 vec2 corner = vec2(float((col >> 3) & 1), step(-7.0, coord.y));
                 ink.rgb = vec3(1.0);
                 distances = vec4(1.0);
-                if (packedRow < 256) {
+                if (packedRow < 256 && (data >> 10) >= 768) {
+                    pos = origin + corner * vec2((data & 63) + 1, ((data >> 6) & 63) + 1);
+                    ink.a *= float((data >> 12) & 63) / 63.0;
+                } else if (packedRow < 256 && (data >> 10) >= 640) {
+                    vec2 size;
+                    vec4 clip = formaObject((data >> 12) & 31, size);
+                    float angle = float((data >> 6) & 63) * 0.09817477042;
+                    float c = cos(angle), s = sin(angle);
+                    pos = origin - vec2(64.0,484.0) + 0.5 * size + mat2(c,s,-s,c) * ((corner - 0.5) * size);
+                    if (angle == 0.0) distances = vec4(pos - clip.xy, clip.zw - pos);
+                    ink.a *= float(data & 63) / 63.0;
+                } else if (packedRow < 256) {
                     pos = origin + corner * vec2(data & 1023, data >> 10);
                 } else if (packedRow < 512) {
                     float side = float(data & 255);

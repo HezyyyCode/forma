@@ -96,12 +96,16 @@ impl Ui {
                 self.theme.color(Color::SurfaceRaised),
             );
             let x = if crop { -17 } else { 16 };
-            p.sprite(
+            p.image(
                 Rect::new(x, 12, 64, 64),
-                "circle",
-                self.theme.color(Color::Control),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("circle", 64, 64))
+                    .tint(self.theme.color(Color::Control)),
             );
-            p.sprite(Rect::new(x + 16, 28, 32, 32), "mark", accent);
+            p.image(
+                Rect::new(x + 16, 28, 32, 32),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new("mark", 32, 32))
+                    .tint(accent),
+            );
             let mut heading = typeface(18, 640);
             heading.align = TextAlign::Start;
             p.text(

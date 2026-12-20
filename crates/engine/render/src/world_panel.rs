@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub struct WorldPlaneId {
     dynamic: bool,
     native: bool,
+    source_layer: Option<usize>,
     ordinal: usize,
 }
 impl WorldPlaneId {
@@ -27,21 +28,16 @@ impl WorldPlaneId {
 
 /// A single display in paint order. Identity travels with the stream across patches.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(transparent)]
 pub struct WorldPlane {
     /// Stable key for client display reuse.
     #[serde(skip)]
     pub id: WorldPlaneId,
-    /// Shared drawing and its placement.
+    /// Transform independent of the encoded payload.
+    pub image: Option<crate::WorldImage>,
+    /// Shared drawing.
     pub stream: Arc<GlyphStream>,
 }
 
-impl std::ops::Deref for WorldPlane {
-    type Target = Arc<GlyphStream>;
-    fn deref(&self) -> &Self::Target {
-        &self.stream
-    }
-}
 impl AsRef<GlyphStream> for WorldPlane {
     fn as_ref(&self) -> &GlyphStream {
         &self.stream
@@ -76,10 +72,16 @@ impl<A> WorldPanelFrame<A> {
         profile: Profile,
         view: impl Into<forma_model::Resolved<A>>,
     ) -> Result<Self, EngineError> {
+        if atlas.is_sealed() {
+            return Self::render(engine, atlas.index(), profile, view);
+        }
         let (mut scene, actions) = flat::project(
-            &engine.with_resources(atlas.index().layers(), atlas.index().native_fonts()),
+            &engine
+                .with_resources(atlas.index().layers(), atlas.index().native_fonts())
+                .with_pixels(atlas.index()),
             profile,
             view,
+            FlatMetrics::World,
             forma_model::Capabilities::WORLD_PANEL,
         )?;
         atlas.transaction(|atlas| {
@@ -92,7 +94,7 @@ impl<A> WorldPanelFrame<A> {
                 forma_font_compiler::compile_focus(atlas)?;
             }
             let planes = forma_font_compiler::compile_world(atlas, scene.static_prefix())?;
-            let plan = flat::compile_layers(atlas, &mut scene, FlatMetrics::World, false)?;
+            let plan = flat::compile_layers(atlas, &mut scene, FlatMetrics::World)?;
             Self::finish(atlas.index(), scene, actions, planes, plan)
         })
     }
@@ -108,59 +110,72 @@ impl<A> WorldPanelFrame<A> {
         view: impl Into<forma_model::Resolved<A>>,
     ) -> Result<Self, EngineError> {
         let (mut scene, actions) = flat::project(
-            &engine.with_resources(index.layers(), index.native_fonts()),
+            &engine
+                .with_resources(index.layers(), index.native_fonts())
+                .with_pixels(index),
             profile,
             view,
+            FlatMetrics::World,
             forma_model::Capabilities::WORLD_PANEL,
         )?;
         let planes = forma_font_compiler::render_world(index, scene.static_prefix())?;
-        let plan = flat::render_layers(index, &mut scene, false)?;
+        let plan = flat::render_layers(index, &mut scene, FlatMetrics::World)?;
         Self::finish(index, scene, actions, planes, plan)
     }
     fn finish(
         index: &GlyphIndex,
         scene: Projection,
         actions: Bindings<A>,
-        planes: Vec<GlyphStream>,
+        planes: Vec<forma_font_compiler::WorldRow>,
         mut plan: Option<RenderPlan>,
     ) -> Result<Self, EngineError> {
         let profile = scene.layout.profile;
         // Every depth and both kinds of ink draw from a single panel budget.
-        let mut remaining = profile.budget;
-        let mut displays = Vec::with_capacity(planes.len() + 2);
-        let mut counts = [0; 2];
-        for stream in planes {
-            let native = stream.runs.iter().any(|r| {
-                matches!(
-                    r.font,
-                    forma_assets::RunFont::Native | forma_assets::RunFont::Uniform
-                )
-            });
-            let ordinal = &mut counts[usize::from(native)];
-            let id = WorldPlaneId {
-                dynamic: false,
-                native,
-                ordinal: *ordinal,
+        let mut first = Some(planes);
+        let (displays, static_count) = forma_font_compiler::retry_sampling(|step| {
+            let planes = match first.take() {
+                Some(rows) => rows,
+                None => forma_font_compiler::render_world_at(index, scene.static_prefix(), step)?,
             };
-            *ordinal += 1;
-            profile.check_budget("world glyphs", stream.glyphs, remaining.glyphs)?;
-            profile.check_budget(
-                "world component JSON",
-                stream.bytes,
-                remaining.component_bytes,
-            )?;
-            remaining.glyphs -= stream.glyphs;
-            remaining.component_bytes -= stream.bytes;
-            displays.push(WorldPlane {
-                id,
-                stream: Arc::new(stream),
-            });
-        }
-        let static_count = displays.len();
-        if let Some(plan) = &mut plan {
-            plan.profile.budget = remaining;
-            displays.extend(overlays(index, plan, &[])?);
-        }
+            let mut remaining = profile.budget;
+            let mut displays = Vec::with_capacity(planes.len() + 2);
+            let mut counts = [0; 2];
+            for forma_font_compiler::WorldRow { stream, image } in planes {
+                let native = stream.runs.iter().any(|r| {
+                    matches!(
+                        r.font,
+                        forma_assets::RunFont::Native | forma_assets::RunFont::Uniform
+                    )
+                });
+                let ordinal = &mut counts[usize::from(native)];
+                let id = WorldPlaneId {
+                    dynamic: false,
+                    source_layer: None,
+                    native,
+                    ordinal: *ordinal,
+                };
+                *ordinal += 1;
+                profile.check_budget("world glyphs", stream.glyphs, remaining.glyphs)?;
+                profile.check_budget(
+                    "world component JSON",
+                    stream.bytes,
+                    remaining.component_bytes,
+                )?;
+                remaining.glyphs -= stream.glyphs;
+                remaining.component_bytes -= stream.bytes;
+                displays.push(WorldPlane {
+                    id,
+                    image,
+                    stream: Arc::new(stream),
+                });
+            }
+            let static_count = displays.len();
+            if let Some(plan) = &mut plan {
+                plan.profile.budget = remaining;
+                displays.extend(overlays_at(index, plan, &[], step)?);
+            }
+            Ok((displays, static_count))
+        })?;
         Ok(Self {
             profile,
             hovered_tooltip: None,
@@ -200,11 +215,9 @@ impl<A> WorldPanelFrame<A> {
     fn replace_overlays(&mut self, layers: Vec<WorldPlane>) {
         let n = self.static_count;
         if self.planes[n..].len() == layers.len() {
-            if self.planes[n..]
-                .iter()
-                .zip(&layers)
-                .all(|(old, new)| old.id == new.id && Arc::ptr_eq(old, new))
-            {
+            if self.planes[n..].iter().zip(&layers).all(|(old, new)| {
+                old.id == new.id && old.image == new.image && Arc::ptr_eq(&old.stream, &new.stream)
+            }) {
                 return;
             }
             Arc::make_mut(&mut self.planes)[n..].clone_from_slice(&layers);
@@ -667,16 +680,25 @@ fn overlays(
     plan: &RenderPlan,
     previous: &[WorldPlane],
 ) -> Result<Vec<WorldPlane>, EngineError> {
+    forma_font_compiler::retry_sampling(|step| overlays_at(index, plan, previous, step))
+}
+fn overlays_at(
+    index: &GlyphIndex,
+    plan: &RenderPlan,
+    previous: &[WorldPlane],
+    step: i32,
+) -> Result<Vec<WorldPlane>, EngineError> {
     let visual = plan.visual_opacity()?;
     let mut profile = plan.profile;
-    let mut counts = [0; 2];
+    let mut counts = std::collections::BTreeMap::new();
     let rasters = Raster::world(visual.as_ref().unwrap_or(plan), index)?;
     let mut result = Vec::with_capacity(rasters.len());
     for raster in rasters {
         let native = !raster.native.is_empty();
-        let ordinal = &mut counts[usize::from(native)];
+        let ordinal = counts.entry((raster.native_layer, native)).or_insert(0);
         let id = WorldPlaneId {
             dynamic: true,
+            source_layer: raster.native_layer,
             native,
             ordinal: *ordinal,
         };
@@ -688,7 +710,7 @@ fn overlays(
             FlatMetrics::World,
             &GlyphStream::default(),
             &raster,
-            true,
+            step,
             old.map(AsRef::as_ref),
         )?;
         profile.check_budget("world glyphs", stream.glyphs, profile.budget.glyphs)?;
@@ -703,7 +725,16 @@ fn overlays(
             Some(old) if **old == stream => Arc::clone(old),
             _ => Arc::new(stream),
         };
-        result.push(WorldPlane { id, stream });
+        let image = raster
+            .native
+            .first()
+            .and_then(|stamp| stamp.world_image())
+            .map(|(bounds, angle, alpha)| crate::WorldImage {
+                bounds,
+                angle,
+                alpha,
+            });
+        result.push(WorldPlane { id, stream, image });
     }
     Ok(result)
 }

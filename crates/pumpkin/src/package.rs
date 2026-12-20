@@ -51,18 +51,18 @@ impl Package {
             IndexSource::Provided(Arc::new(GlyphIndex::decode(index)?)),
         ))
     }
-    /// Load `asset-lock.json` and `forma.zip.sha1` exported with `pack --with-index`.
+    /// Verify `forma.zip`, `asset-lock.json` and `forma.zip.sha1` exported with `pack --with-index`.
     ///
     /// # Errors
     ///
     /// Reports unreadable package files, an invalid index or a malformed pack hash.
     pub fn from_dir(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
-        let dir = dir.as_ref();
-        let index = std::fs::read(dir.join("asset-lock.json"))
-            .map_err(|_| Error::Unavailable("missing asset-lock.json in pack directory"))?;
-        let hash = std::fs::read_to_string(dir.join("forma.zip.sha1"))
-            .map_err(|_| Error::Unavailable("missing forma.zip.sha1 in pack directory"))?;
-        Self::new(&index, hash.trim())
+        let (index, hash) = forma_assets::verify::directory(dir.as_ref())
+            .map_err(|_| Error::Unavailable("missing or inconsistent ZIP, index or checksum"))?;
+        Ok(Self::from_source(
+            hash,
+            IndexSource::Provided(Arc::new(GlyphIndex::decode(&index)?)),
+        ))
     }
     /// A client of the host built with this resource pack.
     ///
@@ -144,6 +144,9 @@ impl Package {
 #[macro_export]
 macro_rules! packaged {
     () => {{
+        #[used]
+        static BUNDLE_ID: &str = ::core::concat!("forma:bundle/",::core::env!("FORMA_PACK_SHA1"),"/",::core::env!("FORMA_BUNDLE_ROLE"),"/index-",::core::env!("FORMA_INDEX_VERSION"),"/");
+        ::core::hint::black_box(BUNDLE_ID);
         ::core::cfg_select! {
             forma_package = "indexed" => {
                 $crate::Package::new(::core::include_bytes!(::core::env!("FORMA_INDEX")), ::core::env!("FORMA_PACK_SHA1"))
@@ -226,11 +229,15 @@ mod tests {
             "0123456789abcdef0123456789abcdef01234567\n",
         )
         .expect("write sha1");
-        let pkg = Package::from_dir(&dir).expect("load package from dir");
-        assert_eq!(
-            pkg.hash.to_string(),
-            "0123456789abcdef0123456789abcdef01234567"
-        );
+        assert!(Package::from_dir(&dir).is_err());
+        atlas
+            .stage_hud_archive(&dir)
+            .expect("stage")
+            .publish()
+            .expect("publish");
+        Package::from_dir(&dir).expect("matching ZIP, index and hash");
+        std::fs::write(dir.join("asset-lock.json"), b"{}").expect("replace index");
+        assert!(Package::from_dir(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

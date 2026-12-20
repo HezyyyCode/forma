@@ -344,12 +344,16 @@ impl Ui {
         let theme = self
             .button("palette", demo.theme_name(), Action::CycleTheme)
             .draw(|p| {
-                p.sprite(
+                p.image(
                     Rect::new(16, 14, 18, 18),
-                    "drop",
-                    self.theme.color(Color::Accent),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("drop", 18, 18))
+                        .tint(self.theme.color(Color::Accent)),
                 );
-                p.sprite(Rect::new(238, 14, 18, 18), "next", text);
+                p.image(
+                    Rect::new(238, 14, 18, 18),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("next", 18, 18))
+                        .tint(text),
+                );
             });
         let panel = self
             .panel(stack(

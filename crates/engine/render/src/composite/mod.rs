@@ -109,7 +109,9 @@ fn stamp_source<'a>(
         }
         (StampKind::Char(code), RunFont::Ui | RunFont::Hud) => {
             let sample = index.sample(*code)?;
-            let source = if sample.solid {
+            let source = if let Some(a) = sample.uniform {
+                StampSource::Uniform(a)
+            } else if sample.solid {
                 StampSource::Solid
             } else {
                 StampSource::Atlas(sample)
@@ -232,28 +234,40 @@ fn union(first: Rect, second: Rect) -> Rect {
     )
 }
 
+pub(super) enum DialogSegment<'a> {
+    Span(Rect, u32, u8),
+    Stamp(&'a Stamp),
+}
 pub(super) struct Raster<'a> {
     plan: &'a RenderPlan,
     draws: Vec<Draw<'a>>,
     pub native: Vec<Stamp>,
+    breaks: Vec<usize>,
+    pub native_layer: Option<usize>,
     text: bool,
+    pub(super) protected: Option<Rect>,
 }
 
 impl<'a> Raster<'a> {
+    pub(super) fn can_reduce(&self) -> bool {
+        !self.text && !self.draws.is_empty()
+    }
+
     pub fn flat(
         plan: &'a RenderPlan,
         index: &'a GlyphIndex,
         prefix: &[Stamp],
     ) -> Result<Self, EngineError> {
+        let mut breaks = vec![0; prefix.len()];
         let mut raster = Self::collect(
             plan,
             index,
             0..plan.fragments.len(),
             Some(forma_font_compiler::FlatMetrics::Dialog),
             prefix.to_vec(),
-            |_| {},
+            |at, _| breaks.push(at),
         )?;
-        raster.native.sort_by_key(|stamp| (stamp.top, stamp.left));
+        raster.breaks = breaks;
         Ok(raster)
     }
 
@@ -268,7 +282,7 @@ impl<'a> Raster<'a> {
             0..plan.fragments.len(),
             Some(forma_font_compiler::FlatMetrics::World),
             Vec::new(),
-            |at| breaks.push(at),
+            |at, layer| breaks.push((at, layer)),
         )?;
         if raster.native.is_empty() {
             return Ok(if raster.draws.is_empty() {
@@ -282,7 +296,7 @@ impl<'a> Raster<'a> {
             Graphic(Draw<'a>),
             Native(Stamp),
         }
-        let mut add = |area: Rect, ink: Ink<'a>| {
+        let mut add = |area: Rect, ink: Ink<'a>, native_layer| {
             let image = match &ink {
                 Ink::Native(stamp) => stamp.world_image(),
                 Ink::Graphic(_) => None,
@@ -320,7 +334,10 @@ impl<'a> Raster<'a> {
                         plan,
                         draws: Vec::new(),
                         native: Vec::new(),
+                        breaks: Vec::new(),
+                        native_layer,
                         text: raster.text,
+                        protected: None,
                     },
                 ));
             }
@@ -332,15 +349,18 @@ impl<'a> Raster<'a> {
             }
         };
         let mut draws = raster.draws.into_iter().enumerate().peekable();
-        for (end, stamp) in breaks.into_iter().zip(raster.native) {
+        for ((end, layer), stamp) in breaks.into_iter().zip(raster.native) {
             while let Some((_, draw)) = draws.next_if(|(i, _)| *i < end) {
-                add(draw.area, Ink::Graphic(draw));
+                add(draw.area, Ink::Graphic(draw), None);
             }
             let (_, bounds) = stamp_source(index, &stamp)?;
-            add(bounds, Ink::Native(stamp));
+            // Transient paint scopes have no persistent world-plane identity.
+            let owner = std::iter::successors(Some(layer), |&id| plan.nodes[id].parent)
+                .find(|&id| plan.nodes[id].group.is_none());
+            add(bounds, Ink::Native(stamp), owner);
         }
         for (_, draw) in draws {
-            add(draw.area, Ink::Graphic(draw));
+            add(draw.area, Ink::Graphic(draw), None);
         }
         Ok(planes
             .into_iter()
@@ -362,7 +382,9 @@ impl<'a> Raster<'a> {
         step: i32,
     ) -> Result<(), EngineError> {
         let mut breaks = Vec::new();
-        let mut raster = Self::collect(plan, index, parts, None, Vec::new(), |at| breaks.push(at))?;
+        let mut raster = Self::collect(plan, index, parts, None, Vec::new(), |at, _| {
+            breaks.push(at)
+        })?;
         let native = std::mem::take(&mut raster.native);
         let mut start = 0;
         let mut write_until = |end, writer: &mut HudWriter<'_>| {
@@ -392,7 +414,7 @@ impl<'a> Raster<'a> {
         parts: std::ops::Range<usize>,
         grid: Option<forma_font_compiler::FlatMetrics>,
         mut native: Vec<Stamp>,
-        mut before_native: impl FnMut(usize),
+        mut before_native: impl FnMut(usize, usize),
     ) -> Result<Self, EngineError> {
         let mut draws = Vec::new();
         let mut text = false;
@@ -427,6 +449,28 @@ impl<'a> Raster<'a> {
                     };
                     if matches!(stamp.font, RunFont::Native | RunFont::Uniform) {
                         let original = world.matrix.bounds(bounds)?;
+                        let mut grouped = false;
+                        let mut isolate = false;
+                        for id in std::iter::successors(Some(layer), |&i| plan.nodes[i].parent) {
+                            if let Some(group) = &plan.nodes[id].group {
+                                grouped = true;
+                                isolate |= matches!(
+                                    group,
+                                    forma_model::GroupEffect::Opacity(_)
+                                        | forma_model::GroupEffect::Clip(..)
+                                );
+                            }
+                        }
+                        if grouped
+                            && !matches!(stamp.kind, StampKind::Asset { .. })
+                            && (isolate || world.matrix.offset().is_none())
+                        {
+                            return Err(crate::images::error(
+                                grid,
+                                plan.nodes[layer].key.to_string(),
+                                "native text in a composited painter group requires a baked font",
+                            ));
+                        }
                         let mut projected = original;
                         if let StampKind::Asset {
                             asset,
@@ -434,38 +478,68 @@ impl<'a> Raster<'a> {
                             ..
                         } = &stamp.kind
                         {
-                            if grid.is_none()
-                                || (grid == Some(forma_font_compiler::FlatMetrics::World)
-                                    && [bounds.width, bounds.height] != [8, 8])
+                            let cropped = Rect::new(
+                                bounds.left + l,
+                                bounds.top + t,
+                                bounds.width - l - r,
+                                bounds.height - t - bottom,
+                            );
+                            let Some(shown) = world.matrix.bounds(cropped)?.intersect(area) else {
+                                continue;
+                            };
+
+                            let [a, b, c, d, ..] = world.matrix.coefficients();
+                            let w = (a.hypot(b) * f64::from(bounds.width)).round() as i32;
+                            let h = (c.hypot(d) * f64::from(bounds.height)).round() as i32;
+                            let angle = ((b.atan2(a) / std::f64::consts::TAU * 64.).round() as i32)
+                                .rem_euclid(64) as u8;
+                            let mut alpha = 255u16;
+                            let mut parent = Some(layer);
+                            while let Some(i) = parent {
+                                alpha = (alpha * u16::from(plan.layer_states[i].pose.opacity)
+                                    + 127)
+                                    / 255;
+                                parent = plan.nodes[i].parent;
+                            }
+                            let destination = Rect::new(
+                                original.left + (original.width - w) / 2,
+                                original.top + (original.height - h) / 2,
+                                w,
+                                h,
+                            );
+                            let quad = forma_assets::positioning::ObjectQuad {
+                                bounds: destination,
+                                visible: if shown == original {
+                                    destination
+                                } else {
+                                    shown
+                                },
+                                angle,
+                                alpha: alpha as u8,
+                            };
+                            let reason = if isolate {
+                                Some("native content in a composited group")
+                            } else if a * d - b * c <= 0.
+                                || (a * c + b * d).abs() > 1e-5 * a.hypot(b) * c.hypot(d)
                             {
-                                let cropped = Rect::new(
-                                    bounds.left + l,
-                                    bounds.top + t,
-                                    bounds.width - l - r,
-                                    bounds.height - t - bottom,
-                                );
-                                let Some(shown) = world.matrix.bounds(cropped)?.intersect(area)
-                                else {
-                                    continue;
-                                };
-                                if grid.is_some() && shown != original {
+                                Some("mirrored or sheared native image")
+                            } else if angle != 0 && shown != original {
+                                Some("rotated native image clip")
+                            } else {
+                                crate::images::unsupported(index.object_templates(), grid, quad)
+                            };
+                            if let Some(reason) = reason {
+                                if stamp.hide_unsupported {
                                     continue;
                                 }
-                                let [a, b, c, d, ..] = world.matrix.coefficients();
-                                let w = (a.hypot(b) * f64::from(bounds.width)).round() as i32;
-                                let h = (c.hypot(d) * f64::from(bounds.height)).round() as i32;
-                                let angle =
-                                    ((b.atan2(a) / std::f64::consts::TAU * 64.).round() as i32)
-                                        .rem_euclid(64) as u8;
-                                let mut alpha = 255u16;
-                                let mut parent = Some(layer);
-                                while let Some(i) = parent {
-                                    alpha = (alpha * u16::from(plan.layer_states[i].pose.opacity)
-                                        + 127)
-                                        / 255;
-                                    parent = plan.nodes[i].parent;
-                                }
-                                before_native(draws.len());
+                                return Err(crate::images::error(
+                                    grid,
+                                    plan.nodes[layer].key.to_string(),
+                                    reason,
+                                ));
+                            }
+                            if grid != Some(forma_font_compiler::FlatMetrics::Dialog) {
+                                before_native(draws.len(), layer);
                                 start = draws.len();
                                 native.push(Stamp {
                                     left: original.left + (original.width - w) / 2,
@@ -486,7 +560,6 @@ impl<'a> Raster<'a> {
                                 });
                                 continue;
                             }
-                            projected = forma_model::ImageFit::None.resolve(original, 8, 8);
                         }
                         if let Some(grid) = grid {
                             projected.top =
@@ -500,7 +573,7 @@ impl<'a> Raster<'a> {
                                 .and_then(|clip| projected.intersect(clip))
                                 == Some(projected)
                         {
-                            before_native(draws.len());
+                            before_native(draws.len(), layer);
                             start = draws.len();
                             native.push(Stamp {
                                 left: projected.left,
@@ -531,7 +604,10 @@ impl<'a> Raster<'a> {
             plan,
             draws,
             native,
+            breaks: Vec::new(),
+            native_layer: None,
             text,
+            protected: None,
         })
     }
     fn paint(
@@ -598,7 +674,13 @@ impl<'a> Raster<'a> {
                 Filter::Effect(_) => (draw.color, false),
             };
             let world = &self.plan.layer_states[draw.layer];
-            if world.geometry.clips.is_empty()
+            let masks = std::iter::successors(Some(draw.layer), |&i| self.plan.nodes[i].parent)
+                .filter_map(|i| match &self.plan.nodes[i].group {
+                    Some(forma_model::GroupEffect::Clip(path, rule)) => Some((i, path, *rule)),
+                    _ => None,
+                });
+            if masks.clone().next().is_none()
+                && world.geometry.clips.is_empty()
                 && let Some([offset_x, offset_y]) = world.matrix.offset()
             {
                 for row in area.top..area.bottom() {
@@ -675,6 +757,16 @@ impl<'a> Raster<'a> {
                     let Some([horizontal, vertical]) = world.geometry.unproject(point) else {
                         continue;
                     };
+                    if masks.clone().any(|(i, path, rule)| {
+                        let [x, y] = self.plan.layer_states[i].geometry.inverse.map(point);
+                        let origin = self.plan.nodes[i].origin;
+                        !path.contains_point(
+                            [x - f64::from(origin.left), y - f64::from(origin.top)],
+                            rule,
+                        )
+                    }) {
+                        continue;
+                    }
                     if !draw.local.contains(horizontal, vertical) {
                         continue;
                     }
@@ -709,6 +801,25 @@ impl<'a> Raster<'a> {
             depth = depth.max(count);
         }
         vec![Vec::new(); depth + 1]
+    }
+    // A native glyph cannot be rasterized. Keep its original position
+    // between the sampled fragments on either side of it.
+    pub fn dialog_segments(
+        &self,
+        step: i32,
+        mut emit: impl FnMut(DialogSegment<'_>) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut start = 0;
+        for (end, stamp) in self.breaks.iter().copied().zip(&self.native) {
+            self.draw_spans(&self.draws[start..end], step, |r, c, a, _| {
+                emit(DialogSegment::Span(r, c, a))
+            })?;
+            emit(DialogSegment::Stamp(stamp))?;
+            start = end;
+        }
+        self.draw_spans(&self.draws[start..], step, |r, c, a, _| {
+            emit(DialogSegment::Span(r, c, a))
+        })
     }
     pub fn spans(
         &self,
@@ -816,6 +927,39 @@ impl<'a> Raster<'a> {
                         *animated_pixel = Pixel::default();
                     }
                 }
+                // Live dialogs have no client effects. For bands crossing
+                // the exit, reduce only cells entirely outside its bounds,
+                // then emit the band with the ordinary exact span merger.
+                let step = if step > 1
+                    && let Some(exit) = self.protected.and_then(|rect| rect.intersect(band))
+                {
+                    let w = band.width as usize;
+                    let side = step as usize;
+                    for (y, block) in buffers[0][..w * band.height as usize]
+                        .chunks_mut(w * side)
+                        .enumerate()
+                    {
+                        for x in (0..w).step_by(side) {
+                            let cell = Rect::new(
+                                band.left + x as i32,
+                                top + (y * side) as i32,
+                                step,
+                                step,
+                            );
+                            if cell.intersect(exit).is_some() {
+                                continue;
+                            }
+                            let end = (x + side).min(w);
+                            let sample = block[(block.len() / w / 2) * w + (x + end) / 2];
+                            for line in block.chunks_exact_mut(w) {
+                                line[x..end].fill(sample);
+                            }
+                        }
+                    }
+                    1
+                } else {
+                    step
+                };
                 for row in (0..band.height).step_by(step as usize) {
                     let height = step.min(band.height - row);
                     let start = ((row + height / 2) * area.width) as usize;
@@ -935,8 +1079,8 @@ pub(super) fn render(
     plan: &RenderPlan,
     index: &GlyphIndex,
     previous: Option<&GlyphStream>,
-) -> Result<(GlyphStream, i32), EngineError> {
-    for step in [1, 2, 4, 8] {
+) -> Result<GlyphStream, EngineError> {
+    forma_font_compiler::retry_sampling(|step| {
         let attempt = (|| {
             let mut writer = HudWriter::new(index, plan.profile, previous);
             let mut recorder = RecipeRecorder::read(index, plan.profile);
@@ -982,7 +1126,7 @@ pub(super) fn render(
                 let mut root = None;
                 let mut current = Some(layer);
                 while let Some(id) = current {
-                    if plan.layer_states[id].pose.opacity != 255 {
+                    if plan.layer_states[id].pose.opacity != 255 || plan.nodes[id].group.is_some() {
                         root = Some(id);
                     }
                     current = plan.nodes[id].parent;
@@ -1014,9 +1158,9 @@ pub(super) fn render(
             }
             writer.finish()
         })();
-        if !matches!(attempt, Err(EngineError::Budget { .. })) || step == 8 {
-            return attempt.map(|stream| (stream, step));
-        }
-    }
-    Err(EngineError::InvalidState("no HUD sampling step"))
+        attempt.map(|mut stream| {
+            stream.downsample = (step > 1).then_some(step as u8);
+            stream
+        })
+    })
 }

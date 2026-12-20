@@ -1,9 +1,9 @@
 use super::Pass;
 use forma_model::{
-    Align, Background, Corners, EngineError, Fill, ImageSource, NineSliceSource, Paint, Path, Rect,
-    Rgba, Stroke, Style, Typography, VectorGraphic,
+    Align, Background, Corners, EngineError, Fill, ImageSource, Paint, Path, Rect, Rgba, Stroke,
+    Style, Typography, VectorGraphic,
 };
-use forma_scene::{DrawOp, Primitive, native_metrics};
+use forma_scene::{DrawOp, Primitive};
 use std::sync::Arc;
 
 fn push_primitive(list: &mut Vec<Primitive>, node: usize, bounds: Rect, clip: Rect, op: DrawOp) {
@@ -11,6 +11,8 @@ fn push_primitive(list: &mut Vec<Primitive>, node: usize, bounds: Rect, clip: Re
         return;
     }
     list.push(Primitive {
+        scope: None,
+        unsupported: None,
         local_clip: false,
         options: Default::default(),
         node,
@@ -103,6 +105,7 @@ impl Pass<'_, '_, '_> {
         }
 
         let start = self.result.display_list.len();
+        let preload = self.result.preload.len();
         if let Some(background) = &style.appearance.background {
             match background {
                 Background::Solid(rgba) if !rgba.is_transparent() => {
@@ -129,37 +132,14 @@ impl Pass<'_, '_, '_> {
                         },
                     );
                 }
-                Background::Image(image) => project_image(
-                    self.result,
-                    node,
-                    bounds,
-                    clip,
-                    (&image.source, &image.style, &image.fit),
-                    self.solver.engine.surface,
-                )?,
-                Background::NineSlice {
-                    source,
-                    border,
-                    tint,
-                } => {
-                    let op = match source {
-                        NineSliceSource::Sprite(sprite) => DrawOp::NineSlice {
-                            sprite: sprite.clone(),
-                            border: *border,
-                            color: *tint,
-                        },
-                        NineSliceSource::Image(image) => DrawOp::ImageNineSlice {
-                            name: image.name.to_string(),
-                            border: *border,
-                            tint: *tint,
-                        },
-                    };
-                    push_primitive(&mut self.result.display_list, node, bounds, clip, op);
-                }
+                Background::Image(image) => project_image(self.result, node, bounds, clip, image)?,
             }
         }
 
-        for item in &mut self.result.display_list[start..] {
+        for item in self.result.display_list[start..]
+            .iter_mut()
+            .chain(&mut self.result.preload[preload..])
+        {
             item.options.fit = style.appearance.background_viewport;
         }
         if let Some(border) = style.appearance.border
@@ -233,10 +213,17 @@ impl Pass<'_, '_, '_> {
         typography: &Typography,
         justify: Align,
         paint: &Paint,
-        mut bounds: Rect,
+        bounds: Rect,
         clip: Rect,
     ) -> Result<(), EngineError> {
         let op = match paint {
+            Paint::Group(..) => {
+                return Err(EngineError::Unsupported {
+                    surface: "drawing patch",
+                    feature: "paint groups must be recorded in a display list",
+                    node: node.to_string(),
+                });
+            }
             Paint::StaticLayer(target) => {
                 let layer = self
                     .solver
@@ -248,36 +235,13 @@ impl Pass<'_, '_, '_> {
                     })?;
                 return layer.place(target, node, bounds, clip, &mut self.result.display_list);
             }
-            Paint::Image { source, style, fit } => {
-                return project_image(
-                    self.result,
-                    node,
-                    bounds,
-                    clip,
-                    (source, style, fit),
-                    self.solver.engine.surface,
-                );
+            Paint::Image(spec) => {
+                return project_image(self.result, node, bounds, clip, spec);
             }
             Paint::Mask { alpha, color } => DrawOp::Mask {
                 alpha: Arc::clone(alpha),
                 color: *color,
             },
-            Paint::Vector { graphic, fit } => {
-                let [vw, vh] = graphic.view_box_size();
-                bounds = fit.resolve(bounds, vw, vh);
-                if bounds.intersect(clip).is_none() {
-                    return Ok(());
-                }
-                let rounded_fill = opaque_rounded_fill(graphic, bounds);
-                if let Some((0, color)) = rounded_fill {
-                    DrawOp::Fill(color)
-                } else {
-                    DrawOp::Vector {
-                        graphic: Arc::clone(graphic),
-                        rounded_fill,
-                    }
-                }
-            }
             Paint::Text(rich) => {
                 return crate::rich::TextBox {
                     node,
@@ -306,7 +270,7 @@ impl Pass<'_, '_, '_> {
         let mut states = forma_scene::StatePaint {
             owner: skin.owner.clone(),
             transition: skin.transition,
-            sprites: Vec::new(),
+
             slots: [0; 8],
             alternatives: Vec::new(),
         };
@@ -339,11 +303,6 @@ impl Pass<'_, '_, '_> {
                 self.result.display_list.split_off(start),
                 patch.opacity.unwrap_or(255),
             ));
-            if let Some(source @ ImageSource::Animated { fps: 1.., .. }) = &patch.image
-                && source.frames().is_some_and(|f| f.len() > 1)
-            {
-                states.sprites.push((unique.len() as u8, source.clone()));
-            }
             unique.push(patch);
         }
         Ok(states)
@@ -355,129 +314,151 @@ pub(crate) fn project_image(
     node: usize,
     mut bounds: Rect,
     clip: Rect,
-    (source, style, fit): (
-        &ImageSource,
-        &forma_model::ImageStyle,
-        &forma_model::ImageFit,
-    ),
-    surface: Option<forma_model::Capabilities>,
+    spec: &forma_model::ImageSpec,
 ) -> Result<(), EngineError> {
+    let source = spec.source();
+    spec.validate()?;
     let Some(clip) = bounds.intersect(clip) else {
         return Ok(());
     };
-    let op = match source {
-        ImageSource::Native { asset, fallback } => {
-            bounds = style.place(
-                *fit,
-                bounds,
-                native_metrics::ASSET_SIZE,
-                native_metrics::ASSET_SIZE,
-            );
-            let Some(visible) = bounds.intersect(clip) else {
-                return Ok(());
-            };
-            let dialog = matches!(
-                surface,
-                Some(
-                    forma_model::Capabilities::NATIVE_DIALOG
-                        | forma_model::Capabilities::LIVE_NATIVE_DIALOG
-                )
-            );
-            let world = surface == Some(forma_model::Capabilities::WORLD_PANEL);
-            let cropped = visible != bounds;
-            let one_edge = (visible.width == bounds.width
-                && (visible.top == bounds.top || visible.bottom() == bounds.bottom()))
-                || (visible.height == bounds.height
-                    && (visible.left == bounds.left || visible.right() == bounds.right()));
-            let needs_artwork = style.tint != 0xffffff
-                || style.source.is_some()
-                || (dialog && (bounds.width != 8 || bounds.height != 8))
-                || (cropped
-                    && (world
-                        || dialog
-                        || !one_edge
-                        || bounds.width != bounds.height
-                        || bounds.width > 511));
-            if needs_artwork && let Some(art) = fallback {
-                let alternate = art.source();
-                return project_image(
-                    out,
-                    node,
-                    bounds,
-                    clip,
-                    (&alternate, style, &forma_model::ImageFit::Fill),
-                    surface,
-                );
-            }
-            if style.tint != 0xffffff || style.source.is_some() {
-                return Err(EngineError::Unavailable(
-                    "native image sampling requires fallback artwork",
-                ));
-            }
-            DrawOp::NativeAsset(asset.clone())
-        }
-        ImageSource::Vector(graphic) => {
-            let [w, h] = graphic.view_box_size();
-            bounds = style.place(*fit, bounds, w, h);
-            let mut graphic = Arc::clone(graphic);
-            if style.tint != 0xffffff {
-                Arc::make_mut(&mut graphic).multiply_tint(style.tint);
-            }
-            DrawOp::Vector {
-                graphic,
-                rounded_fill: None,
-            }
-        }
-        ImageSource::Static(image) => {
-            let (src_w, src_h) = style.source.map_or_else(
-                || (i32::from(image.width), i32::from(image.height)),
-                |r| (r.width, r.height),
-            );
-            bounds = style.place(*fit, bounds, src_w, src_h);
-            if bounds.intersect(clip).is_none() {
-                return Ok(());
-            }
-            DrawOp::Image {
-                name: image.name.to_string(),
-                source: style.source,
-                tint: style.tint,
-            }
-        }
-        ImageSource::Sprite(name) => DrawOp::Sprite(name.clone(), style.tint),
-        ImageSource::NineSlice { source, border } => match source {
-            NineSliceSource::Sprite(sprite) => DrawOp::NineSlice {
-                sprite: sprite.clone(),
-                border: *border,
-                color: style.tint,
-            },
-            NineSliceSource::Image(image) => DrawOp::ImageNineSlice {
-                name: image.name.to_string(),
-                border: *border,
-                tint: style.tint,
-            },
-        },
-        ImageSource::Animated { sheet, .. } => {
-            let mut frames = source.frames().ok_or_else(|| {
-                EngineError::Layout(format!("invalid image frame grid for {}", sheet.name))
-            })?;
-            let first = frames
-                .next()
-                .ok_or(EngineError::InvalidState("empty image frame grid"))?;
-            bounds = style.place(*fit, bounds, first.width, first.height);
-            if bounds.intersect(clip).is_none() {
-                return Ok(());
-            }
-            let frame = |source| DrawOp::Image {
-                name: sheet.name.to_string(),
-                source: Some(source),
-                tint: style.tint,
-            };
-            for crop in frames {
-                push_primitive(&mut out.preload, node, bounds, clip, frame(crop));
-            }
-            frame(first)
+    bounds = spec.place(bounds)?;
+    if bounds.intersect(clip).is_none() {
+        return Ok(());
+    }
+    let emit = |list: &mut Vec<Primitive>, op| {
+        push_primitive(list, node, bounds, clip, op);
+        if let Some(item) = list.last_mut() {
+            item.unsupported = Some(spec.unsupported_policy())
         }
     };
-    push_primitive(&mut out.display_list, node, bounds, clip, op);
+    if let Some(p) = source.pixels() {
+        emit(
+            &mut out.display_list,
+            DrawOp::Image {
+                image: p.resource().clone(),
+                source: p
+                    .region()
+                    .ok_or(EngineError::InvalidState("invalid frame"))?,
+                sampling: p.sampling(),
+                animation: p.animation().map(|_| Arc::new(p.clone())),
+                tint: spec.tint_rgb(),
+            },
+        );
+        return Ok(());
+    }
+    let op = match source {
+        ImageSource::Native(asset) => DrawOp::NativeAsset {
+            asset: Box::new(asset.clone()),
+            tint: spec.tint_rgb(),
+        },
+        ImageSource::Vector(graphic) => {
+            let mut graphic = Arc::clone(graphic);
+            if spec.tint_rgb() != 0xffffff {
+                Arc::make_mut(&mut graphic).multiply_tint(spec.tint_rgb());
+            }
+            let rounded_fill = opaque_rounded_fill(&graphic, bounds);
+            if let Some((0, color)) = rounded_fill {
+                DrawOp::Fill(color)
+            } else {
+                DrawOp::Vector {
+                    graphic,
+                    rounded_fill,
+                }
+            }
+        }
+        ImageSource::Pixels(_) => unreachable!(),
+    };
+    emit(&mut out.display_list, op);
+    Ok(())
+}
+
+/// Bake only homogeneous, resolved paths. Mixed groups keep their runtime scope.
+pub(super) fn bake_group(
+    items: &mut Vec<Primitive>,
+    start: usize,
+    group: &Arc<forma_scene::PaintScope>,
+) -> Result<(), EngineError> {
+    use forma_model::{FillRule, GroupEffect, VectorCommand};
+    let run = &items[start..];
+    let Some(first) = run.first() else {
+        return Ok(());
+    };
+    if matches!(group.effect, GroupEffect::Opacity(_))
+        || run.iter().any(|i| {
+            !i.scope.as_ref().is_some_and(|s| Arc::ptr_eq(s, group))
+                || i.options != first.options
+                || i.unsupported != first.unsupported
+                || !matches!(i.op, DrawOp::Vector { .. } | DrawOp::Fill(_))
+        })
+    {
+        return Ok(());
+    }
+    let origin = group.bounds;
+    let local = |r: Rect| Rect::new(r.left - origin.left, r.top - origin.top, r.width, r.height);
+    let mut commands = Vec::with_capacity(run.len());
+    for item in run {
+        let bounds = local(item.bounds);
+        let cmd = match &item.op {
+            DrawOp::Fill(rgb) => VectorCommand::Fill {
+                path: Arc::new(Path::rect(bounds)),
+                fill: Fill::solid(*rgb),
+            },
+            DrawOp::Vector { graphic, .. } => VectorCommand::Transform {
+                transform: graphic.view_box_transform(bounds)?,
+                commands: graphic.commands.clone(),
+            },
+            _ => unreachable!(),
+        };
+        commands.push(VectorCommand::Clip {
+            path: Arc::new(Path::rect(local(item.clip))),
+            rule: FillRule::NonZero,
+            commands: vec![cmd],
+        });
+    }
+    let area = local(origin);
+    let (rect, command) = match &group.effect {
+        GroupEffect::Transform(t) => (
+            t.bounds(area)?,
+            VectorCommand::Transform {
+                transform: *t,
+                commands,
+            },
+        ),
+        GroupEffect::Clip(path, rule) => (
+            area,
+            VectorCommand::Clip {
+                path: Arc::clone(path),
+                rule: *rule,
+                commands,
+            },
+        ),
+        GroupEffect::Opacity(_) => unreachable!(),
+    };
+    let bounds = Rect::new(
+        origin.left.saturating_add(rect.left),
+        origin.top.saturating_add(rect.top),
+        rect.width,
+        rect.height,
+    );
+    let mut result = first.clone();
+    items.truncate(start);
+    if let Some(clip) = bounds.intersect(group.clip) {
+        let graphic = VectorGraphic::with_view_box(
+            rect.left as f32,
+            rect.top as f32,
+            rect.width as f32,
+            rect.height as f32,
+        )
+        .push(command);
+        result.bounds = bounds;
+        result.clip = clip;
+        result.scope = group.parent.clone();
+        result.local_clip = false;
+        result.op = DrawOp::Vector {
+            graphic: Arc::new(graphic),
+            rounded_fill: None,
+        };
+        items.push(result);
+    }
     Ok(())
 }

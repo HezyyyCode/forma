@@ -1,25 +1,22 @@
 //! Exercise preview sessions, pixel output and the local HTTP server.
 use forma_assets::{Atlas, Mask};
-use forma_model::{
-    DENSITY, ImageFit, ImageSource, ImageStyle, Insets, NineSliceSource, Node, Paint, Profile,
-    Rect, Role,
-};
+use forma_model::{DENSITY, ImageFit, Node, Paint, Profile, Rect, Role};
 use forma_preview::{PreviewBundle, RasterOptions, Rasterizer, WorldHover};
 use forma_render::{Engine, WorldPanelFrame};
 use forma_scene::TextCatalog;
 
 fn sample_world() -> Result<(Atlas, WorldPanelFrame<()>), forma_model::EngineError> {
     let mut atlas = Atlas::default();
-    atlas.register(
-        "faint".into(),
+    atlas.register_mask(
+        "faint",
         Mask {
             width: 1,
             height: 1,
             alpha: vec![20],
         },
     )?;
-    atlas.register(
-        "solid".into(),
+    atlas.register_mask(
+        "solid",
         Mask {
             width: 1,
             height: 1,
@@ -32,25 +29,15 @@ fn sample_world() -> Result<(Atlas, WorldPanelFrame<()>), forma_model::EngineErr
         Node::new("faint-panel")
             .at(0, 0)
             .size(40, 20)
-            .paint(Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Sprite("faint".into()),
-                    border: Insets::ZERO,
-                },
-                style: ImageStyle::default(),
-                fit: ImageFit::Fill,
-            }),
+            .paint(Paint::Image(forma_model::ImageSpec::new(
+                forma_model::PixelImage::new(forma_model::SpriteRef::new("faint", 1, 1)).tiled(),
+            ))),
         Node::new("solid-panel")
             .at(50, 0)
             .size(40, 20)
-            .paint(Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Sprite("solid".into()),
-                    border: Insets::ZERO,
-                },
-                style: ImageStyle::default(),
-                fit: ImageFit::Fill,
-            }),
+            .paint(Paint::Image(forma_model::ImageSpec::new(
+                forma_model::PixelImage::new(forma_model::SpriteRef::new("solid", 1, 1)).tiled(),
+            ))),
         Node::new("btn")
             .at(20, 30)
             .size(60, 24)
@@ -439,7 +426,7 @@ fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
 #[test]
 fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers() {
     use forma_assets::Image;
-    use forma_model::{Affine2, ImageFit, ImageRef, ImageStyle, Insets, Layer};
+    use forma_model::{Affine2, ImageFit, ImageRef, Insets, Layer};
     use forma_render::CanvasFrame;
 
     const LARGE: ImageRef = ImageRef::new("test:large", 300, 40);
@@ -500,26 +487,22 @@ fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers(
                 .fit(ImageFit::Fill),
         )
         .child(Node::new("crop").at(10, 60).size(40, 20).draw(|p| {
-            p.bitmap(
+            p.image(
                 Rect::new(0, 0, 40, 20),
-                LARGE,
-                ImageStyle::default()
-                    .source(Rect::new(200, 10, 40, 20))
-                    .tint(0x80ff80),
+                forma_model::ImageSpec::new(
+                    forma_model::PixelImage::new(LARGE).crop(Rect::new(200, 10, 40, 20)),
+                )
+                .fit(forma_model::ImageFit::Fill)
+                .tint(0x80ff80),
             );
         }))
         .child(
             Node::new("nine")
                 .at(60, 60)
                 .size(60, 30)
-                .paint(Paint::Image {
-                    source: ImageSource::NineSlice {
-                        source: NineSliceSource::Image(FRAME),
-                        border: Insets::all(4),
-                    },
-                    style: ImageStyle::default(),
-                    fit: ImageFit::Fill,
-                }),
+                .paint(Paint::Image(forma_model::ImageSpec::new(
+                    forma_model::PixelImage::new(FRAME).nine_slice(Insets::all(4)),
+                ))),
         )
         .child(
             Node::new("rot")
@@ -530,11 +513,9 @@ fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers(
                     opacity: 200,
                     ..Layer::default()
                 })
-                .paint(Paint::Image {
-                    source: ImageSource::Static(FRAME),
-                    style: ImageStyle::default(),
-                    fit: ImageFit::Fill,
-                }),
+                .paint(Paint::Image(
+                    forma_model::ImageSpec::new(FRAME).fit(ImageFit::Fill),
+                )),
         );
 
     let frame = CanvasFrame::compile(&engine, &mut atlas, view.clone()).expect("compile hud");
@@ -589,7 +570,7 @@ fn rgba_images_support_autotiling_cropping_tinting_nineslice_and_dynamic_layers(
     let decoded_png = Image::from_png(&img_png).expect("from_png");
     assert_eq!((decoded_png.width, decoded_png.height), (2, 2));
     export_atlas
-        .register_image("test:png".into(), decoded_png)
+        .register_image("test:png", decoded_png)
         .expect("reg png");
     let png_view = Node::<()>::image("p", ImageRef::new("test:png", 2, 2));
     CanvasFrame::compile(&engine, &mut export_atlas, png_view).expect("compile png");
@@ -638,7 +619,7 @@ fn runtime_vectors_render_across_hud_dialog_and_world_with_svg_and_gradients() {
         Node::<()>::stack("vec-root")
             .size(200, 100)
             .child(
-                Node::vector("svg", Arc::clone(&svg_graphic))
+                Node::image("svg", Arc::clone(&svg_graphic))
                     .at(8, 12)
                     .size(48, 48),
             )
@@ -893,9 +874,9 @@ fn native_text_cjk_baked_assets_and_gradients_across_all_surfaces() {
     }
 
     let rich = RichText::new()
-        .asset(NativeAsset::item("minecraft:item/diamond"))
+        .image(NativeAsset::item("minecraft:item/diamond"))
         .span(TextSpan::new(" Hello 世界 ").bold().color(0xffd700))
-        .asset(NativeAsset::PlayerHead {
+        .image(NativeAsset::PlayerHead {
             profile: PlayerProfile {
                 uuid: None,
                 name: Some("Alex".into()),
@@ -930,8 +911,8 @@ fn native_text_cjk_baked_assets_and_gradients_across_all_surfaces() {
                 .size(184, 12),
         )
         .child(
-            Node::native("sword", NativeAsset::item("minecraft:item/diamond_sword"))
-                .size(16, 16)
+            Node::image("sword", NativeAsset::item("minecraft:item/diamond_sword"))
+                .size(8, 8)
                 .on_click(1),
         );
 
@@ -1040,16 +1021,14 @@ fn animated_sheets_replay_multiple_precompiled_frames() {
                 ..Default::default()
             },
             move || {
-                Node::new("sheet").size(20, 20).paint(Paint::Image {
-                    source: ImageSource::Animated {
-                        sheet: sheet.clone(),
-                        cols: 2,
-                        rows: 1,
-                        fps: 2,
-                    },
-                    style: ImageStyle::default(),
-                    fit: ImageFit::Fill,
-                })
+                Node::new("sheet").size(20, 20).paint(Paint::Image(
+                    forma_model::ImageSpec::new(
+                        forma_model::PixelSheet::new(sheet.clone(), 2, 1)
+                            .play(2)
+                            .unwrap(),
+                    )
+                    .fit(ImageFit::Fill),
+                ))
             },
         );
     let atlas = workbench.build_atlas().expect("atlas");

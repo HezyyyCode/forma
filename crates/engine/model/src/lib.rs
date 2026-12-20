@@ -46,16 +46,19 @@ mod vector;
 mod view;
 mod virtual_list;
 
-pub use capabilities::{Activation, Capabilities};
+pub use capabilities::{Activation, Capabilities, NativeImages};
 pub use error::EngineError;
 pub use form::{FormField, FormValue, FormValues, NativeForm};
 pub use forma_i18n::{LayoutDirection, Localizer, literal_char};
 pub use geometry::{Corners, Gap, Insets, Rect, Rgba, Shape};
-pub use image::{ImageFallback, ImageFit, ImageRef, ImageSpec, ImageStyle};
+pub use image::{
+    ImageFit, ImageRef, ImageSampling, ImageSource, ImageSpec, PixelCatalog, PixelImage, PixelRef,
+    PixelSheet, Playback, SpriteRef, UnsupportedPolicy,
+};
 pub use interaction::{Modifiers, MouseButton, SoundCue};
 pub use node::{Node, ScrollBinding, ScrollExtent, ScrollThumb, ScrollTrack, ThumbAxis};
 pub use paint::{
-    Anchor, Draw, Effect, ImageSource, Oscillator, Paint, PaintOptions, StaticLayerRef,
+    Anchor, Draw, Effect, GroupEffect, Oscillator, Paint, PaintOptions, StaticLayerRef,
     ViewportFit, Wave,
 };
 pub use painter::{DisplayList, Painter};
@@ -65,18 +68,17 @@ pub use semantics::{
     ZLayer,
 };
 pub use style::{
-    Align, Appearance, Background, Border, Boundary, Constraints, GridArea, Layout,
-    NineSliceSource, Overflow, Position, ScrollAxis, Shadow, Side, Size, Style, TextAlign,
-    TrackLimit, Typography,
+    Align, Appearance, Background, Border, Boundary, Constraints, GridArea, Layout, Overflow,
+    Position, ScrollAxis, Shadow, Side, Size, Style, TextAlign, TrackLimit, Typography,
 };
 pub use text::{
     Font, InlineAlign, InlineImage, Label, NativeAsset, PlayerProfile, RichText, TextResources,
     TextRun, TextSpan,
 };
 pub use theme::{
-    Accessibility, Color, ColorValue, ControlSize, Decoration, Feedback, FillValue, Metrics,
-    MotionSettings, PaintPatch, Palette, PartStyle, Skin, StyleContext, TextStyle, Theme, ThemeId,
-    ThemeLayer, ThemePreferences, ThemeSource, TypeScale,
+    Accessibility, Color, ColorValue, ControlSize, Decoration, Feedback, FillValue, ImagePatch,
+    Metrics, MotionSettings, PaintPatch, Palette, PartStyle, Skin, StyleContext, TextStyle, Theme,
+    ThemeId, ThemeLayer, ThemePreferences, ThemeSource, TypeScale,
 };
 pub use transform::{Affine2, Layer};
 pub use transition::{

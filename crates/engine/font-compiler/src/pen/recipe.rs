@@ -42,6 +42,8 @@ pub enum StampKind {
 /// One positioned character or asset before stream assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
+    /// Omit an asset whose final geometry cannot be represented.
+    pub hide_unsupported: bool,
     /// Viewport alignment of the containing overlay.
     pub anchor: forma_model::Anchor,
     /// Horizontal placement in logical pixels.
@@ -72,8 +74,7 @@ impl Stamp {
         else {
             return None;
         };
-        ([w, h] != [8, 8] || angle != 0 || alpha != 255)
-            .then(|| (Rect::new(self.left, self.top, w, h), angle, alpha))
+        Some((Rect::new(self.left, self.top, w, h), angle, alpha))
     }
 }
 
@@ -83,6 +84,35 @@ pub struct RecipeRecorder<'transaction, 'atlas>(Pen<'transaction, 'atlas>);
 impl<'transaction, 'atlas> RecipeRecorder<'transaction, 'atlas> {
     fn new(glyphs: Glyphs<'transaction, 'atlas>, profile: Profile) -> Self {
         Self(Pen::new(glyphs, profile, Some(GlyphRecipe::default())))
+    }
+    /// Record and assemble a static HUD, retrying only image sampling on output overflow.
+    /// # Errors
+    /// Reports invalid resources, geometry or a frame exceeding the final budget.
+    pub fn assemble_static(
+        &mut self,
+        items: &[Primitive],
+    ) -> Result<crate::GlyphStream, EngineError> {
+        let start = self.stamps();
+        crate::retry_sampling(|step| {
+            self.0.output.stream.downsample = None;
+            self.0.output.image_step = step;
+            let result = self.record(items).and_then(|recipe| {
+                super::assemble(
+                    self.index(),
+                    self.0.output.profile,
+                    [(&recipe, [0, 0], None)],
+                )
+            });
+            self.0.output.image_step = 1;
+            if result.is_err() {
+                self.0.output.stamps = start;
+                self.take_recipe()?;
+            }
+            result.map(|mut stream| {
+                stream.downsample = self.0.output.stream.downsample.take();
+                stream
+            })
+        })
     }
     /// Record recipes and allocate missing glyphs in a transaction.
     pub fn collect(atlas: &'transaction mut GlyphTransaction<'atlas>, profile: Profile) -> Self {
@@ -181,6 +211,19 @@ impl<'transaction, 'atlas> RecipeRecorder<'transaction, 'atlas> {
         self.0.output.anchor = options.anchor;
         self.0.tiles(bounds, color, alpha)
     }
+    /// Reserve sampling for replacements, even when the initial list is empty.
+    /// # Errors
+    /// Reports material or glyph capacity errors.
+    pub fn prepare_editable(&mut self, clip: Rect) -> Result<(), EngineError> {
+        if let Glyphs::Collect(tx) = &mut self.0.atlas {
+            let tag = tx.material(Material {
+                clip,
+                ..Material::default()
+            })?;
+            tx.require_sampling(forma_assets::SamplingTarget::Hud(tag))?;
+        }
+        Ok(())
+    }
     /// Record a clipped layer and report each primitive's nonempty stamp range.
     ///
     /// # Errors
@@ -197,10 +240,8 @@ impl<'transaction, 'atlas> RecipeRecorder<'transaction, 'atlas> {
                 clip: fixed,
                 ..Material::default()
             })?;
-            if items
-                .iter()
-                .any(|item| matches!(item.op, forma_scene::DrawOp::Vector { .. }))
-            {
+
+            if items.iter().any(|item| item.op.uses_vectors()) {
                 self.0.prepare_vector_tiles(tag)?;
             } else {
                 self.0.prepare_tiles(tag)?;
@@ -212,6 +253,13 @@ impl<'transaction, 'atlas> RecipeRecorder<'transaction, 'atlas> {
             let start = self.stamps();
             self.0.draw(item)?;
             let end = self.stamps();
+            if start < end
+                && matches!(item.op, forma_scene::DrawOp::NativeAsset { .. })
+                && let Some(recipe) = &mut self.0.recipe
+            {
+                recipe.0[end - base - 1].hide_unsupported =
+                    item.unsupported == Some(forma_model::UnsupportedPolicy::Hide);
+            }
             if start < end {
                 recorded(item, start - base..end - base);
             }

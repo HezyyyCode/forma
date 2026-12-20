@@ -109,13 +109,15 @@ Every example writes directly into **`dist/<name>/` at the repository root**. Ru
 
 | Command | Result in the output directory |
 | --- | --- |
-| `check` | Prints glyph count, index size and the largest drawing JSON size. |
+| `check` | Reports custom glyphs, standard rectangles, index size, largest drawing JSON size and maximum downsampling step. |
 | `pack` | Writes `forma.zip` for Minecraft. |
 | `export-html` | Writes a self-contained `index.html`. |
 | `package` | Writes the configured [Pumpkin plugin](plugin.md#build-and-install-a-bundle) and `forma.zip` together. |
 | `package --shared` | Writes the host, participating plugins and `forma.zip` in a separate `shared/` directory. |
 
-Add `--with-preview` to `pack` or `package` to build the offline player from the same atlas. Add `--with-index` for the two files read by `Package::from_dir`, `asset-lock.json` and `forma.zip.sha1`. Subsequent builds keep an existing index and checksum pair up to date. If a changed ZIP would leave a previously packaged plugin out of sync, `pack` asks you to rebuild with `package` or use a different destination.
+Add `--with-preview` to `pack` or `package` to build the offline player from the same atlas. Add `--with-index` to export `asset-lock.json` and `forma.zip.sha1` alongside `forma.zip`. `Package::from_dir` verifies all three files together. Subsequent builds keep an existing index and checksum pair up to date. If the ZIP changes or an existing configured plugin has a missing or stale bundle marker, `pack` asks you to rebuild with `package` or use a different destination. When the destination already contains `forma.zip`, `export-html` compares the entire ZIP with a freshly staged archive from the current atlas before replacing the page.
+
+When keeping an existing offline preview, `pack` checks the complete page checksum, including the player and WebAssembly module, and validates its embedded index and texture data against the current atlas before replacing the pack. If the page is stale, damaged or missing its checksum, rebuild it with `--with-preview`.
 
 For your own CLI, `Project` derives the directory name from its title. “Audio panel” produces `dist/audio-panel/`. Forma locates the workspace through the first registered plugin or preview manifest. A project without either uses the working directory. Set `Project::out_dir` to override this base. A final directory argument always takes precedence, including for shared bundles. For example, `cargo run -p forma-quickstart -- pack --with-preview dist/audio` creates `dist/audio/forma.zip` and `dist/audio/index.html` relative to the working directory.
 

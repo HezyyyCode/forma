@@ -30,9 +30,10 @@ Mapping projects the whole canvas. A small rectangle still covers only its fract
 | Limit | Applies to |
 | --- | --- |
 | 8,192 glyphs and 24 KiB of component JSON | Default [render budget](../crates/engine/model/src/profile.rs) for a drawing |
+| 7,200 procedural rectangles | Separate reserved characters for 10 flat offsets and 62 HUD materials |
 | 6,144 custom glyphs and 62 HUD materials | Pack resources shared by all registered views and samples |
 
-If a particular state fails to render, check both the drawing budget and [resource coverage](../crates/forma/guide/resources.md#prepare-resources-for-changing-content). The preview's [`check` command](preview.md#validate-and-build-a-resource-pack) reports glyph count, index size and the largest drawing JSON.
+If a particular state fails to render, check both the drawing budget and [resource coverage](../crates/forma/guide/resources.md#prepare-resources-for-changing-content). The preview's [`check` command](preview.md#validate-and-build-a-resource-pack) reports glyph count, index size and the largest drawing JSON and the maximum sampling step.
 
 ## Layout and paint
 
@@ -254,9 +255,9 @@ Inter is the default baked family. The build tool shapes text and packages the u
 | Known characters in changing text | `Font::baked_charset("0123456789")` for digits | Packages the character set once. |
 | Fixed labels or shaped paragraphs | Baked font without a character set | Packages each shaped paragraph. Supports custom sizes and gradual fades. |
 
-`text` accepts strings and `RichText`. Inline items and mixed font sizes share a baseline. Dialogs and world panels snap native content to the nearest complete client text row, every 9 and 10 logical pixels respectively. Static and moving labels share the same row origin. A clipped native character or inline item disappears as a unit because the client draws the whole glyph. Canvases support pixel positioning.
+`text` accepts strings and `RichText`. Inline items and mixed font sizes share a baseline. Dialogs and world panels place native text on 9 and 10 logical pixel rows respectively. A clipped client character is hidden as a unit. A world image has its own transform and can share a row with compatible images. Its placement travels separately from the glyph stream so the packet can be reused during motion.
 
-Native glyphs and item textures follow the layer position. They stay opaque until layer opacity reaches zero. The preview uses [GNU Unifont](https://unifoundry.com/unifont/index.html) for native text and placeholders for items and skins.
+Native text follows its layer position. Use baked fonts for text inside an opacity group or path mask. Item sprites and player heads support layer opacity on screens, HUDs and world panels. Choose packaged artwork for partial world clipping or effects requiring pixel access. Unsupported geometry reports the surface and node unless the image requests hiding. The preview uses [GNU Unifont](https://unifoundry.com/unifont/index.html) for native text and placeholders for items and skins.
 
 ### External native fonts
 
@@ -284,7 +285,16 @@ Lower-level integrations can use `Catalog::with_native_fonts` or `Atlas::with_na
 
 ### Packaged images
 
-Create an `Image` from PNG data or RGBA pixels and register it with `Atlas::register_image` or `Atlas::register_image_dense`. Reference it with `ImageRef` in `Paint::Image` for a static image, nine-slice, or precompiled animation. The exporter stores grayscale masks and full-color images in separate PNG strips. It slices images to fit Minecraft's 256-texel glyph limit and promotes image alpha values of 1 to 2. Alpha 1 is reserved for vector carrier texels.
+Index v7 gives standard rectangles their own range beginning at U+F0000 in the UI font. Each character selects a placement, two dimensions from 1, 4, 16, 64 and 256, and one of four coverage levels. The pack exports the requested combinations. `Atlas::glyphs()` reports custom artwork and `GlyphIndex::tiles()` lists standard rectangles. Both consume frame bytes when drawn. Rebuild the ZIP, preview and all participating plugins together after upgrading.
+
+A dialog can move, resize and reorder retained images over prepared content without collecting every intersection as a separate sample. Native objects remain on their client rows. Draws that need to cover a previous row are converted to horizontal strips. A new font, material or precompiled-only crop still needs to be collected.
+
+Runtime images merge adjacent equal colors before encoding. The budget applies to the whole drawing, including static content and dynamic overlays. If it overflows, runtime images can retry at steps of 2, 4 and 8 logical pixels. Text, layout, hit regions and the live dialog exit stay precise. `GlyphStream.downsample` records the largest step used in the output. A step of 1 means full resolution. A frame that still exceeds its limits returns a budget error.
+
+
+Create an `Image` from PNG data or RGBA pixels and register it with `Atlas::register_image` using `PixelRegistration::new(image).dense()` for 3× artwork. Reference it with `ImageRef` in `Paint::Image` for a static image, nine-slice, or precompiled animation. The exporter stores grayscale masks and full-color images in separate PNG strips. It slices images to fit Minecraft's 256-texel glyph limit and promotes image alpha values of 1 to 2. Alpha 1 is reserved for vector carrier texels.
+
+Use `PixelRegistration::new(source).strategy(mode)` at registration to select `Precompile`, `PrecompileAndRetain` or `Runtime` per bitmap or mask. The second mode keeps recipes and samples retained pixels on a miss. The third mode skips image recipes entirely. Runtime sampling averages dense samples with alpha weighting and quantizes coverage to 0, 64, 128, 192 or 255. Layout projects one frame. The compiler collects other cells lazily within the transaction budget.
 
 `Atlas::export` writes the archive and unpacked files under `pack/`. On the next export, the publisher compares obsolete Forma files with the previous archive and removes only unchanged copies. It preserves edited and unrelated files. The CLI uses archive-only publication and leaves any unpacked files alone.
 
@@ -294,15 +304,7 @@ The compiler discovers vector support from the projected drawing operations. Rou
 
 Use `Path` and `PathBuilder` with the painter's `fill_path`, `stroke_path`, or `clip_path` methods. The [SVG parser](../crates/engine/vector/src/svg/mod.rs) accepts supported path and basic shape elements. Vector drawing supports transforms, clipped fills, strokes with joins and dashes, and banded linear and radial gradients.
 
-Use a [painter scope](../crates/engine/model/src/painter/group.rs) to modify vector drawing inside a display list. Commands keep their original order, including text or images between paths.
-
-| Scope | Vector draws | Text, images and other draws |
-| --- | --- | --- |
-| `transform(bounds, transform, ...)` | Use coordinates local to `bounds` and apply the transform | Keep their parent coordinates |
-| `clip_path(bounds, path, rule, ...)` | Clip to a path local to `bounds` | Intersect the parent clip with `bounds` |
-| `opacity(alpha, ...)` | Multiply fill and stroke alpha, including gradient stops | Keep their original opacity |
-
-For a transform or opacity change across all content, apply it to the parent layer. Vector opacity edits reuse an exclusively owned command list. Editing a shared graphic copies its command list while retaining shared paths.
+A [painter scope](../crates/engine/model/src/painter/group.rs) preserves draw order across paths, masks, text and images. Transforms and path clips use local coordinates inside their bounds. Group opacity applies after blending the child draws. A dynamic node owns the entire list, so a redraw may add, remove or nest groups without changing layout or hit targets.
 
 The rasterizer classifies cells from 8 down to 1 logical pixel. It emits solid or coverage tiles and uses half-plane glyphs for edges. The resource pack includes 8,192 half-plane templates across 128 angles and 64 offsets. Each template has four opacity levels.
 

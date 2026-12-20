@@ -113,7 +113,9 @@ For a scoreboard, create one host for the match and share it across players. See
 
 ## Build and install a bundle
 
-From the plugin directory, run `cargo run -- check --full` to validate the registered views. Then choose one packaging command. Both commands build the native libraries and the matching resource pack.
+From the plugin directory, run `cargo run -- check --full` to validate the registered views. The check reports the largest drawing in bytes and the maximum sampling step across views. `Workbench::validate`, `Workbench::validate_with` and `Project::validate` return these values as `(usize, u8)`. A step of 1 means full resolution.
+
+Then choose one packaging command. Both commands build the native libraries and the matching resource pack.
 
 | Deployment | Command | Default directory | Libraries to install |
 | --- | --- | --- | --- |
@@ -126,7 +128,9 @@ The table uses the “Audio panel” project above. For the Demo, `cargo xtask d
 2. Stop Pumpkin. Copy the libraries from that bundle into `plugins/`. Use `.so` on Linux, `.dylib` on macOS and `.dll` on Windows.
 3. Configure [pack delivery](#deliver-the-resource-pack) with the same bundle's `forma.zip`. Start Pumpkin.
 
-`package` embeds the index and hash in the standalone plugin or shared host. Each shared plugin embeds the hash. For file-based development, run `cargo run -- pack --with-index dist/local`. Then `Package::from_dir("dist/local")` loads the matching `asset-lock.json` and `forma.zip.sha1`.
+If you rename or remove a plugin, move its old Forma library out of the destination or choose a clean directory. Packaging reports unexpected Forma libraries and leaves them in place.
+
+`package` embeds the index and hash in the standalone plugin or shared host. Each shared plugin embeds the hash. For file-based development, run `cargo run -- pack --with-index dist/local`. Then `Package::from_dir("dist/local")` checks `forma.zip` against `forma.zip.sha1` and its embedded index digest against `asset-lock.json`. Keep all three files together. Use `Package::new` for a separately supplied index and trusted archive hash.
 
 ## Deliver the resource pack
 

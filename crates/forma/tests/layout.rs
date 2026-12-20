@@ -54,10 +54,10 @@ fn tall_flat_canvases_do_not_alias_hud_materials() {
     let stream = compile(&mut atlas, projection.static_batch().unwrap()).unwrap();
     let hud = Node::<u8>::new("hud").draw(|painter| painter.fill(Rect::new(0, 0, 1, 1), 0xffffff));
     forma_render::CanvasFrame::compile(&Engine::default(), &mut atlas, hud.clone()).unwrap();
-    assert_eq!(atlas.glyphs().len(), 5);
+    assert_eq!(atlas.glyphs().len(), 4);
     assert_eq!(atlas.glyphs()[1].placement, GlyphPlacement::Flat(1034));
     assert_eq!(
-        atlas.glyphs()[4].placement,
+        atlas.index().tiles().next().unwrap().1.placement,
         GlyphPlacement::Hud(MaterialId::try_from(0).unwrap())
     );
     let bytes = atlas.index().encode().unwrap();

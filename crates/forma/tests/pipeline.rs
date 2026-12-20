@@ -46,9 +46,11 @@ fn local_draws_share_one_target_and_keep_paint_order() {
     assert_eq!((items[2].bounds.left, items[2].bounds.top), (5, 3));
     assert!(matches!(items[2].op, DrawOp::TextRun { .. }));
     let stream = compile(&mut Atlas::default(), projection.static_batch().unwrap()).unwrap();
+    // The final spacing shares the last paint run and still reaches the canvas edge.
+    assert_eq!(stream.advance, 26);
     assert_eq!(
         stream.runs.iter().map(|run| run.color).collect::<Vec<_>>(),
-        [1, 2, 3, 0xffffff]
+        [1, 2, 3]
     );
 }
 

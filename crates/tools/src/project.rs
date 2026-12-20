@@ -12,7 +12,7 @@ use std::{
 };
 
 type AtlasBuilder = Box<dyn Fn(Coverage) -> Result<Atlas, Box<dyn Error>>>;
-type Validator = Box<dyn Fn(&GlyphIndex, Coverage) -> Result<usize, Box<dyn Error>>>;
+type Validator = Box<dyn Fn(&GlyphIndex, Coverage) -> Result<(usize, u8), Box<dyn Error>>>;
 type PreviewBuilder<A> = Box<dyn Fn() -> A>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,10 +65,10 @@ where
         self
     }
 
-    /// Check the compiled index and return the largest drawing size in bytes.
+    /// Check the compiled index and return the largest drawing size in bytes and maximum sampling step.
     pub fn validate(
         mut self,
-        check: impl Fn(&GlyphIndex) -> Result<usize, Box<dyn Error>> + 'static,
+        check: impl Fn(&GlyphIndex) -> Result<(usize, u8), Box<dyn Error>> + 'static,
     ) -> Self {
         self.validate = Some(Box::new(move |index, _| check(index)));
         self
@@ -253,7 +253,8 @@ where
 
         let validate = |index: &GlyphIndex| -> Result<(), Box<dyn Error>> {
             if let Some(check) = &self.validate {
-                let largest = check(index, coverage)?;
+                let (largest, step) = check(index, coverage)?;
+                println!("Maximum sampling step:   {step}");
                 println!("Largest drawing JSON:    {largest} bytes");
             }
             Ok(())
@@ -286,7 +287,7 @@ where
             }
             Command::Export => {
                 validate(atlas.index())?;
-                let file = export()?.write(&atlas, self.destination(directory, false)?)?;
+                let file = export()?.write(&mut atlas, self.destination(directory, false)?)?;
                 println!("Offline preview:         {}", file.display());
             }
             Command::Pack | Command::Package => {
@@ -296,7 +297,7 @@ where
                 let mut output = Output::new(&dir);
                 output.with_index = with_index;
                 if with_preview {
-                    output.preview = Some(export()?.document(&atlas)?);
+                    output.preview = Some(export()?);
                 }
                 let libraries = if packaged {
                     let mut plugins = self.plugins.into_iter();
@@ -393,6 +394,37 @@ mod tests {
     }
 
     #[test]
+    fn export_rejects_an_incomplete_archive_before_building_the_player()
+    -> Result<(), Box<dyn Error>> {
+        let out = tempfile::tempdir()?;
+        let dir = out.path();
+        sample_project()
+            .out_dir(dir)
+            .run_args(["pack", "--with-index"])?;
+        let archive = dir.join("forma.zip");
+        let mut bytes = fs::read(&archive)?;
+        // Remove the pack manifest without changing the index marker or ZIP layout.
+        for pos in 0..bytes.len() {
+            if bytes[pos..].starts_with(b"pack.mcmeta") {
+                bytes[pos] = b'x';
+            }
+        }
+        assert_ne!(bytes, fs::read(&archive)?);
+        fs::write(&archive, &bytes)?;
+        let page = dir.join("index.html");
+        fs::write(&page, "preserve me")?;
+        let error = sample_project()
+            .out_dir(dir)
+            .wasm_export(PreviewExport::new(dir.join("missing.toml"), "sample"))
+            .run_args(["export-html"])
+            .unwrap_err();
+        assert!(error.to_string().contains("forma.zip differs"));
+        assert_eq!(fs::read(&archive)?, bytes);
+        assert_eq!(fs::read_to_string(page)?, "preserve me");
+        Ok(())
+    }
+
+    #[test]
     fn pack_cannot_replace_a_plugins_matching_zip() -> Result<(), Box<dyn Error>> {
         let out = tempfile::tempdir()?;
         let project = || {
@@ -401,15 +433,51 @@ mod tests {
                 .plugin(Plugin::new("Cargo.toml", "audio-panel"))
         };
         let zip = out.path().join("forma.zip");
-        project().run_args(["pack"])?;
+        project().run_args(["pack", "--with-index"])?;
+        let (_, hash) = forma_assets::verify::directory(out.path())?;
         let library = out.path().join("libaudio_panel.so");
         fs::write(&library, b"plugin")?;
+        assert!(
+            project()
+                .run_args(["pack"])
+                .unwrap_err()
+                .to_string()
+                .contains("mismatched plugin")
+        );
+        let marker = format!(
+            "forma:bundle/{hash}/indexed/index-{}/",
+            forma_assets::INDEX_VERSION
+        );
+        fs::write(&library, &marker)?;
         project().run_args(["pack"])?;
 
+        let stale = out.path().join("old.dll");
+        fs::write(&stale, &marker)?;
+        assert!(
+            project()
+                .run_args(["pack"])
+                .unwrap_err()
+                .to_string()
+                .contains("unexpected Forma plugin")
+        );
+        assert_eq!(fs::read_to_string(&stale)?, marker);
+        let old = out.path().join("renamed.DLL");
+        fs::write(&stale, b"unrelated")?;
+        for marker in ["forma:runtime/v1/old", "forma:runtime/v2/old"] {
+            fs::write(&old, marker)?;
+            let error = project().run_args(["pack"]).unwrap_err();
+            assert!(error.to_string().contains("renamed.DLL"));
+            assert_eq!(fs::read_to_string(&old)?, marker);
+        }
+        fs::remove_file(old)?;
+        fs::write(&library, marker.replace("/indexed/", "/shared/"))?;
+        assert!(project().run_args(["pack"]).is_err());
+        fs::write(&library, &marker)?;
+        project().run_args(["pack"])?;
         fs::write(&zip, b"different pack")?;
         let error = project().run_args(["pack"]).unwrap_err();
         assert!(error.to_string().contains("package"));
-        assert_eq!(fs::read(&library)?, b"plugin");
+        assert_eq!(fs::read_to_string(&library)?, marker);
         assert_eq!(fs::read(&zip)?, b"different pack");
         Ok(())
     }

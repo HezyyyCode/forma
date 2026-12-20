@@ -283,8 +283,8 @@ fn build_frame<'frame, A: PreviewApp>(
         }
         PreviewSurface::WorldPanel(frame) => {
             let planes = frame.planes();
-            let glyphs = planes.iter().map(|plane| plane.glyphs).sum();
-            let bytes = planes.iter().map(|plane| plane.bytes).sum();
+            let glyphs = planes.iter().map(|plane| plane.stream.glyphs).sum();
+            let bytes = planes.iter().map(|plane| plane.stream.bytes).sum();
             (None, Some(planes), frame.semantics(), glyphs, bytes)
         }
         PreviewSurface::NativeForm(_) => return None,

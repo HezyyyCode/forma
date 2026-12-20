@@ -1,4 +1,4 @@
-use super::{FlatRow, Glyphs, Pen, StampKind, TILE_SIZES, tile_rect};
+use super::{FlatRow, Glyphs, Pen, StampKind, tile_rect};
 use crate::GlyphStyle;
 use forma_assets::{
     CarrierFont, CarrierSurface, Glyph, GlyphPlacement, Ink, MaterialId, RunFont,
@@ -15,21 +15,10 @@ impl Pen<'_, '_> {
         if let Glyphs::Collect(atlas) = &mut self.atlas
             && !self.prepared_vectors.contains(&tag)
         {
-            for alpha in [64_u8, 128, 192] {
-                for width in TILE_SIZES {
-                    for height in TILE_SIZES {
-                        atlas.intern(Glyph {
-                            ink: Ink::Coverage(alpha),
-                            width,
-                            height,
-                            placement: GlyphPlacement::Hud(tag),
-                        })?;
-                    }
-                }
-            }
+            atlas.require_tiles(GlyphPlacement::Hud(tag), forma_assets::TileSet::Full)?;
             self.prepared_vectors.push(tag);
         }
-        self.prepare_tiles(tag)
+        Ok(())
     }
 
     pub(super) fn draw_vector(
@@ -49,7 +38,13 @@ impl Pen<'_, '_> {
         if let Some(metrics) = self.flat_metrics {
             self.emit_flat_vector(&ops, clip, metrics.stride())
         } else {
-            let mat = self.material.unwrap_or(MaterialId::try_from(0)?);
+            let mat = match self.material {
+                Some(id) => id,
+                None => match &mut self.atlas {
+                    Glyphs::Collect(tx) => tx.material(Default::default())?,
+                    Glyphs::Read(index) => index.material(Default::default())?,
+                },
+            };
             if matches!(self.atlas, Glyphs::Collect(_)) {
                 self.prepare_vector_tiles(mat)?;
             }
@@ -147,7 +142,7 @@ impl Pen<'_, '_> {
                             Glyphs::Collect(transaction) => transaction.intern_measured(glyph)?,
                             Glyphs::Read(index) => index.measure(&glyph)?,
                         };
-                        self.output.flat_rows.push(FlatRow {
+                        self.output.vector_row(FlatRow {
                             row,
                             left: tile.left,
                             right: tile.right(),
@@ -179,7 +174,7 @@ impl Pen<'_, '_> {
                             size,
                             variant,
                         });
-                        self.output.flat_rows.push(FlatRow {
+                        self.output.vector_row(FlatRow {
                             row,
                             left: rect.left,
                             right: rect.right(),
@@ -240,7 +235,7 @@ impl Pen<'_, '_> {
                                 }
                                 Glyphs::Read(index) => index.measure(&glyph)?,
                             };
-                            self.output.flat_rows.push(FlatRow {
+                            self.output.vector_row(FlatRow {
                                 row,
                                 left: px,
                                 right: px + 1,
@@ -258,5 +253,24 @@ impl Pen<'_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+impl super::Output<'_> {
+    fn vector_row(&mut self, row: FlatRow) {
+        if let Some(trace) = &mut self.trace {
+            trace.push(super::Stamp {
+                hide_unsupported: false,
+                anchor: self.anchor,
+                left: row.left,
+                top: row.top,
+                kind: row.kind.clone(),
+                advance: row.advance,
+                color: row.color,
+                font: row.font,
+                style: row.style,
+            });
+        }
+        self.flat_rows.push(row);
     }
 }

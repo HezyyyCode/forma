@@ -54,3 +54,11 @@ bool formaValue(int id, out vec4 box, out vec4 ink, out vec3 params) {
     }
     return true;
 }
+
+vec4 formaObject(int id, out vec2 size) {
+    size = vec2(0.0);
+    switch (id) {
+        @WINDOWS@
+        default: return vec4(0.0);
+    }
+}

@@ -171,9 +171,8 @@ impl<Action> CanvasFrame<Action> {
         self.modal = plan.modal().map(|m| m.key.clone());
         self.targets = crate::bindings::Targets::shared(plan.targets(&mut self.semantics)?);
         self.order = Self::order(&self.targets.hits);
-        let (stream, quality) = plan.stream(index, Some(&self.stream))?;
+        let stream = plan.stream(index, Some(&self.stream))?;
         self.stream = Arc::new(stream);
-        self.quality = quality;
         Ok(())
     }
 }

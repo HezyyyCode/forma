@@ -34,7 +34,11 @@ impl Ui {
             item.named(label).draw(|p| {
                 if let Some(symbol) = icon {
                     let x = if width == 46 { 14 } else { 16 };
-                    p.sprite(Rect::new(x, 14, 18, 18), symbol, ink);
+                    p.image(
+                        Rect::new(x, 14, 18, 18),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(symbol, 18, 18))
+                            .tint(ink),
+                    );
                 }
                 if width > 46 {
                     let pad = if icon.is_some() { 28 } else { 0 };
@@ -242,14 +246,18 @@ impl Ui {
                             self.theme.color(Color::SurfaceRaised)
                         },
                     );
-                    p.sprite(
+                    p.image(
                         Rect::new(65, 26, 18, 18),
-                        ["drop", "compass", "layers"][index],
-                        if picked && active {
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                            ["drop", "compass", "layers"][index],
+                            18,
+                            18,
+                        ))
+                        .tint(if picked && active {
                             self.theme.color(Color::Accent)
                         } else {
                             ink
-                        },
+                        }),
                     );
                     p.text(Rect::new(0, 65, 148, 24), label, ink, typeface(16, 640));
                 });
@@ -276,10 +284,12 @@ impl Ui {
                     if picked && mode == 0 {
                         p.rounded(Rect::new(29, 15, 10, 10), 4, frame);
                     } else if picked {
-                        p.sprite(
+                        p.image(
                             Rect::new(25, 11, 18, 18),
-                            "check",
-                            self.theme.color(Color::OnAccent),
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                                "check", 18, 18,
+                            ))
+                            .tint(self.theme.color(Color::OnAccent)),
                         );
                     }
                     p.text(

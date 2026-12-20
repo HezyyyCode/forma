@@ -53,15 +53,16 @@ impl Plugin {
         self.spec.features = features.into_iter().map(Into::into).collect();
         self
     }
-    fn is_published_in(&self, dir: &Path) -> bool {
+    fn published_in(&self, dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
         let target = &self.spec.target;
         [
             format!("lib{target}.so"),
             format!("lib{target}.dylib"),
             format!("{target}.dll"),
         ]
-        .iter()
-        .any(|name| dir.join(name).is_file())
+        .map(|name| dir.join(name))
+        .into_iter()
+        .filter(|path| path.is_file())
     }
 
     fn builtin_host() -> Self {
@@ -93,6 +94,18 @@ impl Plugin {
         )?;
         command
             .env("FORMA_BUNDLED", "1")
+            .env(
+                "FORMA_BUNDLE_ROLE",
+                if matches!(role, Role::Shared) {
+                    "shared"
+                } else {
+                    "indexed"
+                },
+            )
+            .env(
+                "FORMA_INDEX_VERSION",
+                forma_assets::INDEX_VERSION.to_string(),
+            )
             .env("FORMA_PACK_SHA1", hash.to_string());
         if let Role::Indexed(index) = role {
             command.env("FORMA_INDEX", index);
@@ -211,6 +224,7 @@ impl Bundle {
             .chain(self.plugins.into_iter().map(|p| (p, plugin_role)))
         {
             let library = plugin.build(role, release.hash(), Some(host_target_dir))?;
+            forma_assets::verify::plugin(&library, release.hash(), matches!(role, Role::Shared))?;
             let filename = library.file_name().ok_or("missing plugin filename")?;
             let destination = dir.join(filename);
             if !published.insert(destination.clone()) {
@@ -220,6 +234,7 @@ impl Bundle {
                 release.copy(Path::new(filename), &library)?;
             }
         }
+        forma_assets::verify::check_plugins(dir, |p| published.contains(p))?;
         let hash = release.publish()?;
         for library in published {
             println!(
@@ -240,7 +255,7 @@ pub(super) enum Libraries<'a> {
 /// Files that must be published together, whether or not a native library is built.
 pub(super) struct Output<'a> {
     dir: &'a Path,
-    pub preview: Option<String>,
+    pub preview: Option<&'a crate::PreviewExport>,
     pub with_index: bool,
 }
 
@@ -253,16 +268,46 @@ impl<'a> Output<'a> {
         }
     }
 
-    fn stage<'atlas>(self, prepared: PreparedPack<'atlas>) -> io::Result<StagedPack<'atlas>> {
+    fn stage<'atlas>(
+        self,
+        prepared: PreparedPack<'atlas>,
+    ) -> Result<StagedPack<'atlas>, Box<dyn Error>> {
+        use forma_preview::PreviewBundle;
+        let preview = if let Some(export) = self.preview {
+            let bytes = PreviewBundle::prepared(&prepared)?;
+            let html = export.document(&bytes)?;
+            PreviewBundle::verify_html(&html, prepared.index_bytes(), Some(&bytes))?;
+            Some(html)
+        } else {
+            let path = self.dir.join("index.html");
+            if path.is_file() {
+                let html = fs::read_to_string(path)?;
+                if html.contains(r#"id="resources""#)
+                    || html.contains("data-module=\"data:application/wasm")
+                {
+                    PreviewBundle::verify_html(
+                        &html,
+                        prepared.index_bytes(),
+                        Some(&PreviewBundle::prepared(&prepared)?),
+                    )
+                    .map_err(|e| {
+                        io::Error::other(format!(
+                            "invalid or stale preview, rebuild with --with-preview: {e}"
+                        ))
+                    })?;
+                }
+            }
+            None
+        };
         // Keep previously requested runtime files in sync when refreshing the ZIP.
         let indexed =
-            self.dir.join("asset-lock.json").is_file() && self.dir.join("forma.zip.sha1").is_file();
+            self.dir.join("asset-lock.json").is_file() || self.dir.join("forma.zip.sha1").is_file();
         let mut release = if self.with_index || indexed {
             prepared.stage_hud_archive(self.dir)?
         } else {
             prepared.stage_client_archive(self.dir)?
         };
-        if let Some(html) = self.preview {
+        if let Some(html) = preview {
             release.write(Path::new("index.html"), html)?;
         }
         Ok(release)
@@ -283,13 +328,33 @@ impl<'a> Output<'a> {
             Libraries::Build(bundle) => bundle.build(prepared, self)?,
             Libraries::Keep(plugins) => {
                 let release = self.stage(prepared)?;
-                if plugins.iter().any(|plugin| plugin.is_published_in(dir))
-                    && !release.matches_existing_archive()?
-                {
+                let published = plugins
+                    .iter()
+                    .flat_map(|plugin| plugin.published_in(dir))
+                    .collect::<Vec<_>>();
+                if !published.is_empty() && !release.matches_existing_archive()? {
                     return Err(format!(
                         "a plugin in {} needs its matching forma.zip, run `package` or choose a separate directory for `pack`",
                         dir.display()
                     ).into());
+                }
+                let hosts = Plugin::builtin_host().published_in(dir).collect::<Vec<_>>();
+                let shared = !hosts.is_empty();
+                forma_assets::verify::check_plugins(dir, |p| {
+                    published.iter().chain(&hosts).any(|x| x == p)
+                })?;
+                if (shared || !published.is_empty())
+                    && plugins.iter().any(|p| p.published_in(dir).next().is_none())
+                    || shared && published.is_empty()
+                    || !shared && !published.is_empty() && plugins.len() > 1
+                {
+                    return Err("incomplete plugin bundle, rebuild with `package`".into());
+                }
+                for library in hosts {
+                    forma_assets::verify::plugin(&library, release.hash(), false)?;
+                }
+                for library in published {
+                    forma_assets::verify::plugin(&library, release.hash(), shared)?;
                 }
                 release.publish()?
             }
@@ -317,7 +382,11 @@ pub(super) fn validate_index(
     validate: impl FnOnce(&GlyphIndex) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let decoded = GlyphIndex::decode(bytes)?;
-    println!("Atlas glyphs:            {glyphs}");
+    println!(
+        "Atlas glyphs:            {glyphs} / {}",
+        forma_assets::LIMIT
+    );
+    println!("Standard tiles:          {}", decoded.tiles().len());
     println!("Runtime index:           {} bytes", bytes.len());
     validate(&decoded)
 }

@@ -5,14 +5,9 @@ use forma_model::{
     TextSpan, View,
 };
 
-/// Display an inventory sprite or a player head.
-pub fn icon<'a, M: 'static>(asset: NativeAsset) -> View<'a, M> {
-    crate::image(asset)
-}
-
 /// A head with its outer skin layer.
 pub fn avatar<'a, M: 'static>(profile: &PlayerProfile) -> View<'a, M> {
-    icon(NativeAsset::PlayerHead {
+    crate::image(NativeAsset::PlayerHead {
         profile: profile.clone(),
         hat: true,
     })
@@ -51,7 +46,11 @@ pub fn stack_count<'a, M: 'static>(count: u16) -> View<'a, M> {
     })
 }
 /// Place any content and badge on one interactive surface.
-pub fn slot<'a, M: 'static>(content: View<'a, M>, badge: View<'a, M>) -> View<'a, M> {
+pub fn slot<'a, M: 'static>(
+    content: View<'a, M>,
+    badge: impl Into<Option<View<'a, M>>>,
+) -> View<'a, M> {
+    let badge = badge.into();
     View::compose(move |ctx| {
         let border = if ctx.control.selected {
             Color::Accent
@@ -70,11 +69,15 @@ pub fn slot<'a, M: 'static>(content: View<'a, M>, badge: View<'a, M>) -> View<'a
             _ => Align::Center,
         };
         let [dx, dy] = cfg.badge_offset;
+        let mut content = ctx.child(0, content)?;
+        if content.style.width == Size::Auto && content.style.height == Size::Auto {
+            content = content.size(cfg.content_size, cfg.content_size);
+        }
         let inner = Node::stack(ctx.id.part("content").to_string())
             .size(Size::Percent(100), Size::Percent(100))
             .align(Align::Center)
             .justify(Align::Center)
-            .child(ctx.child(0, content.size(cfg.content_size, cfg.content_size))?);
+            .child(content);
         let mut node = ctx
             .node()
             .styled(ctx.theme.surface(Color::Control))
@@ -85,8 +88,14 @@ pub fn slot<'a, M: 'static>(content: View<'a, M>, badge: View<'a, M>) -> View<'a
             .align(align(x))
             .justify(align(y))
             .border(1, ctx.theme.rgba(border, 255))
-            .child(inner)
-            .child(label.child(1, badge.position(forma_model::Position::Relative(dx, dy)))?);
+            .child(inner);
+        if let Some(badge) = badge {
+            let mut badge = label.child(1, badge)?;
+            if badge.style.position == forma_model::Position::Flow {
+                badge = badge.position(forma_model::Position::Relative(dx, dy));
+            }
+            node = node.child(badge);
+        }
         if let Some(r) = cfg.radius {
             node = node.rounded(r)
         }

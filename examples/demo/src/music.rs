@@ -234,8 +234,16 @@ impl Player {
             .paint(crate::art::hud_shade())
             .draw(|p| {
                 let wave = Rect::new(17, 22, 32, 32);
-                p.sprite(hud::shadow(wave), "wave", hud::SHADOW);
-                p.sprite(wave, "wave", hud::INK);
+                p.image(
+                    hud::shadow(wave),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("wave", 32, 32))
+                        .tint(hud::SHADOW),
+                );
+                p.image(
+                    wave,
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("wave", 32, 32))
+                        .tint(hud::INK),
+                );
                 hud::label(
                     p,
                     Rect::new(60, 15, 148, 19),

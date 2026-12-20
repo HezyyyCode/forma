@@ -2,7 +2,7 @@
 mod codec;
 
 use crate::PreviewError;
-use forma_assets::{Atlas, DENSITY, Glyph, GlyphIndex, GlyphPlacement, Ink};
+use forma_assets::{Atlas, Glyph, GlyphIndex, GlyphPlacement, Ink};
 use forma_model::EngineError;
 use std::sync::Arc;
 
@@ -51,6 +51,7 @@ pub(crate) struct Texture {
 pub struct PreviewBundle {
     index: Arc<GlyphIndex>,
     textures: Vec<Texture>,
+    tiles: std::collections::BTreeMap<usize, Texture>,
 }
 
 impl PreviewBundle {
@@ -62,12 +63,21 @@ impl PreviewBundle {
     /// uncompressed records exceed the decoder's 128 MiB limit.
     pub fn encode(atlas: &Atlas) -> Result<Vec<u8>, EngineError> {
         let index = atlas.index().encode()?;
+        Self::encode_index(atlas, &index)
+    }
+    /// Encode a staged pack without serializing its index a second time.
+    /// # Errors
+    /// Reports bundle size or compression errors.
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
+    pub fn prepared(pack: &forma_assets::PreparedPack<'_>) -> Result<Vec<u8>, EngineError> {
+        Self::encode_index(pack.atlas(), pack.index_bytes())
+    }
+    fn encode_index(atlas: &Atlas, index: &[u8]) -> Result<Vec<u8>, EngineError> {
         let mut encoder = codec::Encoder::new();
         let len = u32::try_from(index.len())
             .map_err(|_| EngineError::Unavailable("preview index size overflow"))?;
         encoder.write(&len.to_le_bytes())?;
-        encoder.write(&index)?;
-        drop(index);
+        encoder.write(index)?;
         let mut fill = Vec::new();
         for glyph in atlas.glyphs() {
             let density = atlas.density(glyph);
@@ -107,7 +117,7 @@ impl PreviewBundle {
                 }
                 Ink::Solid => Pixels::Uniform(255),
                 Ink::Coverage(value) => Pixels::Uniform(*value),
-                Ink::Sprite(_) | Ink::Hit | Ink::RoundEdge { .. } => {
+                Ink::Hit | Ink::RoundEdge { .. } => {
                     Pixels::Owned(atlas.texture(glyph).into_owned().into_boxed_slice())
                 }
             };
@@ -121,9 +131,35 @@ impl PreviewBundle {
                 pixels,
             });
         }
-        Ok(Self { index, textures })
+        Self::with_tiles(index, textures)
     }
 
+    fn with_tiles(index: Arc<GlyphIndex>, textures: Vec<Texture>) -> Result<Self, PreviewError> {
+        let tiles = index
+            .tiles()
+            .map(|(c, g)| {
+                Ok((
+                    (u32::from(c) - forma_assets::GLYPH_START) as usize,
+                    Texture {
+                        width: g.width,
+                        height: g.height,
+                        placement: g.placement,
+                        density: 1,
+                        rgba: false,
+                        advance: i32::from(g.width) + 1,
+                        pixels: Pixels::Uniform(
+                            uniform(&g.ink).ok_or(PreviewError::InvalidBundle)?,
+                        ),
+                    },
+                ))
+            })
+            .collect::<Result<_, PreviewError>>()?;
+        Ok(Self {
+            index,
+            textures,
+            tiles,
+        })
+    }
     /// Load a compressed bundle without retaining the raw archive.
     ///
     /// # Errors
@@ -131,8 +167,56 @@ impl PreviewBundle {
     /// Rejects malformed records, trailing input and streams above 128 MiB
     /// of uncompressed data.
     pub fn decode(bundle: &[u8]) -> Result<Self, PreviewError> {
+        Self::decode_checked(bundle, None)
+    }
+
+    /// Verify an offline document against its pack and, when available,
+    /// the exact texture stream generated from the same atlas.
+    /// # Errors
+    /// Rejects damaged offline pages, missing or duplicate resources and stale indexes.
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
+    pub fn verify_html(
+        html: &str,
+        index: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<(), PreviewError> {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        let (page, footer) = html
+            .rfind("<!--")
+            .map(|pos| html.split_at(pos))
+            .ok_or(PreviewError::InvalidBundle)?;
+        if !page.contains(r#"id="wasm" data-module="data:application/wasm;base64,"#)
+            || !page.contains("await wasm_bindgen(")
+            || footer != page_footer(page)
+        {
+            return Err(PreviewError::InvalidBundle);
+        }
+        let mut parts = page.split(r#"id="resources">"#);
+        parts.next();
+        let encoded = parts
+            .next()
+            .and_then(|s| s.split_once('<'))
+            .ok_or(PreviewError::InvalidBundle)?
+            .0;
+        if parts.next().is_some() {
+            return Err(PreviewError::InvalidBundle);
+        }
+        let bytes = BASE64_STANDARD
+            .decode(encoded)
+            .map_err(|_| PreviewError::InvalidBundle)?;
+        if expected.is_some_and(|want| want != bytes) {
+            return Err(PreviewError::InvalidBundle);
+        }
+        Self::decode_checked(&bytes, Some(index)).map(drop)
+    }
+    fn decode_checked(bundle: &[u8], expected: Option<&[u8]>) -> Result<Self, PreviewError> {
         let mut decoder = codec::Decoder::new(bundle);
-        let index = Arc::new(GlyphIndex::decode(&decoder.index()?)?);
+        let raw = decoder.index()?;
+        if expected.is_some_and(|want| want != raw) {
+            return Err(PreviewError::InvalidBundle);
+        }
+        let index = Arc::new(GlyphIndex::decode(&raw)?);
+        drop(raw);
         let mut scratch = Vec::new();
         let ordered = index.ordered();
         let mut textures = Vec::with_capacity(ordered.len());
@@ -142,20 +226,21 @@ impl PreviewBundle {
             let [flags] = tag;
             let is_rgba = (flags & 0x80) != 0;
             let density = u16::from(flags & 0x7f);
-            if !matches!(density, 1 | DENSITY) {
+            if density != glyph.density() || is_rgba != glyph.ink.is_rgba() {
                 return Err(PreviewError::InvalidBundle);
             }
             let size = stored_size(glyph, density, is_rgba);
             let storage = if density == 1 && !is_rgba && uniform(&glyph.ink).is_some() {
-                // Preserve the actual payload even for a nonuniform external texture.
                 scratch.resize(size, 0);
                 decoder.fill(&mut scratch)?;
                 let logical = usize::from(glyph.width) * usize::from(glyph.height);
-                if scratch[..logical].iter().all(|&value| value == scratch[0]) {
-                    Pixels::Uniform(scratch[0])
-                } else {
-                    Pixels::Owned(std::mem::take(&mut scratch).into_boxed_slice())
+                let value = uniform(&glyph.ink).ok_or(PreviewError::InvalidBundle)?;
+                if !scratch[..logical].iter().all(|&v| v == value)
+                    || scratch[logical..].iter().any(|&v| v != 0)
+                {
+                    return Err(PreviewError::InvalidBundle);
                 }
+                Pixels::Uniform(value)
             } else {
                 let mut pixels = vec![0; size].into_boxed_slice();
                 decoder.fill(&mut pixels)?;
@@ -172,7 +257,7 @@ impl PreviewBundle {
             });
         }
         decoder.finish()?;
-        Ok(Self { index, textures })
+        Self::with_tiles(index, textures)
     }
 
     /// Borrow the glyph and text index used to render this bundle.
@@ -181,7 +266,10 @@ impl PreviewBundle {
     }
 
     pub(crate) fn texture(&self, index: usize) -> Option<(&Texture, Samples<'_>)> {
-        let entry = self.textures.get(index)?;
+        let entry = self
+            .textures
+            .get(index)
+            .or_else(|| self.tiles.get(&index))?;
         let bytes = match &entry.pixels {
             Pixels::Shared(data) => data.as_ref(),
             Pixels::Owned(data) => data.as_ref(),
@@ -196,6 +284,17 @@ impl PreviewBundle {
             },
         ))
     }
+}
+
+#[cfg(all(
+    any(feature = "build", feature = "server"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn page_footer(page: &str) -> String {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use sha1::{Digest, Sha1};
+    let checksum = BASE64_STANDARD.encode(Sha1::digest(page.as_bytes()));
+    format!("<!--forma-page:{checksum}-->")
 }
 
 #[cfg(test)]
@@ -284,6 +383,57 @@ mod tests {
         let mut trailing = encoded;
         trailing.extend_from_slice(&[0xde, 0xad]);
         assert!(PreviewBundle::decode(&trailing).is_err());
+    }
+
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
+    #[test]
+    fn release_checks_the_entire_texture_stream() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        let mut a = Atlas::default();
+        a.intern(Glyph {
+            ink: Ink::Rgba(Arc::from([20, 30, 40, 255])),
+            width: 1,
+            height: 1,
+            placement: GlyphPlacement::Flat(0),
+        })
+        .unwrap();
+        let expected = PreviewBundle::encode(&a).unwrap();
+        let index = a.index().encode().unwrap();
+        let mut raw = miniz_oxide::inflate::decompress_to_vec(&expected).unwrap();
+        let html = |b: &[u8]| {
+            let page = format!(
+                r#"<script id="resources">{}</script><script id="wasm" data-module="data:application/wasm;base64,AGFzbQEAAAA="></script><script>await wasm_bindgen()</script>"#,
+                BASE64_STANDARD.encode(b)
+            );
+            format!("{page}{}", super::page_footer(&page))
+        };
+        let verify = |b: &[u8]| {
+            PreviewBundle::verify_html(
+                &html(&miniz_oxide::deflate::compress_to_vec(b, 6)),
+                &index,
+                None,
+            )
+        };
+        let page = html(&expected);
+        PreviewBundle::verify_html(&page, &index, Some(&expected)).unwrap();
+        assert!(
+            PreviewBundle::verify_html(page.split_once("<!--").unwrap().0, &index, None).is_err()
+        );
+        for broken in ["AGFzbQEAAAA", "await wasm_bindgen(", "id=\"wasm\""] {
+            assert!(PreviewBundle::verify_html(&page.replace(broken, ""), &index, None).is_err());
+        }
+        let end = 4 + index.len();
+        assert!(verify(&raw[..end]).is_err());
+        raw[end + 1] ^= 1;
+        let changed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
+        assert!(PreviewBundle::verify_html(&html(&changed), &index, Some(&expected)).is_err());
+        for tag in [1, 0x83, 0] {
+            raw[end] = tag;
+            assert!(verify(&raw).is_err());
+        }
+        raw[end] = 0x81;
+        raw.push(0);
+        assert!(verify(&raw).is_err());
     }
 
     #[test]

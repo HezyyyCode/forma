@@ -39,8 +39,18 @@ impl Pen {
         Rect::new(left, top, width, height)
     }
 
-    fn asset(&mut self, color: u32, world: Option<(Rect, u8, u8)>) -> positioning::ObjectQuad {
-        if let Some((mut bounds, angle, alpha)) = world {
+    fn asset(
+        &mut self,
+        color: u32,
+        templates: &[positioning::ObjectTemplate],
+        world: Option<forma_render::WorldImage>,
+    ) -> positioning::ObjectQuad {
+        if let Some(forma_render::WorldImage {
+            mut bounds,
+            angle,
+            alpha,
+        }) = world
+        {
             bounds.left += ((f64::from(self.x) + f64::from(self.fraction) / 65536.)
                 * f64::from(bounds.width)
                 / 8.)
@@ -53,7 +63,7 @@ impl Pen {
                 alpha,
             };
         }
-        if let Some(mut quad) = positioning::ObjectQuad::decode(self.x, color) {
+        if let Some(mut quad) = positioning::ObjectQuad::decode_with(self.x, color, templates) {
             let [ax, ay] = self.anchor.axes();
             for rect in [&mut quad.bounds, &mut quad.visible] {
                 rect.left += (self.canvas.width - 960) * (ax + 1) / 2;
@@ -269,6 +279,7 @@ impl Target<'_> {
         &mut self,
         bundle: &PreviewBundle,
         stream: &GlyphStream,
+        world: Option<forma_render::WorldImage>,
         canvas: Rect,
         line_stride: u16,
         options: RasterOptions,
@@ -290,11 +301,18 @@ impl Target<'_> {
             pen.anchor = run.anchor;
             let text = match &run.content {
                 RunContent::AtlasSprite { atlas, sprite } => {
-                    self.sprite(pen.asset(run.color, stream.world_image), atlas, sprite);
+                    self.sprite(
+                        pen.asset(run.color, bundle.index().object_templates(), world),
+                        atlas,
+                        sprite,
+                    );
                     continue;
                 }
                 RunContent::PlayerHead { hat, .. } => {
-                    self.head(pen.asset(run.color, stream.world_image), *hat);
+                    self.head(
+                        pen.asset(run.color, bundle.index().object_templates(), world),
+                        *hat,
+                    );
                     continue;
                 }
                 RunContent::Text(text) => text,

@@ -16,30 +16,21 @@ impl Engine<'_> {
         &self,
         target: &StaticLayerRef,
         root: Node<Infallible>,
+        catalog: &dyn forma_model::PixelCatalog,
     ) -> Result<StaticLayer, EngineError> {
-        use forma_model::{Capabilities, ImageSource, Paint};
+        use forma_model::{Capabilities, Paint};
         target.validate()?;
+        root.check_images(Some(catalog))?;
         Capabilities::STATIC_LAYER.validate(&root)?;
-        let dynamic = |paint: &Paint| {
-            matches!(
-                paint,
-                Paint::StaticLayer(_)
-                    | Paint::Image {
-                        source: ImageSource::Animated { .. },
-                        ..
-                    }
-            )
-        };
+        let nested = |paint: &Paint| matches!(paint, Paint::StaticLayer(_));
         let mut stack = vec![&root];
         while let Some(node) = stack.pop() {
-            if node.transition.is_some()
+            if node.image_sources().any(|src| src.animation().is_some())
+                || node.transition.is_some()
                 || node.layer.is_some()
-                || node.paint.as_ref().is_some_and(dynamic)
-                || node
-                    .draws
-                    .iter()
-                    .chain(&node.foregrounds)
-                    .any(|draw| dynamic(&draw.paint))
+                || node.skin.is_some()
+                || node.paint.as_ref().is_some_and(nested)
+                || node.local_draws().any(|draw| nested(&draw.paint))
             {
                 return Err(EngineError::Layout(format!(
                     "static layer '{}' contains dynamic or nested content at '{}'",
@@ -53,7 +44,7 @@ impl Engine<'_> {
             Resolved::from(root).tree(),
             Profile::new(target.width, target.height),
         )?;
-        if !scene.layers.is_empty()
+        if scene.display_list.iter().any(|item| item.scope.is_some())
             || !scene.targets.is_empty()
             || !scene.preload.is_empty()
             || !scene.scroll_regions.is_empty()
@@ -65,13 +56,11 @@ impl Engine<'_> {
         }
         let mut items = scene.display_list;
         for item in &mut items {
+            item.prepare_image(true, &scene.layout.boxes[item.node].key, "static layer")?;
             item.node = 0;
             item.local_clip = false;
         }
-        Ok(StaticLayer {
-            width: target.width,
-            height: target.height,
-            items: items.into(),
-        })
+        items.retain(|i| i.bounds.intersect(i.clip).is_some());
+        StaticLayer::bake(target, items)
     }
 }

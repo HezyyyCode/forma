@@ -2,12 +2,12 @@
 use crate::{
     CanvasFrame, CustomLayout, HudPlacement, NativeDialogFrame, NativeDialogSpec, WorldPanelFrame,
 };
-use forma_assets::{Atlas, DENSITY, Image, Mask, VectorSupport};
+use forma_assets::{Atlas, Image, Mask, PixelRegistration, VectorSupport};
 use forma_layout::{Engine, FontBook};
 use forma_model::{EngineError, ImageRef, Node, Profile, Resolved};
 use std::{collections::BTreeMap, convert::Infallible};
 
-/// Register all masks and dense textures before compiling the first view.
+/// Collect resources and compile views until the catalog is sealed.
 pub struct Catalog {
     atlas: Atlas,
     fonts: FontBook,
@@ -43,6 +43,10 @@ impl Catalog {
     pub fn assets(&mut self) -> &mut Atlas {
         &mut self.atlas
     }
+    /// Set the budget for extra animation recipes per transaction.
+    pub fn set_image_frame_budget(&mut self, limit: usize) {
+        self.atlas.set_image_frame_budget(limit);
+    }
     /// Associate a custom layout implementation with its declaration name.
     pub fn layout(
         &mut self,
@@ -52,7 +56,7 @@ impl Catalog {
         self.layouts.insert(name, layout);
         self
     }
-    /// Register an alpha mask and return its qualified name.
+    /// Register an alpha mask and return its typed reference.
     ///
     /// # Errors
     ///
@@ -61,97 +65,20 @@ impl Catalog {
         &mut self,
         namespace: &str,
         key: &str,
-        mask: Mask,
-    ) -> Result<String, EngineError> {
+        mask: impl Into<PixelRegistration<Mask>>,
+    ) -> Result<forma_model::SpriteRef, EngineError> {
         let name = qualified_name(namespace, key)?;
-        self.atlas.register(name.clone(), mask)?;
-        Ok(name)
+        self.atlas.register_mask(name, mask)
     }
-    /// Register a high-density mask before compiling views and return its qualified name.
-    ///
+    /// Register a bitmap matching its logical declaration.
     /// # Errors
-    ///
-    /// Rejects invalid names, late registration or invalid texture measurements.
-    pub fn texture(
-        &mut self,
-        namespace: &str,
-        key: &str,
-        mask: Mask,
-    ) -> Result<String, EngineError> {
-        let name = qualified_name(namespace, key)?;
-        self.atlas.register_texture(name.clone(), mask)?;
-        Ok(name)
-    }
-    /// Register a bitmap matching an image reference.
-    ///
-    /// # Errors
-    ///
-    /// Rejects dimension mismatches, duplicate names and a sealed atlas.
-    pub fn image(&mut self, target: &ImageRef, image: Image) -> Result<(), EngineError> {
-        if image.width != target.width || image.height != target.height {
-            return Err(EngineError::Layout(format!(
-                "image {} dimensions {}x{} do not match {}x{}",
-                target.name, image.width, image.height, target.width, target.height
-            )));
-        }
-        self.atlas.register_image(target.name.to_string(), image)
-    }
-    /// Decode a PNG and register it at logical resolution.
-    ///
-    /// # Errors
-    ///
-    /// Propagates decoding and [`Self::image`] registration failures.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn image_png(&mut self, target: &ImageRef, png_bytes: &[u8]) -> Result<(), EngineError> {
-        let image = Image::from_png(png_bytes)?;
-        self.image(target, image)
-    }
-    /// Register a bitmap sampled at the pack's high density.
-    ///
-    /// # Errors
-    ///
-    /// Rejects mismatched physical dimensions, duplicate names and a sealed atlas.
-    pub fn image_dense(&mut self, target: &ImageRef, image: Image) -> Result<(), EngineError> {
-        if image.width != target.width * DENSITY || image.height != target.height * DENSITY {
-            return Err(EngineError::Layout(format!(
-                "dense image {} dimensions {}x{} do not match {}x{}",
-                target.name,
-                image.width,
-                image.height,
-                target.width * DENSITY,
-                target.height * DENSITY
-            )));
-        }
-        self.atlas
-            .register_image_dense(target.name.to_string(), image)
-    }
-    /// Decode and register a high-density PNG.
-    ///
-    /// # Errors
-    ///
-    /// Propagates decoding and [`Self::image_dense`] registration failures.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn image_dense_png(
+    /// Rejects invalid dimensions or duplicate resources.
+    pub fn image(
         &mut self,
         target: &ImageRef,
-        png_bytes: &[u8],
+        image: impl Into<PixelRegistration<Image>>,
     ) -> Result<(), EngineError> {
-        let image = Image::from_png(png_bytes)?;
-        self.image_dense(target, image)
-    }
-    /// Apply an alpha mask and register the resulting image.
-    ///
-    /// # Errors
-    ///
-    /// Reports differing dimensions, invalid pixel data or registration failures.
-    pub fn image_masked(
-        &mut self,
-        target: &ImageRef,
-        image: &Image,
-        mask: &Mask,
-    ) -> Result<(), EngineError> {
-        let masked = image.masked(mask)?;
-        self.image(target, masked)
+        self.atlas.register_image(target, image)
     }
     /// Enable vector carriers for the selected presentation modes.
     ///
@@ -172,7 +99,10 @@ impl Catalog {
         target: &forma_model::StaticLayerRef,
         root: Node<Infallible>,
     ) -> Result<(), EngineError> {
-        let layer = self.views().engine.compile_layer(target, root)?;
+        let views = self.views();
+        let layer = views
+            .engine
+            .compile_layer(target, root, views.atlas.index())?;
         self.atlas.register_layer(target, layer)
     }
 

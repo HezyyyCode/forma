@@ -13,7 +13,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileO
 mod hud;
 
 const FONT: &str = "assets/forma/font/ui.json";
-const LAYER_DIGEST: &str = "forma.layers.sha1";
+const INDEX_DIGEST: &str = "forma.index.sha1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
@@ -35,6 +35,10 @@ impl<'a> PreparedPack<'a> {
         &self.index
     }
 
+    /// Borrow the immutable atlas that supplied these bytes.
+    pub fn atlas(&self) -> &Atlas {
+        self.atlas
+    }
     /// Stage the HUD archive using the prepared index.
     ///
     /// # Errors
@@ -154,7 +158,9 @@ impl StagedPack<'_> {
                 continue;
             };
             if !entry.is_file()
-                || !(name.starts_with("assets/forma") || name == Path::new(LAYER_DIGEST))
+                || !(name.starts_with("assets/forma")
+                    || name == Path::new(INDEX_DIGEST)
+                    || name == Path::new("forma.layers.sha1"))
                 || !name
                     .components()
                     .all(|part| matches!(part, Component::Normal(_)))
@@ -298,6 +304,12 @@ impl Atlas {
                     glyph.ink.is_rgba(),
                 ))
                 .or_insert_with(Vec::new)
+                .push((code, glyph));
+        }
+        for (code, glyph) in self.index().tiles() {
+            bands
+                .entry((glyph.texture_height(), glyph.ascent(), 1, false))
+                .or_default()
                 .push((code, glyph));
         }
         let mut strips = Vec::new();
@@ -445,9 +457,7 @@ impl<'a> PreparedPack<'a> {
         let mut file = fs::File::create_new(&archive_path)?;
         let mut archive = ZipWriter::new(BufWriter::new(&mut file));
         // Release the encoded index before allocating texture and vector buffers.
-        let layer_digest = (!atlas.index().layers().is_empty()
-            || atlas.index().native_fonts().source().is_some())
-        .then(|| PackHash(Sha1::digest(&index).into()));
+        let index_digest = PackHash(Sha1::digest(&index).into());
         let mut files = BTreeMap::new();
         if output != Output::ClientArchive {
             let index_path = staging.path().join("asset-lock.json");
@@ -570,11 +580,12 @@ impl<'a> PreparedPack<'a> {
                         .map_err(|err| io::Error::other(err.to_string()))?;
                     let ascent = crate::GlyphPlacement::Hud(mat_id).ascent();
                     for size in [8_u8, 4, 2] {
-                        let path = if mat_idx == 0 {
-                            format!("assets/forma/font/v/hud/{size}.json")
-                        } else {
-                            format!("assets/forma/font/v/hud/{size}/{mat_idx}.json")
+                        let font = crate::CarrierFont {
+                            surface: crate::CarrierSurface::Hud,
+                            size,
+                            variant: mat_id.raw(),
                         };
+                        let path = format!("assets/forma/font/{}.json", font.path());
                         write(&path, &carrier_font_json(size, ascent)?)?;
                     }
                 }
@@ -584,8 +595,13 @@ impl<'a> PreparedPack<'a> {
                 for size in [8_u8, 4, 2] {
                     for variant in 0..stride {
                         let ascent = crate::positioning::flat_carrier_ascent(size, variant);
+                        let font = crate::CarrierFont {
+                            surface: crate::CarrierSurface::Flat,
+                            size,
+                            variant,
+                        };
                         write(
-                            &format!("assets/forma/font/v/flat/{size}/{variant}.json"),
+                            &format!("assets/forma/font/{}.json", font.path()),
                             &carrier_font_json(size, ascent)?,
                         )?;
                     }
@@ -593,13 +609,16 @@ impl<'a> PreparedPack<'a> {
             }
         }
         if matches!(output, Output::HudArchive | Output::ClientArchive) {
-            hud::write(&mut write, &atlas.index().materials, &atlas.index().values)?;
+            hud::write(
+                &mut write,
+                &atlas.index().materials,
+                &atlas.index().values,
+                atlas.index().object_templates(),
+            )?;
         }
         // A change to server-side placement data must also invalidate the
         // bundle hash used by shared plugin participants.
-        if let Some(digest) = layer_digest {
-            write(LAYER_DIGEST, digest.to_string().as_bytes())?;
-        }
+        write(INDEX_DIGEST, index_digest.to_string().as_bytes())?;
         write(
             "pack.mcmeta",
             &serde_json::to_vec(
@@ -618,6 +637,15 @@ impl<'a> PreparedPack<'a> {
             hash.update(&buffer[..count]);
         }
         let digest = PackHash(hash.finalize().into());
+        let mut zip = ZipArchive::new(fs::File::open(&archive_path)?)?;
+        let mut marker = String::new();
+        zip.by_name(INDEX_DIGEST)?
+            .take(41)
+            .read_to_string(&mut marker)?;
+        if marker != index_digest.to_string() {
+            return Err(io::Error::other("archive index mismatch"));
+        }
+        drop(zip);
         files.insert(PathBuf::from("forma.zip"), Some(archive_path));
         let mut staged = StagedPack {
             atlas,
@@ -638,6 +666,23 @@ impl<'a> PreparedPack<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn runtime_only_artwork_changes_bundle_identity() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let hash = |red| -> Result<PackHash, Box<dyn std::error::Error>> {
+            let mut atlas = Atlas::default();
+            let image = crate::Image::from_rgba(1, 1, vec![red, 0, 0, 255])?;
+            atlas.register_image(
+                &forma_model::ImageRef::new("icon", 1, 1),
+                crate::PixelRegistration::new(image).strategy(crate::PixelStrategy::Runtime),
+            )?;
+            let pack = atlas.stage_hud_archive(dir.path())?;
+            Ok(pack.hash())
+        };
+        assert_eq!(hash(125)?, hash(125)?);
+        assert_ne!(hash(125)?, hash(222)?);
+        Ok(())
+    }
     #[test]
     fn client_archive_matches_the_hud_pack_without_runtime_files() -> io::Result<()> {
         let runtime = tempfile::tempdir()?;
@@ -700,19 +745,12 @@ mod tests {
         let path = output.path();
         let mut atlas = Atlas::default();
         let target = forma_model::StaticLayerRef::new("test:panel", 8, 8);
-        atlas.register_layer(
-            &target,
-            forma_scene::StaticLayer {
-                width: 8,
-                height: 8,
-                items: Default::default(),
-            },
-        )?;
+        atlas.register_layer(&target, forma_scene::StaticLayer::bake(&target, vec![])?)?;
         atlas.enable_vectors(crate::VectorSupport::all())?;
         atlas.export(path, [104, 0])?;
-        let marker = path.join("pack/forma.layers.sha1");
-        let generated = path.join("pack/assets/forma/font/v/flat/2/9.json");
-        let edited = path.join("pack/assets/forma/font/v/hud/2.json");
+        let marker = path.join("pack/forma.index.sha1");
+        let generated = path.join("pack/assets/forma/font/vf2/9.json");
+        let edited = path.join("pack/assets/forma/font/vh2/0.json");
         let private = path.join("pack/assets/forma/textures/ui/custom.png");
         assert!(marker.is_file() && generated.is_file() && edited.is_file());
         let mut changed = fs::read(&edited)?;
@@ -723,7 +761,7 @@ mod tests {
         assert!(marker.exists() && generated.exists());
         fs::write(&edited, &changed)?;
         stage.publish()?;
-        assert!(!marker.exists() && !generated.exists());
+        assert!(marker.exists() && !generated.exists());
         assert!(
             !path
                 .join("pack/assets/forma/textures/ui/codebook_0.png")
@@ -816,17 +854,17 @@ mod tests {
             "assets/forma/textures/ui/codebook_1.png",
             "assets/forma/textures/ui/codebook_2.png",
             "assets/forma/textures/ui/codebook_3.png",
-            "assets/forma/font/v/hud/8.json",
-            "assets/forma/font/v/hud/4.json",
-            "assets/forma/font/v/hud/2.json",
-            "assets/forma/font/v/flat/8/0.json",
-            "assets/forma/font/v/flat/2/9.json",
+            "assets/forma/font/vh8/0.json",
+            "assets/forma/font/vh4/0.json",
+            "assets/forma/font/vh2/0.json",
+            "assets/forma/font/vf8/0.json",
+            "assets/forma/font/vf2/9.json",
         ] {
             zip.by_name(expected)?;
         }
         for size in [8_u8, 4, 2] {
             for variant in 0..10_u8 {
-                let name = format!("assets/forma/font/v/flat/{size}/{variant}.json");
+                let name = format!("assets/forma/font/vf{size}/{variant}.json");
                 let mut entry = zip.by_name(&name)?;
                 let mut bytes = Vec::new();
                 entry.read_to_end(&mut bytes)?;

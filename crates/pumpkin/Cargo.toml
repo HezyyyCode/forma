@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+forma-assets = { workspace = true, features = ["verify"] }
 forma-i18n.workspace = true
 bytes.workspace = true
 rustc-hash.workspace = true
@@ -29,3 +30,6 @@ pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+forma-assets = { workspace = true, features = ["pack"] }

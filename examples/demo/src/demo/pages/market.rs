@@ -85,7 +85,13 @@ impl Ui {
                     .named(name)
                     .draw(|p| {
                         let symbol = ["gem", "star", "drop", "compass"][index];
-                        p.sprite(Rect::new(20, 20, 18, 18), symbol, ink);
+                        p.image(
+                            Rect::new(20, 20, 18, 18),
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                                symbol, 18, 18,
+                            ))
+                            .tint(ink),
+                        );
                         let mut font = typeface(17, 600);
                         font.align = TextAlign::Start;
                         p.text(Rect::new(56, 14, 268, 30), name, ink, font);

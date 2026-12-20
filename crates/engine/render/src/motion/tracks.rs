@@ -616,7 +616,7 @@ impl MotionLayout {
 /// Time-dependent paints in the active declaration. Rates are deduplicated once.
 #[derive(Clone, Default)]
 pub struct MotionPlan {
-    rates: Vec<u16>,
+    rates: Vec<forma_model::Playback>,
     effect: bool,
 }
 impl MotionPlan {
@@ -634,10 +634,9 @@ impl MotionPlan {
             return;
         }
         self.rates
-            .extend(node.paint.iter().filter_map(Paint::frame_rate));
-        for draw in node.draws.iter().chain(&node.foregrounds) {
+            .extend(node.image_sources().filter_map(|s| s.animation()));
+        for draw in node.local_draws() {
             self.effect |= draw.effect.animated();
-            self.rates.extend(draw.paint.frame_rate());
         }
         for child in &node.children {
             self.visit(child, scope);
@@ -649,14 +648,7 @@ impl MotionPlan {
     }
     /// Time to the first nanosecond belonging to a different sprite frame.
     pub fn next_image(&self, now: Duration) -> Option<Duration> {
-        self.rates
-            .iter()
-            .map(|&fps| {
-                let fps = u128::from(fps);
-                let remainder = now.as_nanos() * fps % 1_000_000_000;
-                Duration::from_nanos((1_000_000_000 - remainder).div_ceil(fps) as u64)
-            })
-            .min()
+        self.rates.iter().map(|rate| rate.sample(now).1).min()
     }
 }
 

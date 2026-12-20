@@ -26,16 +26,14 @@ impl Deref for Declaration {
 // Only animated sheets need a time-dependent variant. Keep the last sampled
 // tree weakly so players on the same sprite frames can share it.
 struct Images {
-    rates: Vec<(u16, usize)>,
+    rates: Vec<forma_model::Playback>,
     last: Mutex<Option<(Duration, Weak<Declaration>)>>,
 }
 impl Images {
     fn equivalent(&self, a: Duration, b: Duration) -> bool {
-        self.rates.iter().all(|&(fps, count)| {
-            let frame =
-                |t: Duration| (t.as_nanos() * u128::from(fps) / 1_000_000_000) % count as u128;
-            frame(a) == frame(b)
-        })
+        self.rates
+            .iter()
+            .all(|rate| rate.sample(a).0 == rate.sample(b).0)
     }
 }
 #[derive(Default)]
@@ -43,7 +41,7 @@ struct Metadata {
     hasher: DefaultHasher,
     custom: bool,
     transitions: bool,
-    rates: Vec<(u16, usize)>,
+    rates: Vec<forma_model::Playback>,
 }
 impl Metadata {
     fn inspect<A>(&mut self, node: &Node<A>) {
@@ -68,21 +66,14 @@ impl Metadata {
             match paint {
                 Paint::Text(text) => text.hash(&mut self.hasher),
                 Paint::StaticLayer(layer) => layer.hash(&mut self.hasher),
-                Paint::Image { source, .. } => {
-                    source.hash(&mut self.hasher);
-                    if let ImageSource::Animated { fps, .. } = source
-                        && *fps > 0
-                        && let Some(frames) = source.frames()
-                    {
-                        let rate = (*fps, frames.len());
-                        if rate.1 > 0 {
-                            self.rates.push(rate);
-                        }
-                    }
+                Paint::Image(spec) => {
+                    spec.source().hash(&mut self.hasher);
                 }
                 _ => {}
             }
         }
+        self.rates
+            .extend(node.image_sources().filter_map(ImageSource::animation));
         self.custom |= matches!(node.style.layout, Layout::Custom(_));
         self.transitions |= node.transition.is_some() && node.layer.is_some();
         for child in &node.children {
@@ -204,20 +195,19 @@ impl<A> BoundView<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forma_model::{ImageFit, ImageRef, ImageStyle};
+    use forma_model::{ImageFit, ImageRef, ImageSpec};
 
     #[test]
     fn shared_animation_uses_actual_frame_numbers() {
-        let sprite = Node::<usize>::new("sheet").paint(Paint::Image {
-            source: ImageSource::Animated {
-                sheet: ImageRef::new("test:frames", 32, 8),
-                cols: 4,
-                rows: 1,
-                fps: 10,
-            },
-            style: ImageStyle::default(),
-            fit: ImageFit::Fill,
-        });
+        let sprite = Node::<usize>::image(
+            "sheet",
+            ImageSpec::new(
+                forma_model::PixelSheet::new(ImageRef::new("test:frames", 32, 8), 4, 1)
+                    .play(10)
+                    .unwrap(),
+            )
+            .fit(ImageFit::Fill),
+        );
         let root = Arc::new(Declaration::new(sprite.into()));
         let first = root.sample(Duration::ZERO);
         assert!(Arc::ptr_eq(&first, &root.sample(Duration::from_millis(99))));
@@ -229,10 +219,7 @@ mod tests {
         assert!(!first.same(&next));
         assert!(matches!(
             root.paint,
-            Some(Paint::Image {
-                source: ImageSource::Animated { .. },
-                ..
-            })
+            Some(Paint::Image(ref image)) if image.source().pixels().is_some()
         ));
     }
 }

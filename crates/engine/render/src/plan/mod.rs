@@ -18,8 +18,10 @@ use forma_model::{Affine2, EngineError, Rect};
 use forma_scene::{DrawOp, HitSource, Modal, Primitive, ResolvedHits, SceneNode, Semantics};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+type DrawingRun = (Option<Arc<forma_scene::PaintScope>>, Fragment);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Fragment {
+    drawing: Option<Arc<[DrawingRun]>>,
     pub layer: Option<usize>,
     pub recipe: Arc<GlyphRecipe>,
     pub vectors: Option<Arc<[Primitive]>>,
@@ -37,6 +39,7 @@ impl Fragment {
             }))
         .then(|| Arc::from(items));
         Self {
+            drawing: None,
             layer,
             recipe: Arc::new(recipe),
             vectors,
@@ -47,7 +50,37 @@ impl Fragment {
             has_effect: items.iter().any(|item| item.options.effect.animated()),
         }
     }
+    fn stamps(&self) -> usize {
+        self.drawing.as_ref().map_or_else(
+            || self.recipe.0.len(),
+            |parts| parts.iter().map(|(_, p)| p.recipe.0.len()).sum(),
+        )
+    }
     fn record(
+        recorder: &mut RecipeRecorder<'_, '_>,
+        layer: usize,
+        items: &[Primitive],
+        fixed: Rect,
+    ) -> Result<Self, EngineError> {
+        if !items.iter().any(|p| p.scope.is_some()) {
+            return Self::record_run(recorder, layer, items, fixed);
+        }
+        let mut parts = Vec::new();
+        for batch in items.chunk_by(|a, b| match (&a.scope, &b.scope) {
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            (None, None) => true,
+            _ => false,
+        }) {
+            parts.push((
+                batch[0].scope.clone(),
+                Self::record_run(recorder, layer, batch, fixed)?,
+            ));
+        }
+        let mut result = Self::new(Some(layer), items, GlyphRecipe::default());
+        result.drawing = Some(parts.into());
+        Ok(result)
+    }
+    fn record_run(
         recorder: &mut RecipeRecorder<'_, '_>,
         layer: usize,
         items: &[Primitive],
@@ -105,7 +138,10 @@ struct Binding {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Output {
     Screen,
-    Flat { prefix: usize },
+    Flat {
+        prefix: usize,
+        metrics: forma_font_compiler::FlatMetrics,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +167,9 @@ impl RenderPlan {
     ) -> Cow<'a, [forma_scene::BoxInfo]> {
         let mut boxes = Cow::Borrowed(original);
         for (node, layer) in self.nodes.iter().zip(self.layer_states.iter()) {
+            if node.group.is_some() {
+                continue;
+            }
             let area = &boxes[node.node];
             let clip = layer.visible.unwrap_or_default();
             if area.bounds != layer.bounds || area.clip != clip {
@@ -173,7 +212,7 @@ impl RenderPlan {
         &self,
         index: &GlyphIndex,
         previous: Option<&GlyphStream>,
-    ) -> Result<(GlyphStream, i32), EngineError> {
+    ) -> Result<GlyphStream, EngineError> {
         if let Some(visual) = self.visual_opacity()? {
             return visual.stream(index, previous);
         }
@@ -218,18 +257,20 @@ impl RenderPlan {
             }
             return super::composite::render(&reduced, index, previous);
         }
-        direct.map(|stream| (stream, 1))
+        direct
     }
 
     pub fn requires_clip(&self, part: &Fragment) -> bool {
         part.layer.is_some_and(|layer| {
             let world = &self.layer_states[layer];
             if (world.matrix != Affine2::IDENTITY || world.visible != Some(self.profile.bounds()))
-                && part
-                    .recipe
-                    .0
-                    .iter()
-                    .any(|s| matches!(s.kind, forma_font_compiler::StampKind::CanvasFill(..)))
+                && part.recipe.0.iter().any(|s| {
+                    matches!(
+                        s.kind,
+                        forma_font_compiler::StampKind::CanvasFill(..)
+                            | forma_font_compiler::StampKind::Asset { .. }
+                    )
+                })
             {
                 return true;
             }

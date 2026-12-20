@@ -92,7 +92,13 @@ impl Image {
     ///
     /// Rejects mismatched image and mask dimensions or invalid output data.
     pub fn masked(&self, mask: &Mask) -> Result<Self, EngineError> {
-        if self.width != mask.width || self.height != mask.height {
+        if self.width == 0
+            || self.height == 0
+            || mask.alpha.len() != usize::from(self.width) * usize::from(self.height)
+            || mask.alpha.len().checked_mul(4) != Some(self.rgba.len())
+            || self.width != mask.width
+            || self.height != mask.height
+        {
             return Err(EngineError::Layout(
                 "image mask dimensions do not match image".into(),
             ));
@@ -155,4 +161,101 @@ pub(crate) fn reduce_rgba(width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Source artwork with its immutable packing policy.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct PixelRegistration<T> {
+    pub(crate) data: T,
+    pub(crate) density: u16,
+    pub(crate) strategy: crate::PixelStrategy,
+}
+impl<T> From<T> for PixelRegistration<T> {
+    fn from(data: T) -> Self {
+        Self::new(data)
+    }
+}
+impl<T> PixelRegistration<T> {
+    /// Use standard density and precompile declared geometry.
+    pub fn new(data: T) -> Self {
+        Self {
+            data,
+            density: 1,
+            strategy: Default::default(),
+        }
+    }
+    /// Supply three physical samples per logical unit along each axis.
+    pub fn dense(mut self) -> Self {
+        self.density = DENSITY;
+        self
+    }
+    /// Select the sampling strategy for this registration.
+    pub fn strategy(mut self, strategy: crate::PixelStrategy) -> Self {
+        self.strategy = strategy;
+        self
+    }
+    /// Compute logical dimensions.
+    /// # Errors
+    /// Rejects incomplete cells or empty artwork.
+    pub(crate) fn dimensions(&self, w: u16, h: u16) -> Result<[u16; 2], EngineError> {
+        if w == 0 || h == 0 || !w.is_multiple_of(self.density) || !h.is_multiple_of(self.density) {
+            return Err(EngineError::Field("invalid pixel dimensions".into()));
+        }
+        Ok([w / self.density, h / self.density])
+    }
+}
+impl PixelRegistration<Image> {
+    /// Check dimensions against a typed declaration.
+    /// # Errors
+    /// Rejects inconsistent physical dimensions.
+    pub fn check(&self, target: &forma_model::ImageRef) -> Result<(), EngineError> {
+        if self.dimensions(self.data.width, self.data.height)? != [target.width, target.height] {
+            return Err(EngineError::Layout(format!(
+                "incorrect dimensions for {}",
+                target.name
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Register by name, or require a match with a typed declaration.
+pub enum PixelTarget<R> {
+    /// Infer logical dimensions from the source.
+    Name(String),
+    /// Check the name and logical dimensions of a declaration.
+    Reference(R),
+}
+impl<R> From<String> for PixelTarget<R> {
+    fn from(name: String) -> Self {
+        Self::Name(name)
+    }
+}
+impl<R> From<&str> for PixelTarget<R> {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
+}
+impl<R: Clone> From<&R> for PixelTarget<R> {
+    fn from(reference: &R) -> Self {
+        Self::Reference(reference.clone())
+    }
+}
+impl<R: Into<forma_model::PixelRef>> PixelTarget<R> {
+    pub(crate) fn resolve(self, size: [u16; 2]) -> Result<String, EngineError> {
+        match self {
+            Self::Name(name) => Ok(name),
+            Self::Reference(reference) => {
+                let r = reference.into();
+                if size != r.size() {
+                    return Err(EngineError::Layout(format!(
+                        "incorrect dimensions for {}",
+                        r.name()
+                    )));
+                }
+                Ok(r.name().to_owned())
+            }
+        }
+    }
 }

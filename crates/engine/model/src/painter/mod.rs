@@ -2,9 +2,8 @@
 mod group;
 
 use super::{
-    Corners, Draw, Effect, EngineError, Fill, ImageFit, ImageRef, ImageSource, ImageStyle, Insets,
-    NativeAsset, NineSliceSource, Paint, Path, Rect, Rgba, RichText, Shape, Stroke, TextRun,
-    Typography, VectorCommand, VectorGraphic,
+    Corners, Draw, Effect, EngineError, Fill, ImageFit, Paint, Path, Rect, Rgba, RichText, Shape,
+    Stroke, TextRun, Typography, VectorCommand, VectorGraphic,
 };
 use std::sync::Arc;
 
@@ -124,16 +123,6 @@ impl<'list> Painter<'list> {
         });
     }
     fn push(&mut self, bounds: Rect, paint: Paint, typography: Option<Typography>) {
-        let mut paint = paint;
-        if self.scope.effect.animated()
-            && let Paint::Image { source, .. } = &mut paint
-            && let ImageSource::Native {
-                fallback: Some(art),
-                ..
-            } = source
-        {
-            *source = art.source();
-        }
         self.draws.push(Draw {
             bounds: self.resolve(bounds),
             paint,
@@ -306,37 +295,6 @@ impl<'list> Painter<'list> {
             );
         }
     }
-    /// Draw a named sprite with an RGB tint.
-    pub fn sprite(&mut self, bounds: Rect, name: impl Into<String>, color: u32) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::Sprite(name.into()),
-                style: ImageStyle::default().tint(color),
-                fit: ImageFit::Fill,
-            },
-        );
-    }
-    /// Resize a sprite while preserving its corner regions.
-    pub fn nine_slice(
-        &mut self,
-        bounds: Rect,
-        sprite: impl Into<String>,
-        border: Insets,
-        color: u32,
-    ) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Sprite(sprite.into()),
-                    border,
-                },
-                style: ImageStyle::default().tint(color),
-                fit: ImageFit::Fill,
-            },
-        );
-    }
     /// Apply an RGB color through a row-major alpha mask.
     pub fn mask(&mut self, bounds: Rect, alpha: impl Into<Arc<[u8]>>, color: u32) {
         self.paint(
@@ -369,11 +327,6 @@ impl<'list> Painter<'list> {
     pub fn rich_text(&mut self, bounds: Rect, value: RichText, typography: Typography) {
         self.push(bounds, Paint::Text(value), Some(typography));
     }
-    /// Place a native item or player head.
-    pub fn native(&mut self, bounds: Rect, asset: NativeAsset) {
-        self.image(bounds, asset);
-    }
-
     /// Place a precomputed layer at its original logical size.
     pub fn static_layer(&mut self, left: i32, top: i32, layer: crate::StaticLayerRef) {
         self.paint(
@@ -386,73 +339,9 @@ impl<'list> Painter<'list> {
     pub fn image(&mut self, bounds: Rect, source: impl Into<crate::ImageSpec>) {
         self.paint(bounds, source.into().paint());
     }
-    /// Stretch a registered bitmap to fill the destination.
-    pub fn bitmap(&mut self, bounds: Rect, image: ImageRef, style: ImageStyle) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::Static(image),
-                style,
-                fit: ImageFit::Fill,
-            },
-        );
-    }
-
-    /// Draw a registered bitmap with an explicit fitting policy.
-    pub fn image_fit(&mut self, bounds: Rect, image: ImageRef, style: ImageStyle, fit: ImageFit) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::Static(image),
-                style,
-                fit,
-            },
-        );
-    }
-
-    /// Scale a registered bitmap while preserving its corner regions.
-    pub fn image_nine_slice(&mut self, bounds: Rect, image: ImageRef, border: Insets, tint: u32) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Image(image),
-                    border,
-                },
-                style: ImageStyle::default().tint(tint),
-                fit: ImageFit::Fill,
-            },
-        );
-    }
-
-    /// Play a grid of equally sized frames from a bitmap.
-    pub fn animated_image(
-        &mut self,
-        bounds: Rect,
-        sheet: ImageRef,
-        cols: u16,
-        rows: u16,
-        fps: u16,
-        style: ImageStyle,
-    ) {
-        self.paint(
-            bounds,
-            Paint::Image {
-                source: ImageSource::Animated {
-                    sheet,
-                    cols,
-                    rows,
-                    fps,
-                },
-                style,
-                fit: ImageFit::Fill,
-            },
-        );
-    }
-
     /// Fit a shared vector graphic into a rectangle.
-    pub fn vector(&mut self, bounds: Rect, graphic: Arc<VectorGraphic>, fit: ImageFit) {
-        self.paint(bounds, Paint::Vector { graphic, fit });
+    pub(crate) fn vector(&mut self, bounds: Rect, graphic: Arc<VectorGraphic>, fit: ImageFit) {
+        self.image(bounds, crate::ImageSpec::new(graphic).fit(fit));
     }
 
     /// Fill a vector path using the supplied paint and winding rule.

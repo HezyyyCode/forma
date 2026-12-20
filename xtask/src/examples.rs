@@ -1,12 +1,11 @@
 use crate::{cargo, root, run};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sha1::{Digest, Sha1};
+
 use std::{
     env::consts::{DLL_PREFIX, DLL_SUFFIX},
-    fmt::Write,
     fs,
-    io::{self, BufReader, Read},
+    io::{self, BufReader},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -145,12 +144,13 @@ pub(super) fn verify(task: Task<'_>) -> Result<()> {
                     "{name} build failed: {}",
                     String::from_utf8_lossy(&result.stdout)
                 );
-                verify_pack(&dir).with_context(|| format!("invalid resource pack for {name}"))?;
+                let hash = verify_pack(&dir)
+                    .with_context(|| format!("invalid resource pack for {name}"))?;
                 if let Some(library) = plugin {
                     let path = dir.join(&library);
                     ensure!(
-                        path.is_file() && path.metadata()?.len() > 0,
-                        "missing Pumpkin plugin {}",
+                        path.is_file() && forma_assets::verify::plugin(&path, hash, false).is_ok(),
+                        "missing or mismatched Pumpkin plugin {}",
                         path.display()
                     );
                     files.push(Path::new(name).join(library));
@@ -160,7 +160,10 @@ pub(super) fn verify(task: Task<'_>) -> Result<()> {
         run(&mut test)?;
         if let Task::Dist(_) = task {
             let dest = Path::new("dist").join(name);
-            if dest.join("asset-lock.json").is_file() && dest.join("forma.zip.sha1").is_file() {
+            forma_assets::verify::check_plugins(&dest, |p| {
+                files.iter().any(|f| Path::new("dist").join(f) == p)
+            })?;
+            if dest.join("asset-lock.json").is_file() || dest.join("forma.zip.sha1").is_file() {
                 files.extend(
                     ["asset-lock.json", "forma.zip.sha1"].map(|file| Path::new(name).join(file)),
                 );
@@ -179,34 +182,16 @@ pub(super) fn verify(task: Task<'_>) -> Result<()> {
     Ok(())
 }
 
-fn verify_pack(dir: &Path) -> Result<()> {
-    verify_checksum(dir)?;
-    let index = BufReader::new(fs::File::open(dir.join("asset-lock.json"))?);
-    forma_native_fonts::verify_pack(&dir.join("forma.zip"), index)
-}
-
-fn verify_checksum(dir: &Path) -> Result<()> {
-    let mut archive = fs::File::open(dir.join("forma.zip"))?;
-    let mut hash = Sha1::new();
-    let mut buffer = [0; 16384];
-    loop {
-        let len = archive.read(&mut buffer)?;
-        if len == 0 {
-            break;
-        }
-        hash.update(&buffer[..len]);
-    }
-    let mut digest = String::with_capacity(40);
-    for byte in hash.finalize() {
-        write!(digest, "{byte:02x}")?;
-    }
-    let expected = fs::read_to_string(dir.join("forma.zip.sha1"))?;
-    ensure!(
-        digest == expected.trim(),
-        "pack hash mismatch in {}",
-        dir.display()
-    );
-    Ok(())
+fn verify_pack(dir: &Path) -> Result<forma_assets::PackHash> {
+    let (index, hash) = forma_assets::verify::directory(dir)?;
+    forma_assets::GlyphIndex::decode(&index)?;
+    forma_preview::PreviewBundle::verify_html(
+        &fs::read_to_string(dir.join("index.html"))?,
+        &index,
+        None,
+    )?;
+    forma_native_fonts::verify_pack(&dir.join("forma.zip"), BufReader::new(index.as_slice()))?;
+    Ok(hash)
 }
 
 // Prepare every replacement on the destination filesystem before changing a release.
@@ -313,16 +298,16 @@ mod tests {
     fn invalid_hash_cannot_pass_verification() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
-        fs::write(dir.join("asset-lock.json"), b"{}")?;
-        fs::write(dir.join("forma.zip"), b"abc")?;
-        fs::write(
-            dir.join("forma.zip.sha1"),
-            b"a9993e364706816aba3e25717850c26c9cd0d89d",
-        )?;
-        verify_checksum(dir)?;
-        assert!(verify_pack(dir).is_err());
-        fs::write(dir.join("forma.zip"), b"changed")?;
-        assert!(verify_checksum(dir).is_err());
+        let mut atlas = forma_assets::Atlas::default();
+        atlas.stage_hud_archive(dir)?.publish()?;
+        forma_assets::verify::directory(dir)?;
+        fs::write(dir.join("forma.zip.sha1"), "0".repeat(40))?;
+        assert!(
+            forma_assets::verify::directory(dir)
+                .unwrap_err()
+                .to_string()
+                .contains("hash mismatch")
+        );
         Ok(())
     }
 }

@@ -272,7 +272,10 @@ pub(crate) fn register(
     engine: &forma::render::Engine<'_>,
     atlas: &mut forma::render::Atlas,
 ) -> Result<(), forma::model::EngineError> {
-    atlas.register_layer(&PANEL, engine.compile_layer(&PANEL, panel_art())?)
+    atlas.register_layer(
+        &PANEL,
+        engine.compile_layer(&PANEL, panel_art(), atlas.index())?,
+    )
 }
 
 #[cfg(feature = "build")]
@@ -302,11 +305,12 @@ pub(crate) fn compile(
 #[cfg(feature = "build")]
 pub(crate) fn validate(
     index: &forma::render::GlyphIndex,
-) -> Result<usize, forma::model::EngineError> {
+) -> Result<(usize, u8), forma::model::EngineError> {
     use forma::render::{CanvasFrame, WorldPanelFrame};
     let engine = crate::demo::engine(index.text());
     let score = Score::SAMPLE;
     let mut largest = 0;
+    let mut step = 1;
     for locale in msg::CATALOG.locales() {
         let menu = CanvasFrame::render(
             &engine,
@@ -319,6 +323,10 @@ pub(crate) fn validate(
             forma::model::Profile::new(BOARD.0, BOARD.1),
             board(&score, locale),
         )?;
+        step = step.max(menu.stream().downsample.unwrap_or(1));
+        for plane in panel.planes() {
+            step = step.max(plane.stream.downsample.unwrap_or(1));
+        }
         let mut focus_bytes = 0;
         for target in panel.targets() {
             let bounds = target.visible_bounds();
@@ -335,9 +343,9 @@ pub(crate) fn validate(
         let panel_bytes = panel
             .planes()
             .iter()
-            .map(|plane| plane.bytes)
+            .map(|plane| plane.stream.bytes)
             .sum::<usize>();
         largest = largest.max(menu.stream().bytes.max(panel_bytes + focus_bytes));
     }
-    Ok(largest)
+    Ok((largest, step))
 }

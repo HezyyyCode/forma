@@ -21,7 +21,7 @@ pub use input::{
     CursorRegion, Hit, HitBox, HitRegions, HitSource, ResolvedHits, Semantics, ShortcutRoute,
     ShortcutScope, TargetId,
 };
-pub use paint::{DrawOp, PaintKind, PaintSpan, Primitive, StatePaint};
+pub use paint::{DrawOp, PaintKind, PaintScope, PaintSpan, Primitive, StatePaint};
 pub use projection::{
     BoxInfo, Geometry, LayerState, LayoutSnapshot, Modal, Projection, SceneNode, ScrollFlight,
     ScrollRegion, StaticBatch, TooltipMotion,

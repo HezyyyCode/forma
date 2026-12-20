@@ -249,12 +249,21 @@ impl<'a> Rasterizer<'a> {
         focus: Option<&WorldFocus>,
         options: RasterOptions,
     ) -> Result<(), PreviewError> {
+        let (stride, size) = pixel_layout(region)?;
+        if image.len() != size {
+            return Err(PreviewError::InvalidBounds);
+        }
         for plane in planes {
-            self.composite_stream_into(
-                image,
-                plane,
-                canvas,
+            Target {
+                pixels: image.as_chunks_mut::<4>().0,
                 region,
+                stride,
+            }
+            .draw(
+                self.bundle,
+                &plane.stream,
+                plane.image,
+                canvas,
                 FlatMetrics::World.stride(),
                 options,
             )?;
@@ -315,7 +324,7 @@ impl<'a> Rasterizer<'a> {
             region,
             stride,
         }
-        .draw(self.bundle, stream, canvas, line_stride, options)
+        .draw(self.bundle, stream, None, canvas, line_stride, options)
     }
 }
 
@@ -404,6 +413,42 @@ mod viewport_tests {
     use forma_assets::Atlas;
     use forma_model::{Node, Rgba, ViewportFit};
     use forma_render::{Anchor, Engine, FramePatch, HudPlacement};
+    #[test]
+    fn painter_groups_blend_once_and_clip_in_local_coordinates() {
+        use forma_model::{Affine2, FillRule, Path};
+        let root = Node::<()>::new("groups").draw(|p| {
+            p.opacity(128, |p| {
+                p.transform(Rect::new(4, 4, 24, 24), Affine2::translation(3, 0), |p| {
+                    p.clip_path(
+                        Rect::new(0, 0, 24, 24),
+                        std::sync::Arc::new(Path::circle(10., 10., 9.)),
+                        FillRule::NonZero,
+                        |p| {
+                            p.fill(Rect::new(0, 0, 20, 20), 0xff0000);
+                            p.fill(Rect::new(6, 0, 14, 20), 0x0000ff);
+                        },
+                    );
+                });
+            });
+        });
+        let mut atlas = Atlas::default();
+        let frame = CanvasFrame::compile(&Engine::default(), &mut atlas, root).unwrap();
+        atlas.seal();
+        let bundle = PreviewBundle::from_atlas(&atlas).unwrap();
+        let sample = |x, y| {
+            Rasterizer::new(&bundle)
+                .rasterize_canvas(&frame, Rect::new(x, y, 1, 1), RasterOptions::default())
+                .unwrap()
+        };
+        assert_eq!(sample(7, 4)[3], 0);
+        assert_eq!(sample(6, 14)[3], 0);
+        let left = sample(11, 14);
+        let overlap = sample(17, 14);
+        assert!(left[0] > left[2]);
+        assert!(overlap[2] > overlap[0]);
+        assert!(left[3].abs_diff(128) <= 2);
+        assert_eq!(left[3], overlap[3]);
+    }
     #[test]
     fn native_images_keep_layout_bounds_and_local_clips_after_encoding() {
         use forma_model::{NativeAsset, PlayerProfile};

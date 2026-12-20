@@ -20,10 +20,10 @@ impl Ui {
                         16,
                         self.theme.color(Color::Control),
                     );
-                    p.sprite(
+                    p.image(
                         Rect::new(247, 9, 18, 18),
-                        "arrow",
-                        self.theme.color(Color::Accent),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new("arrow", 18, 18))
+                            .tint(self.theme.color(Color::Accent)),
                     );
                 });
         }
@@ -189,15 +189,15 @@ impl Ui {
                     Action::Open(DemoPage::GuildForm),
                 )
                 .draw(|p| {
-                    p.sprite(
+                    p.image(
                         Rect::new(14, 13, 18, 18),
-                        "pen",
-                        self.theme.color(Color::Accent),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new("pen", 18, 18))
+                            .tint(self.theme.color(Color::Accent)),
                     );
-                    p.sprite(
+                    p.image(
                         Rect::new(240, 13, 18, 18),
-                        "next",
-                        self.theme.color(Color::Text),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new("next", 18, 18))
+                            .tint(self.theme.color(Color::Text)),
                     );
                 }),
                 20,

@@ -275,7 +275,16 @@ fn resolved_layout_retargets_from_current_pose() {
 #[test]
 fn image_deadline_uses_the_exact_next_frame() {
     let plan = MotionPlan {
-        rates: vec![3, 7],
+        rates: [3, 7]
+            .into_iter()
+            .map(|fps| {
+                forma_model::PixelSheet::new(forma_model::ImageRef::new("test", 2, 1), 2, 1)
+                    .play(fps)
+                    .unwrap()
+                    .animation()
+                    .unwrap()
+            })
+            .collect(),
         effect: false,
     };
     assert_eq!(

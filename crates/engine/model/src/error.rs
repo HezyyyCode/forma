@@ -33,6 +33,16 @@ pub enum EngineError {
         /// Maximum permitted usage.
         limit: usize,
     },
+    /// Animation recipes exceeded the configured transaction budget.
+    #[error("image {resource} needs {actual} extra frame recipes, limit {limit}")]
+    ImageBudget {
+        /// Resource identifier.
+        resource: String,
+        /// Requested count.
+        actual: usize,
+        /// Configured limit.
+        limit: usize,
+    },
     /// A patch names a layer absent from the editable scene.
     #[error("unknown editable layer: {0}")]
     UnknownLayer(String),

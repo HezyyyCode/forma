@@ -195,7 +195,7 @@ For explicit compilation, use [`forma_tools::Catalog`](../crates/engine/render/s
 2. Call `catalog.views()` and register screen, HUD, native dialog and world panel content. Include every size, crop and material that needs packaged glyphs.
 3. Call `catalog.finish()` to seal the atlas.
 
-[Static layers](../crates/forma/guide/resources.md#precompute-a-decorative-layer) store local display lists in the version 1 index. Asset preparation validates their names, dimensions and passive content. Each placement supplies its own clip and origin, so glyph collection still sees actual HUD, dialog and world positions. Packs with layers include an index digest in the ZIP to keep the host and its participants in sync.
+[Static layers](../crates/forma/guide/resources.md#precompute-a-decorative-layer) store local display lists in the v7 index. Asset preparation validates their names, dimensions and passive content. Each placement supplies its own clip and origin, so glyph collection still sees actual HUD, dialog and world positions. All packs include an index digest in the ZIP to keep the host and its participants in sync.
 
 ### Prepare and publish a bundle
 
@@ -216,6 +216,6 @@ Bundle::new(Plugin::new("arena/Cargo.toml", "arena"))
     .publish(&mut atlas, "dist/server")?;
 ```
 
-In a standalone bundle, the plugin embeds the v1 index and ZIP hash. A shared bundle embeds the index in the host and the hash in each participant. Participants check the pack hash and delivery configuration against the `forma:runtime/v1` Pumpkin service. Each plugin retains its callbacks and state. The runtime routes input to the plugin that owns the surface.
+In a standalone bundle, the plugin embeds the v7 index and ZIP hash. A shared bundle embeds the index in the host and the hash in each participant. Participants check the pack hash and delivery configuration against the `forma:runtime/v3` Pumpkin service. Each plugin retains its callbacks and state. The runtime routes input to the plugin that owns the surface.
 
 [Build and install the plugin libraries and resource pack](plugin.md#build-and-install-a-bundle).

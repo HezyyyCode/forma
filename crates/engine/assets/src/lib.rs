@@ -14,6 +14,10 @@ pub mod cursor;
 mod glyph;
 mod image;
 mod index;
+mod tiles;
+#[cfg(all(feature = "verify", not(target_arch = "wasm32")))]
+pub mod verify;
+pub use tiles::{SamplingTarget, TILE_SIZES, TileSet};
 #[cfg(all(feature = "pack", not(target_arch = "wasm32")))]
 mod pack;
 /// Font selection, material placement and signed cursor advances.
@@ -23,8 +27,11 @@ pub use atlas::{Atlas, GlyphTransaction, PackHash};
 pub use forma_model::DENSITY;
 pub use forma_scene::native_metrics::{FontFace, GlyphMetrics, NativeFonts, TextAdvance};
 pub use glyph::{Glyph, Ink, Mask};
-pub use image::Image;
-pub use index::{GlyphIndex, Sample, SamplePixels, SliceKey, SlicePart, SliceSource};
+pub use image::{Image, PixelRegistration, PixelTarget};
+pub use index::{
+    GlyphIndex, INDEX_VERSION, PixelStrategy, RuntimeImage, Sample, SamplePixels, SliceKey,
+    SlicePart, SliceSource,
+};
 #[cfg(all(feature = "pack", not(target_arch = "wasm32")))]
 pub use pack::{PreparedPack, StagedPack};
 pub use positioning::{

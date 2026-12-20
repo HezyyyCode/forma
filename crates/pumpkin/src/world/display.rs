@@ -88,7 +88,7 @@ const FULL_BRIGHT: i32 = (15 << 4) | (15 << 20);
 struct Placement {
     rows: usize,
     width: i32,
-    image: Option<(forma_model::Rect, u8, u8)>,
+    image: Option<forma_render::WorldImage>,
     line_width: u16,
     opacity: u8,
 }
@@ -97,7 +97,11 @@ impl Placement {
         let scale = (plane.unit / 0.025) as f32;
         let display = &text.display;
         let (sx, sy, angle, alpha, translation) = match self.image {
-            Some((b, a, opacity)) => (
+            Some(forma_render::WorldImage {
+                bounds: b,
+                angle: a,
+                alpha: opacity,
+            }) => (
                 b.width as f32 / 8.,
                 b.height as f32 / 8.,
                 a,
@@ -134,6 +138,7 @@ impl TextPlane {
         depth: usize,
         profile: Profile,
         stream: &GlyphStream,
+        image: Option<forma_render::WorldImage>,
     ) -> Result<Self, Error> {
         let payload = text_metadata(entity.entity_id.into(), stream)?;
         let text = TextDisplayEntity::new(entity);
@@ -142,7 +147,7 @@ impl TextPlane {
         let placement = Placement {
             rows: rows(stream),
             width: stream.advance,
-            image: stream.world_image,
+            image,
             line_width: profile.line_width,
             opacity: options.opacity,
         };
@@ -212,14 +217,14 @@ impl Display {
                 changed.push((
                     depth,
                     Placement {
-                        rows: rows(stream),
-                        width: stream.advance,
-                        image: stream.world_image,
+                        rows: rows(&stream.stream),
+                        width: stream.stream.advance,
+                        image: stream.image,
                         line_width: next.profile().line_width,
                         ..layer.placement
                     },
-                    (stream.runs != previous.planes()[old].runs)
-                        .then(|| text_metadata(layer.tracker.0.entity_id.into(), stream))
+                    (stream.stream.runs != previous.planes()[old].stream.runs)
+                        .then(|| text_metadata(layer.tracker.0.entity_id.into(), &stream.stream))
                         .transpose()?,
                 ));
             }
@@ -297,7 +302,15 @@ impl Display {
             )?;
             new_layers.push((
                 depth,
-                TextPlane::new(entity, options, plane, depth, frame.profile(), stream)?,
+                TextPlane::new(
+                    entity,
+                    options,
+                    plane,
+                    depth,
+                    frame.profile(),
+                    &stream.stream,
+                    stream.image,
+                )?,
             ));
         }
         if interactive && self.interactions.is_empty() {
@@ -360,8 +373,15 @@ impl Display {
                 plane.origin,
                 &EntityType::TEXT_DISPLAY,
             )?;
-            let display =
-                TextPlane::new(entity, options, plane, self.layers.len(), profile, &stream)?;
+            let display = TextPlane::new(
+                entity,
+                options,
+                plane,
+                self.layers.len(),
+                profile,
+                &stream,
+                None,
+            )?;
             display.pair(player)?;
             self.focus.push(Focus { marker, display });
         }

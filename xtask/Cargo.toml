@@ -13,9 +13,10 @@ workspace = true
 
 [dependencies]
 forma-native-fonts.workspace = true
+forma-preview = { workspace = true, features = ["build"] }
 anyhow.workspace = true
-miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha1.workspace = true
 tempfile.workspace = true
+forma-assets = { workspace = true, features = ["pack"] }
+miniz_oxide.workspace = true

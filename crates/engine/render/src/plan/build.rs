@@ -1,7 +1,7 @@
 use super::{Binding, Fragment, Output, RenderPlan, states::Alternative};
 use forma_font_compiler::RecipeRecorder;
 use forma_model::EngineError;
-use forma_scene::{PaintKind, Projection, SceneNode};
+use forma_scene::{DrawOp, PaintKind, Projection, SceneNode};
 use std::{collections::BTreeMap, sync::Arc};
 
 impl RenderPlan {
@@ -13,7 +13,7 @@ impl RenderPlan {
         let flat = matches!(output, Output::Flat { .. });
         let spans = match output {
             Output::Screen => &projection.spans[..],
-            Output::Flat { prefix } => &projection.spans[prefix..],
+            Output::Flat { prefix, .. } => &projection.spans[prefix..],
         };
         let items = &projection.display_list;
         let nodes = &projection.layers;
@@ -56,6 +56,7 @@ impl RenderPlan {
                 && left.kind == right.kind
                 && !matches!(left.kind, PaintKind::Editable(_))
                 && (!flat || left.node == right.node)
+                && (left.kind != PaintKind::Static || left.node == right.node)
         }) {
             let (Some(span), Some(last)) = (group.first(), group.last()) else {
                 continue;
@@ -67,7 +68,14 @@ impl RenderPlan {
             {
                 continue;
             }
-            let Some(clip) = fixed(span.kind) else {
+            // A runtime image needs a compositable fragment even when
+            // only its neighbours are editable.
+            let sampled = span.kind == PaintKind::Static
+                && batch.iter().any(|item| match &item.op {
+                    DrawOp::Image { image, .. } => recorder.index().runtime_image(image).is_some(),
+                    _ => false,
+                });
+            let Some(clip) = fixed(span.kind).or_else(|| sampled.then_some(canvas)) else {
                 fragments.push(Fragment::new(None, batch, recorder.record(batch)?));
                 continue;
             };
@@ -76,6 +84,8 @@ impl RenderPlan {
                     let area = &projection.layout.boxes[span.node];
                     let layer = nodes.len() + extra.len();
                     extra.push(SceneNode {
+                        key: area.key.as_str().into(),
+                        group: None,
                         node: span.node,
                         parent: None,
                         fixed: canvas,
@@ -93,6 +103,7 @@ impl RenderPlan {
                 }
                 PaintKind::Retained(layer) => layer,
                 PaintKind::Editable(layer) => {
+                    recorder.prepare_editable(clip)?;
                     let key = &projection.layout.boxes[span.node].key;
                     bindings.insert(
                         key.clone(),

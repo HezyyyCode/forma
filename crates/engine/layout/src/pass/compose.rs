@@ -67,7 +67,8 @@ fn resolve(
     }
     let mut clip = Some(node.fixed);
     let mut clips = Arc::default();
-    let mut composite = pose.opacity != 255;
+    let mut composite =
+        pose.opacity != 255 || matches!(node.group, Some(forma_model::GroupEffect::Clip(..)));
     if let Some((anchor, side, gap)) = node.anchor {
         if let Some(target) = layer_states[anchor]
             .visible
@@ -97,6 +98,15 @@ fn resolve(
             }
         } else {
             clip = parent.inherited_clip;
+        }
+        if node.group.is_some() {
+            let viewport = parent.matrix.bounds(node.fixed)?;
+            clip = clip.and_then(|c| c.intersect(viewport));
+            if parent.matrix.offset().is_none() {
+                let mut chain = clips.to_vec();
+                chain.push((parent.geometry.inverse, node.fixed));
+                clips = chain.into();
+            }
         }
         composite |= parent.composite;
     }

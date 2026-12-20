@@ -1,4 +1,4 @@
-use crate::{Corners, Font, Gap, Gradient, ImageRef, Insets, Rgba, ZLayer};
+use crate::{Corners, Font, Gap, Gradient, Insets, Rgba, ZLayer};
 use serde::{Deserialize, Serialize};
 
 /// How layout determines a dimension or grid track.
@@ -182,15 +182,6 @@ pub enum Overflow {
     Scroll(ScrollAxis),
 }
 
-/// Bitmap used to draw a scalable frame with preserved corners.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum NineSliceSource {
-    /// Look up a named sprite.
-    Sprite(String),
-    /// Sample a registered bitmap.
-    Image(ImageRef),
-}
-
 /// Paint drawn behind a node's content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Background {
@@ -200,15 +191,6 @@ pub enum Background {
     Gradient(Gradient),
     /// Fit artwork into the box independently of content measurement.
     Image(crate::ImageSpec),
-    /// Scale a frame while preserving its corners.
-    NineSlice {
-        /// Bitmap or sprite to divide.
-        source: NineSliceSource,
-        /// Insets separating corners and edges from the center.
-        border: Insets,
-        /// RGB multiplier for the sampled pixels.
-        tint: u32,
-    },
 }
 
 impl Background {
@@ -227,8 +209,8 @@ impl Background {
         let rgb = rgb & 0xff_ffff;
         match self {
             Self::Solid(c) => *c = Rgba::rgba(rgb, c.alpha()),
-            Self::Image(spec) => spec.style.tint = rgb,
-            Self::NineSlice { tint, .. } => *tint = rgb,
+            Self::Image(spec) => spec.tint = rgb,
+
             Self::Gradient(_) => {}
         }
     }

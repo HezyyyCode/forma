@@ -86,14 +86,13 @@ impl Ui {
             stage = stage.child(at(terrain, 28, 16, 512, 320));
         }
         if matches!(page, DemoPage::Snake | DemoPage::Motion | DemoPage::Skills) {
-            let dots = Widget::new("grid").paint(Paint::Image {
-                source: ImageSource::NineSlice {
-                    source: NineSliceSource::Sprite("points".into()),
-                    border: forma::model::Insets::default(),
-                },
-                style: ImageStyle::default().tint(self.theme.color(Color::Muted)),
-                fit: ImageFit::Fill,
-            });
+            let dots = Widget::new("grid").paint(Paint::Image(
+                forma::model::ImageSpec::new(
+                    forma::model::PixelImage::new(forma::model::SpriteRef::new("points", 16, 16))
+                        .tiled(),
+                )
+                .tint(self.theme.color(Color::Muted)),
+            ));
             stage = stage.child(at(dots, 28, 16, 512, 320));
         }
         if page == DemoPage::Skills {
@@ -328,18 +327,26 @@ impl Ui {
                     }
                 };
                 for (index, [left, top]) in snake.body.iter().enumerate() {
-                    painter.sprite(
+                    painter.image(
                         Rect::new(left * CELL, top * CELL, CELL, CELL),
-                        "segment",
-                        if index == 0 { text } else { ink },
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                            "segment",
+                            CELL as u16,
+                            CELL as u16,
+                        ))
+                        .tint(if index == 0 { text } else { ink }),
                     );
                 }
                 if snake.result != SnakeState::Won {
                     let [left, top] = snake.food;
-                    painter.sprite(
+                    painter.image(
                         Rect::new(left * CELL, top * CELL, CELL, CELL),
-                        "orb",
-                        self.theme.color(Color::Warning),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                            "orb",
+                            CELL as u16,
+                            CELL as u16,
+                        ))
+                        .tint(self.theme.color(Color::Warning)),
                     );
                 }
             }
@@ -380,7 +387,11 @@ impl Ui {
                 let beacon = |painter: &mut Painter<'_>| {
                     for step in 0..=16 {
                         let [x, y] = simulation::Simulation::arc(f64::from(step) / 16.);
-                        painter.sprite(Rect::new(80 + x, 222 + y, 8, 8), "dot", ink);
+                        painter.image(
+                            Rect::new(80 + x, 222 + y, 8, 8),
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new("dot", 8, 8))
+                                .tint(ink),
+                        );
                     }
                 };
                 if live.paused || demo.reduced_motion {

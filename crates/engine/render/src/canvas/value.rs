@@ -208,6 +208,6 @@ fn reduced_countdown_survives_redraw_and_stops_at_zero() {
     assert!(tracks.retains_sample());
     assert!(!tracks.playing(ms(2250)));
     assert!(
-        matches!(&root.draws[0].paint, forma_model::Paint::Vector { graphic, .. } if graphic.commands.is_empty())
+        matches!(&root.draws[0].paint, forma_model::Paint::Image(spec) if matches!(spec.source(),forma_model::ImageSource::Vector(graphic) if graphic.commands.is_empty()))
     );
 }

@@ -1,5 +1,5 @@
 use crate::{DENSITY, GlyphPlacement};
-use forma_model::EngineError;
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -20,8 +20,6 @@ pub enum Ink {
         /// Mirror the mask to draw the right-hand edge.
         right: bool,
     },
-    /// Named sprite in the atlas.
-    Sprite(String),
     /// Alpha bytes at logical resolution.
     Mask(Arc<[u8]>),
     /// Straight-alpha RGBA bytes at logical resolution.
@@ -51,6 +49,15 @@ pub struct Glyph {
 }
 
 impl Glyph {
+    /// Physical samples per axis for this glyph.
+    pub fn density(&self) -> u16 {
+        match self.ink {
+            Ink::RoundEdge { .. } if self.texture_height() <= 256 / DENSITY => DENSITY,
+            Ink::Dense(_) | Ink::DenseRgba(_) => DENSITY,
+
+            _ => 1,
+        }
+    }
     pub(super) fn advance(&self) -> Option<i32> {
         if self.ink == Ink::Hit {
             return Some(i32::from(self.width));
@@ -99,14 +106,7 @@ pub struct Mask {
 
 impl Mask {
     /// Create a square rounded mask with side length `2 * radius + 1`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EngineError::Layout`] for a radius greater than 127.
-    pub fn rounded(radius: u8) -> Result<Self, EngineError> {
-        if radius > 127 {
-            return Err(EngineError::Layout("rounded mask exceeds 256px".into()));
-        }
+    pub fn rounded(radius: u8) -> Self {
         let side = 2 * u16::from(radius) + 1;
         let mut alpha = Vec::with_capacity(usize::from(side).pow(2));
         let radius = i32::from(radius);
@@ -117,11 +117,11 @@ impl Mask {
                 alpha.push(coverage(horizontal, vertical, radius));
             }
         }
-        Ok(Self {
+        Self {
             width: side,
             height: side,
             alpha,
-        })
+        }
     }
 }
 

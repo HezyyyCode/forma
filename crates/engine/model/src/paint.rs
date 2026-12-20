@@ -1,7 +1,4 @@
-use crate::{
-    ImageFit, ImageRef, ImageStyle, Insets, NativeAsset, NineSliceSource, Rect, RichText, TextRun,
-    Typography, VectorGraphic,
-};
+use crate::{ImageSource, Rect, RichText, TextRun, Typography};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, sync::Arc, time::Duration};
 
@@ -55,96 +52,28 @@ impl StaticLayerRef {
     }
 }
 
-/// Source bitmap and sampling arrangement for [`Paint::Image`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ImageSource {
-    /// Live Minecraft object.
-    Native {
-        /// Object supplied by the client.
-        asset: NativeAsset,
-        /// Author-provided artwork for unsupported geometry.
-        fallback: Option<crate::ImageFallback>,
-    },
-    /// Shared vector artwork.
-    Vector(Arc<VectorGraphic>),
-    /// A single registered bitmap.
-    Static(ImageRef),
-    /// A sprite identified by its resource name.
-    Sprite(String),
-    /// A resizable bitmap with preserved corner regions.
-    NineSlice {
-        /// Sprite or registered bitmap to divide into nine regions.
-        source: NineSliceSource,
-        /// Insets defining the corner and edge regions.
-        border: Insets,
-    },
-    /// A uniformly divided sheet played in row-major order.
-    Animated {
-        /// Bitmap containing every frame.
-        sheet: ImageRef,
-        /// Number of frame columns.
-        cols: u16,
-        /// Number of frame rows.
-        rows: u16,
-        /// Playback rate in frames per second.
-        fps: u16,
-    },
-}
-
-impl ImageSource {
-    /// Source pixels occupied by each frame of an animated sheet, in row-major order.
-    pub fn frames(&self) -> Option<impl ExactSizeIterator<Item = Rect> + use<>> {
-        let Self::Animated {
-            sheet, cols, rows, ..
-        } = self
-        else {
-            return None;
-        };
-        if *cols == 0 || *rows == 0 || sheet.width % cols != 0 || sheet.height % rows != 0 {
-            return None;
-        }
-        let width = i32::from(sheet.width / cols);
-        let height = i32::from(sheet.height / rows);
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let columns = i32::from(*cols);
-        let count = i32::from(*rows).checked_mul(columns)?;
-        Some((0..count).map(move |frame| {
-            Rect::new(
-                frame % columns * width,
-                frame / columns * height,
-                width,
-                height,
-            )
-        }))
-    }
+/// One operation applied to the composited contents of a painter scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupEffect {
+    /// Group alpha, applied after children are blended.
+    Opacity(u8),
+    /// Transform around the top left of the local coordinate system.
+    Transform(crate::Affine2),
+    /// Mask in local coordinates.
+    Clip(Arc<crate::Path>, crate::FillRule),
 }
 
 /// Content to draw in a node or [`Draw`] rectangle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Paint {
+    /// Ordered local commands recorded by a painter scope.
+    Group(GroupEffect, Vec<Draw>),
     /// Place a precomputed decorative display list.
     StaticLayer(StaticLayerRef),
     /// Lay out a sequence of styled runs and inline assets.
     Text(RichText),
-    /// Draw a bitmap, sprite or animation.
-    Image {
-        /// Source pixels and frame arrangement.
-        source: ImageSource,
-        /// Source crop and RGB tint.
-        style: ImageStyle,
-        /// How the source fills the destination rectangle.
-        fit: ImageFit,
-    },
-    /// Draw a shared sequence of vector commands.
-    Vector {
-        /// Paths and their fill or stroke styles.
-        graphic: Arc<VectorGraphic>,
-        /// How the graphic maps into the destination rectangle.
-        fit: ImageFit,
-    },
-
+    /// Fit artwork inside this drawing rectangle.
+    Image(crate::ImageSpec),
     /// Color a row-major alpha bitmap.
     Mask {
         /// Coverage bytes in row-major order.
@@ -154,32 +83,89 @@ pub enum Paint {
     },
 }
 
+impl Draw {
+    pub(crate) fn walk(&self) -> impl Iterator<Item = &Self> {
+        let nested: Option<Box<dyn Iterator<Item = &Self> + '_>> =
+            if let Paint::Group(_, children) = &self.paint {
+                Some(Box::new(children.iter().flat_map(Self::walk)))
+            } else {
+                None
+            };
+        std::iter::once(self).chain(nested.into_iter().flatten())
+    }
+    pub(crate) fn clear_effects(&mut self) {
+        self.effect = Effect::NONE;
+        if let Paint::Group(_, children) = &mut self.paint {
+            for child in children {
+                child.clear_effects();
+            }
+        }
+    }
+}
 impl Paint {
-    /// Frame rate of a sheet with more than one distinct frame.
-    pub fn frame_rate(&self) -> Option<u16> {
-        let Self::Image { source, .. } = self else {
-            return None;
+    pub(crate) fn reduce_motion(&mut self) {
+        match self {
+            Self::Group(_, items) => {
+                for item in items {
+                    item.paint.reduce_motion()
+                }
+            }
+            Self::Image(image) => image.reduce_motion(),
+            Self::Text(text) => {
+                for run in &mut text.runs {
+                    if let TextRun::Image(i) = run {
+                        i.image.reduce_motion()
+                    }
+                }
+            }
+            Self::StaticLayer(_) | Self::Mask { .. } => {}
+        }
+    }
+
+    /// Images in declaration order, including inline runs.
+    pub fn image_sources(&self) -> impl Iterator<Item = &ImageSource> {
+        let direct = if let Self::Image(crate::ImageSpec { source, .. }) = self {
+            Some(source)
+        } else {
+            None
         };
-        let ImageSource::Animated { fps, .. } = source else {
-            return None;
+        let runs = if let Self::Text(t) = self {
+            t.runs.as_slice()
+        } else {
+            &[]
         };
-        (*fps > 0 && source.frames()?.len() > 1).then_some(*fps)
+        let nested: Option<Box<dyn Iterator<Item = &ImageSource> + '_>> =
+            if let Self::Group(_, items) = self {
+                Some(Box::new(items.iter().flat_map(|d| d.paint.image_sources())))
+            } else {
+                None
+            };
+        direct
+            .into_iter()
+            .chain(nested.into_iter().flatten())
+            .chain(runs.iter().filter_map(|run| match run {
+                TextRun::Image(i) => Some(&i.image.source),
+                TextRun::Span(_) => None,
+            }))
     }
 
     pub(crate) fn sample_image(&mut self, elapsed: Duration) {
-        let Self::Image { source, style, .. } = self else {
-            return;
-        };
-        let ImageSource::Animated { sheet, fps, .. } = &*source else {
-            return;
-        };
-        let Some(mut frames) = source.frames() else {
-            return;
-        };
-        let frame = elapsed.as_nanos() * u128::from(*fps) / 1_000_000_000;
-        let count = frames.len() as u128;
-        style.source = frames.nth((frame % count) as usize);
-        *source = ImageSource::Static(sheet.clone());
+        match self {
+            Self::Group(_, items) => {
+                for item in items {
+                    item.paint.sample_image(elapsed);
+                }
+            }
+            Self::Image(crate::ImageSpec { source, .. }) => source.sample(elapsed),
+            Self::Text(t) => {
+                for run in &mut t.runs {
+                    if let TextRun::Image(i) = run {
+                        i.image.source.sample(elapsed);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Return the first explicit text color, image tint or mask color when present.
@@ -189,9 +175,9 @@ impl Paint {
                 TextRun::Span(span) => span.color,
                 TextRun::Image(_) => None,
             }),
-            Self::Image { style, .. } => Some(style.tint),
+            Self::Image(crate::ImageSpec { tint, .. }) => Some(*tint),
             Self::Mask { color, .. } => Some(*color),
-            Self::Vector { .. } | Self::StaticLayer(_) => None,
+            Self::StaticLayer(_) | Self::Group(..) => None,
         }
     }
 
@@ -206,9 +192,9 @@ impl Paint {
                     }
                 }
             }
-            Self::Image { style, .. } => style.tint = rgb,
+            Self::Image(crate::ImageSpec { tint, .. }) => *tint = rgb,
             Self::Mask { color, .. } => *color = rgb,
-            Self::Vector { .. } | Self::StaticLayer(_) => {}
+            Self::StaticLayer(_) | Self::Group(..) => {}
         }
     }
 }

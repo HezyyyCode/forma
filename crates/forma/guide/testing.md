@@ -95,7 +95,7 @@ assert_eq!(*requests.lock().map_err(|_| "save log unavailable")?, vec![75]);
 Resolving a view only checks the reference. This test gives a HUD a 4 × 2 sheet containing two 2 × 2 frames. At two frames per second the red square should turn blue after 500 ms. It also checks that the workbench rejects a bitmap with the wrong dimensions.
 
 ```rust
-use forma::drawing::{Image, ImageStyle};
+use forma::drawing::{Image, PixelSheet};
 use forma::prelude::*;
 use forma::preview::Workbench;
 
@@ -103,7 +103,7 @@ const SHEET: ImageRef = ImageRef::new("team:badge", 4, 2);
 let corner = HudPlacement { anchor: Anchor::TopLeft, ..Default::default() };
 let app = Program::new(|| (), |_, ()| {})
     .hud("team", corner, |_| canvas(|p| {
-        p.animated_image(Rect::new(0, 0, 20, 20), SHEET, 2, 1, 2, ImageStyle::default());
+        p.image(Rect::new(0, 0, 20, 20), PixelSheet::new(SHEET, 2, 1).play(2).unwrap());
     }).size(20, 20));
 let bench = Workbench::program("Badge", app)?;
 let wrong = Image::from_rgba(1, 1, vec![255; 4])?;
@@ -124,7 +124,7 @@ assert_eq!(&second[..4], &blue);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`ImageRef` describes the entire sheet. The painter scales each frame to 20 × 20. One logical pixel in `session.pixels` covers 3 × 3 RGBA pixels. Use `image_dense` for a source bitmap at three times the reference width and height.
+`ImageRef` describes the entire sheet. The painter scales each frame to 20 × 20. One logical pixel in `session.pixels` covers 3 × 3 RGBA pixels. Use `PixelRegistration::new(image).dense()` for a source bitmap at three times the reference width and height.
 
 ## Locate a failure
 

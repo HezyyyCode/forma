@@ -346,7 +346,7 @@ fn translucent_groups_keep_native_text_and_assets_in_paint_order() {
 
     let content = RichText::new()
         .push("Reset")
-        .asset(NativeAsset::item("minecraft:item/diamond"))
+        .image(NativeAsset::item("minecraft:item/diamond"))
         .span(TextSpan::new("背包").font(Font::Uniform));
     let group = Node::stack("group")
         .size(120, 32)

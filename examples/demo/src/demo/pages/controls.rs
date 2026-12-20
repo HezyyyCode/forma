@@ -38,10 +38,10 @@ impl Ui {
         self.surface(key, Control::default(), false, action)
             .named(title)
             .draw(|p| {
-                p.sprite(
+                p.image(
                     Rect::new(13, 12, 18, 18),
-                    icon,
-                    self.theme.color(Color::Text),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new(icon, 18, 18))
+                        .tint(self.theme.color(Color::Text)),
                 );
                 p.text(
                     Rect::new(32, 11, 64, 22),

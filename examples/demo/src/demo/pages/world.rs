@@ -21,10 +21,13 @@ pub(super) fn terrain(p: &mut Painter<'_>, world: &Simulation) {
                 tile,
                 tile,
             );
-            p.bitmap(
+            p.image(
                 Rect::new(x, y, tile, tile),
-                ImageRef::new("archipelago", width, height),
-                ImageStyle::default().source(crop),
+                forma::model::ImageSpec::new(
+                    forma::model::PixelImage::new(ImageRef::new("archipelago", width, height))
+                        .crop(crop),
+                )
+                .fit(forma::model::ImageFit::Fill),
             );
         }
     }
@@ -46,7 +49,11 @@ pub(super) fn map(p: &mut Painter<'_>, world: &Simulation) {
                 ([594, -118], "drop"),
             ] {
                 p.rounded(Rect::new(x - 16, y - 16, 32, 32), 16, NIGHT);
-                p.sprite(Rect::new(x - 9, y - 9, 18, 18), icon, 0xffdc8e);
+                p.image(
+                    Rect::new(x - 9, y - 9, 18, 18),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new(icon, 18, 18))
+                        .tint(0xffdc8e),
+                );
             }
             if let Some(([x, y], [end_x, end_y])) = world.start.zip(world.marker) {
                 let (dx, dy) = (end_x - x, end_y - y);
@@ -56,10 +63,14 @@ pub(super) fn map(p: &mut Painter<'_>, world: &Simulation) {
                     for step in 1..steps {
                         let left = x + dx * step / steps;
                         let top = y + dy * step / steps;
-                        p.sprite(
+                        p.image(
                             Rect::new(left - size / 2, top - size / 2, size, size),
-                            if size == 8 { "dot" } else { "point" },
-                            color,
+                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                                if size == 8 { "dot" } else { "point" },
+                                size as u16,
+                                size as u16,
+                            ))
+                            .tint(color),
                         );
                     }
                 }
@@ -67,7 +78,11 @@ pub(super) fn map(p: &mut Painter<'_>, world: &Simulation) {
             for (pin, color) in [(world.start, 0x54f4dd), (world.marker, 0xffc04c)] {
                 if let Some([x, y]) = pin {
                     p.rounded(Rect::new(x - 13, y - 13, 26, 26), 13, NIGHT);
-                    p.sprite(Rect::new(x - 8, y - 8, 16, 16), "orb", color);
+                    p.image(
+                        Rect::new(x - 8, y - 8, 16, 16),
+                        forma::model::ImageSpec::new(forma::model::SpriteRef::new("orb", 16, 16))
+                            .tint(color),
+                    );
                 }
             }
         });
@@ -121,9 +136,17 @@ impl Ui {
                 20,
                 if active { accent } else { link },
             );
-            p.sprite(Rect::new(x - 9, y - 9, 18, 18), icon, color);
+            p.image(
+                Rect::new(x - 9, y - 9, 18, 18),
+                forma::model::ImageSpec::new(forma::model::SpriteRef::new(icon, 18, 18))
+                    .tint(color),
+            );
             if active {
-                p.sprite(Rect::new(x + 20, y - 20, 18, 18), "check", accent);
+                p.image(
+                    Rect::new(x + 20, y - 20, 18, 18),
+                    forma::model::ImageSpec::new(forma::model::SpriteRef::new("check", 18, 18))
+                        .tint(accent),
+                );
             }
             p.text(
                 Rect::new(x - 54, y + 27, 108, 20),

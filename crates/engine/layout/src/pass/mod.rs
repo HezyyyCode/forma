@@ -87,6 +87,7 @@ impl Engine<'_> {
         tooltips: bool,
     ) -> Result<Projection, EngineError> {
         Self::validate_profile(profile)?;
+        view.check_images(self.pixels)?;
         let mut result = Self::empty(profile);
         let tips;
         let mut pass = Pass::new(self, &mut result);
@@ -132,6 +133,9 @@ impl Engine<'_> {
         style: &Style,
         list: &forma_model::DisplayList,
     ) -> Result<(Vec<forma_scene::Primitive>, Option<String>), EngineError> {
+        for source in list.0.iter().flat_map(|d| d.paint.image_sources()) {
+            source.check(self.pixels)?;
+        }
         let mut result = Self::empty(profile);
         let mut pass = Pass::new(self, &mut result);
         pass.local_draws(0, "patch", style, &list.0, bounds, clip)?;
@@ -286,7 +290,36 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
         origin: Rect,
         clip: Rect,
     ) -> Result<(), EngineError> {
+        self.draw_scope(
+            node,
+            key,
+            style,
+            draws,
+            origin,
+            clip,
+            None,
+            forma_model::PaintOptions::DEFAULT,
+        )
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "pass the local paint context without cloning the style"
+    )]
+    fn draw_scope(
+        &mut self,
+        node: usize,
+        key: &str,
+        style: &Style,
+        draws: &[forma_model::Draw],
+        origin: Rect,
+        clip: Rect,
+        scope: Option<&Arc<forma_scene::PaintScope>>,
+        inherited: forma_model::PaintOptions,
+    ) -> Result<(), EngineError> {
         for draw in draws {
+            if let forma_model::Paint::Image(spec) = &draw.paint {
+                spec.validate()?;
+            }
             let local = draw.bounds;
             if !(0..=LIMIT).contains(&local.width) || !(0..=LIMIT).contains(&local.height) {
                 return Err(EngineError::Layout(format!("{key}: invalid draw size")));
@@ -309,6 +342,43 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
                     visible
                 }
             };
+            let options = forma_model::PaintOptions {
+                fit: draw.viewport_fit.unwrap_or(inherited.fit),
+                anchor: style.viewport_anchor,
+                effect: forma_model::Effect {
+                    color: draw.effect.color.or(inherited.effect.color),
+                    opacity: draw.effect.opacity.or(inherited.effect.opacity),
+                },
+            };
+            if let forma_model::Paint::Group(effect, children) = &draw.paint {
+                let bounds = if matches!(effect, forma_model::GroupEffect::Opacity(_)) {
+                    viewport
+                } else {
+                    rect
+                };
+                let group = Arc::new(forma_scene::PaintScope {
+                    parent: scope.cloned(),
+                    effect: effect.clone(),
+                    bounds,
+                    clip: viewport,
+                });
+                let start = self.result.display_list.len();
+                let preload = self.result.preload.len();
+                self.draw_scope(
+                    node,
+                    key,
+                    style,
+                    children,
+                    rect,
+                    bounds,
+                    Some(&group),
+                    options,
+                )?;
+                if preload == self.result.preload.len() {
+                    paint::bake_group(&mut self.result.display_list, start, &group)?;
+                }
+                continue;
+            }
             if let Some(visible) = rect.intersect(viewport) {
                 let typography = draw.typography.as_ref().unwrap_or(&style.typography);
                 let start = self.result.display_list.len();
@@ -318,12 +388,13 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
                     .iter_mut()
                     .chain(&mut self.result.preload[preload..])
                 {
-                    item.options = forma_model::PaintOptions {
-                        fit: draw.viewport_fit.unwrap_or_default(),
-                        anchor: style.viewport_anchor,
-                        effect: draw.effect,
-                    };
-                    if draw.clip.is_some() {
+                    item.scope = scope.cloned();
+                    item.options = options;
+                    if draw.clip.is_some()
+                        && item.bounds.intersect(viewport) == item.bounds.intersect(item.clip)
+                    {
+                        // Reuse the parent material across moving artwork only when
+                        // doing so preserves the fitted image's visible pixels.
                         item.local_clip = true;
                         item.clip = viewport;
                     }
@@ -354,7 +425,12 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
         if source.layer.is_some_and(|layer| !layer.visible) {
             visual.get_or_insert_default().visible = false;
         }
-        let retained = view.skin.is_some()
+        let retained = view
+            .draws
+            .iter()
+            .chain(&view.foregrounds)
+            .any(|d| matches!(d.paint, forma_model::Paint::Group(..)))
+            || view.skin.is_some()
             || visual.is_some()
             || context.retained.is_some()
             || matches!(view.style.overflow, Overflow::Scroll(_));
@@ -458,6 +534,8 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
             let parent = context.retained;
             context.retained = layer;
             self.result.layers.push(forma_scene::SceneNode {
+                key: self.result.layout.boxes[node].key.as_str().into(),
+                group: None,
                 node,
                 parent,
                 bounds,

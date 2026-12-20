@@ -7,7 +7,7 @@ mod runtime;
 
 use crate::PreviewEntry;
 use drawing::{DrawingBuilder, drawing};
-use forma_assets::{DENSITY, Image, Mask, VectorSupport};
+use forma_assets::{Image, Mask, PixelRegistration, VectorSupport};
 use forma_model::{EngineError, FormValues, ImageRef, Input, NativeForm, Node, Profile};
 use forma_render::{CustomLayout, Engine, HudPlacement, NativeDialogSpec, motion::Tracks};
 use std::{
@@ -208,13 +208,13 @@ struct Registry {
     locale: String,
     fonts: Vec<Vec<u8>>,
     native_fonts: forma_assets::NativeFonts,
-    sprites: Vec<(String, Mask)>,
+    sprites: Vec<(String, PixelRegistration<Mask>)>,
     layers: Vec<(
         forma_model::StaticLayerRef,
         forma_runtime::StaticVisual,
         Arc<forma_model::Theme>,
     )>,
-    images: Vec<(String, u16, Image)>,
+    images: Vec<(String, PixelRegistration<Image>)>,
     vector_support: VectorSupport,
     atlas_hooks: Vec<AtlasHook>,
     precompile_hooks: Vec<PrecompileHook>,
@@ -325,8 +325,12 @@ impl Workbench {
     }
 
     /// Register a named alpha mask for use as a sprite.
-    pub fn sprite(mut self, name: impl Into<String>, mask: Mask) -> Self {
-        self.registry_mut().sprites.push((name.into(), mask));
+    pub fn sprite(
+        mut self,
+        name: impl Into<String>,
+        mask: impl Into<PixelRegistration<Mask>>,
+    ) -> Self {
+        self.registry_mut().sprites.push((name.into(), mask.into()));
         self
     }
 
@@ -335,70 +339,32 @@ impl Workbench {
     /// # Errors
     ///
     /// Returns [`EngineError::Layout`] if the image and reference dimensions differ.
-    pub fn image(mut self, target: &ImageRef, image: Image) -> Result<Self, EngineError> {
-        if image.width != target.width || image.height != target.height {
-            return Err(EngineError::Layout(format!(
-                "image {} dimensions {}x{} do not match {}x{}",
-                target.name, image.width, image.height, target.width, target.height
-            )));
-        }
+    pub fn image(
+        mut self,
+        target: &ImageRef,
+        image: impl Into<PixelRegistration<Image>>,
+    ) -> Result<Self, EngineError> {
+        let image = image.into();
+        image.check(target)?;
         self.registry_mut()
             .images
-            .push((target.name.to_string(), 1, image));
+            .push((target.name.to_string(), image));
         Ok(self)
     }
-
-    /// Register a bitmap sampled at [`forma_assets::DENSITY`] pixels per logical unit.
-    ///
-    /// # Errors
-    ///
-    /// Rejects dimensions that differ from the scaled image reference.
-    pub fn image_dense(mut self, target: &ImageRef, image: Image) -> Result<Self, EngineError> {
-        if image.width != target.width * DENSITY || image.height != target.height * DENSITY {
-            return Err(EngineError::Layout(format!(
-                "dense image {} dimensions {}x{} do not match {}x{}",
-                target.name,
-                image.width,
-                image.height,
-                target.width * DENSITY,
-                target.height * DENSITY
-            )));
-        }
-        self.registry_mut()
-            .images
-            .push((target.name.to_string(), DENSITY, image));
-        Ok(self)
-    }
-
-    /// Decode and register a PNG at logical resolution.
-    ///
-    /// # Errors
-    ///
-    /// Reports PNG decoding errors and mismatched dimensions.
-    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
-    pub fn image_png(self, target: &ImageRef, png_bytes: &[u8]) -> Result<Self, EngineError> {
-        let image = Image::from_png(png_bytes)?;
-        self.image(target, image)
-    }
-
-    /// Decode and register a high-density PNG.
-    ///
-    /// # Errors
-    ///
-    /// Reports invalid PNG data and mismatches with the scaled reference dimensions.
-    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
-    pub fn image_dense_png(self, target: &ImageRef, png_bytes: &[u8]) -> Result<Self, EngineError> {
-        let image = Image::from_png(png_bytes)?;
-        self.image_dense(target, image)
-    }
-
     /// Select the surfaces that need vector carrier resources.
     pub fn vectors(mut self, support: VectorSupport) -> Self {
         self.registry_mut().vector_support = support;
         self
     }
 
-    /// Register high-density textures (`register_texture`) or custom atlas assets before view compilation.
+    /// Set the additional animation recipe budget per transaction.
+    pub fn image_frame_budget(self, limit: usize) -> Self {
+        self.configure_atlas(move |a| {
+            a.set_image_frame_budget(limit);
+            Ok(())
+        })
+    }
+    /// Configure custom atlas assets before view compilation.
     pub fn configure_atlas(
         mut self,
         hook: impl Fn(&mut forma_assets::Atlas) -> Result<(), EngineError> + Send + Sync + 'static,
