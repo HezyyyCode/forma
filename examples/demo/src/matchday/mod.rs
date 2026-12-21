@@ -19,8 +19,9 @@ pub(crate) const SCORE: HudPlacement = HudPlacement {
 };
 pub(crate) const BOARD: (u16, u16) = (480, 240);
 
+/// Team scores shared by the match controls, board and HUD.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Score([u8; 2]);
+pub struct Score([u8; 2]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Change {
@@ -73,11 +74,11 @@ pub(crate) fn program() -> forma::runtime::Program<Score, Message> {
         Command, Effects, Profile, Program, ScrollScope, SurfaceSpec, View, Visual,
         WorldPanelOptions,
     };
-    Program::new(Score::default, |score: &mut Score, msg| match msg {
+    Program::with_model(Score::default, |score, msg, _| match msg {
         Message::Open => Effects::from(Command::OpenPage("match".into())),
         Message::Control(Action::Close) => Command::ClosePage.into(),
         Message::Control(Action::Update(change)) => {
-            score.apply(change);
+            score.write().apply(change);
             Effects::none()
         }
     })

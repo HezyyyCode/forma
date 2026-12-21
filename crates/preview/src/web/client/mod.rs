@@ -6,6 +6,7 @@ mod cursor;
 mod data;
 mod form;
 mod inspector;
+mod post;
 mod runtime;
 mod workbench;
 
@@ -24,7 +25,7 @@ use wasm_bindgen_futures::spawn_local;
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start_live() {
     release_module();
-    mount(backend::Live);
+    mount(backend::Live::new());
 }
 
 // Once instantiated, the page no longer needs a second copy of the module.
@@ -75,7 +76,7 @@ fn mount<B: Backend>(mut backend: B) {
                 leptos::mount::mount_to_body(move || {
                     let (send, receive) = futures_channel::mpsc::channel(32);
                     let ui = Ui::new(info, snapshot, send);
-                    runtime::observe(ui, B::LIVE);
+                    runtime::observe(ui, backend.client());
                     spawn_local(runtime::run(backend, ui, receive));
                     view! { <workbench::Workbench ui=ui live=B::LIVE/> }
                 });
@@ -87,21 +88,38 @@ fn mount<B: Backend>(mut backend: B) {
 
 async fn bootstrap(backend: &mut impl Backend) -> Result<(Info, Snapshot), String> {
     let info = backend.info().await?;
-    if let Some(id) = preference("entry")
-        && let Some(index) = info.entries.iter().position(|entry| entry.id == id)
-    {
-        backend.input(Request::Open { index }).await?;
-    }
+    let entry =
+        preference("entry").and_then(|id| info.entries.iter().position(|entry| entry.id == id));
     let reduced = preference("motion").map_or_else(system_motion, |value| value == "1");
-    backend.input(Request::Motion { reduced }).await?;
-    if let Some(value) = preference("cutoff") {
-        backend
-            .input(Request::WorldAlpha {
-                enabled: value != "0",
-            })
-            .await?;
+    let mut initial = Some(backend::Initial { entry, reduced });
+    // No snapshot exists yet, so the workbench cannot show its normal retry
+    // action. Keep this backend and its initialization inputs intact.
+    loop {
+        let message = match backend
+            .render(initial.take())
+            .await
+            .and_then(|json| parse(&json))
+        {
+            Ok(snapshot) => return Ok((info, snapshot)),
+            Err(message) => message,
+        };
+        let body = document().body().ok_or("missing preview document")?;
+        let (retry, wait) = futures_channel::oneshot::channel();
+        let _prompt = leptos::mount::mount_to(body, move || {
+            let retry = StoredValue::new(Some(retry));
+            view! {
+                <div>
+                    <p role="alert">{message}</p>
+                    <button id="retry" on:click=move |_| {
+                        if let Some(retry) = retry.write_value().take() {
+                            let _ = retry.send(());
+                        }
+                    }>"Retry render"</button>
+                </div>
+            }
+        });
+        wait.await.map_err(|_| "preview closed")?;
     }
-    Ok((info, parse(&backend.render().await?)?))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {

@@ -1,13 +1,15 @@
 //! Route input against the published interaction map.
 
-use super::{Change, Pending, PreviewSession};
-use crate::{PreviewApp, PreviewSurface, snapshot};
+use super::{Change, PreviewSession};
+use crate::{PreviewApp, PreviewState, PreviewSurface, snapshot};
 use forma_model::{FormValues, Input, MouseButton, Shortcut};
 use forma_runtime::input::{self, KeyRoute};
 
 impl<A: PreviewApp> PreviewSession<A> {
     fn accepts_input(&self, generation: u32) -> bool {
-        !self.failed && self.pending.is_none() && u64::from(generation) == self.revision.interaction
+        self.publication == super::Publication::Ready
+            && self.pending.is_none()
+            && u64::from(generation) == self.revision.interaction
     }
 
     /// Confirm a primary action by its published generation and target index.
@@ -19,19 +21,13 @@ impl<A: PreviewApp> PreviewSession<A> {
         if !self.accepts_input(generation) {
             return Err("stale frame".into());
         }
-        if matches!(&self.scene,Some(PreviewSurface::NativeDialog(frame)) if frame.exit().is_some_and(|exit|exit.0==index))
+        if matches!(self.active.surface(),Some(PreviewSurface::NativeDialog(frame)) if frame.exit().is_some_and(|exit|exit.0==index))
         {
-            let mut next = self.app.clone();
-            next.exit_native_dialog()?;
-            self.pending = Some(Pending {
-                app: next,
-                change: Change::Remount,
-            });
-            return Ok(());
+            return self.update(Change::Remount, |local, ctx| local.exit_native_dialog(ctx));
         }
         let action = self
-            .scene
-            .as_ref()
+            .active
+            .surface()
             .and_then(|surface| surface.action_for(index, MouseButton::Primary))
             .ok_or("invalid action")?;
         let action = action.clone();
@@ -53,7 +49,7 @@ impl<A: PreviewApp> PreviewSession<A> {
         if !self.accepts_input(generation) {
             return Err("stale frame".into());
         }
-        let scene = self.scene.as_ref().ok_or("outside target")?;
+        let scene = self.active.surface().ok_or("outside target")?;
         if let PreviewSurface::NativeDialog(frame) = scene {
             if !frame.hotspots().iter().any(|hit| {
                 hit.target.0 == index
@@ -86,13 +82,13 @@ impl<A: PreviewApp> PreviewSession<A> {
         phase: forma_model::DragPhase,
     ) -> Result<(), String> {
         use forma_model::DragPhase;
-        if self.pending.is_some() || self.failed {
+        if self.pending.is_some() || self.publication != super::Publication::Ready {
             return Err("inactive frame".into());
         }
-        let Some(PreviewSurface::Screen(frame)) = &self.scene else {
-            return Err("drag requires a screen".into());
-        };
         if phase == DragPhase::Start {
+            let Some(PreviewSurface::Screen(frame)) = self.active.surface() else {
+                return Err("drag requires a screen".into());
+            };
             if !self.accepts_input(generation) || self.capture.is_some() {
                 return Err("stale drag".into());
             }
@@ -110,20 +106,46 @@ impl<A: PreviewApp> PreviewSession<A> {
             });
             return Ok(());
         }
-        let capture = self
-            .capture
-            .as_ref()
-            .filter(|c| c.index == index && c.generation == generation && c.start == start)
-            .ok_or("stale drag")?;
+        if !self.captured_drag(generation, index, start) {
+            return Err("stale drag".into());
+        }
+        self.continue_drag(end, phase)
+    }
+
+    // Host interruptions use the same transaction as a browser Cancel, even
+    // when a failed publication has temporarily blocked external input.
+    pub(super) fn cancel_drag(&mut self) -> Result<(), String> {
+        if let Some(capture) = &self.capture
+            && self
+                .active
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.window == self.window())
+        {
+            self.continue_drag(capture.start, forma_model::DragPhase::Cancel)?;
+        }
+        Ok(())
+    }
+
+    fn continue_drag(
+        &mut self,
+        end: [i32; 2],
+        phase: forma_model::DragPhase,
+    ) -> Result<(), String> {
+        use forma_model::DragPhase;
+        let Some(PreviewSurface::Screen(frame)) = self.active.surface() else {
+            return Err("drag requires a screen".into());
+        };
+        let capture = self.capture.as_ref().ok_or("stale drag")?;
         let (action, event) = capture
             .drag
             .event(frame, end, phase)
             .ok_or("missing drag control")?;
-        let action = action.clone();
+        self.stage_input(action.clone(), event, Change::Refresh)?;
         if matches!(phase, DragPhase::End | DragPhase::Cancel) {
             self.capture = None;
         }
-        self.stage_input(action, event, Change::Refresh)
+        Ok(())
     }
 
     /// Update hover feedback on a screen. Pass `None` when the pointer leaves.
@@ -155,13 +177,13 @@ impl<A: PreviewApp> PreviewSession<A> {
             return Ok(None);
         }
         let valid = |hit: &forma_scene::Hit| hit.is_actionable();
-        match &self.scene {
+        match self.active.surface() {
             Some(PreviewSurface::Screen(frame)) => {
                 if pressed.is_some_and(|id| !frame.target(id).is_some_and(valid)) {
                     return Ok(None);
                 }
                 let old = std::mem::replace(&mut self.pressed, pressed);
-                let result = self.update_screen(None, self.focus, self.pointer);
+                let result = self.update_screen(None, self.focus, self.active.pointer);
                 if result.is_err() {
                     self.pressed = old
                 }
@@ -178,25 +200,8 @@ impl<A: PreviewApp> PreviewSession<A> {
                 else {
                     return Ok(None);
                 };
-                let mut revision = self.revision;
-                revision.bump_visual().map_err(|e| e.to_string())?;
-                let surface = PreviewSurface::WorldPanel(next);
-                let encoded = self.encoder.encode(
-                    &self.app,
-                    &surface,
-                    snapshot::Update {
-                        damage: forma_render::Damage::Full,
-                        revision,
-                        focused: None,
-                        feedback: None,
-                        world_alpha_cutoff: self.world_alpha_cutoff,
-                        world_hover: self.world_hover,
-                    },
-                )?;
-                self.scene = Some(surface);
-                self.revision = revision;
-                self.pressed = pressed;
-                Ok(Some(encoded))
+                self.publish_world(next, self.world_hover, pressed, false)
+                    .map(Some)
             }
             _ => Ok(None),
         }
@@ -216,14 +221,14 @@ impl<A: PreviewApp> PreviewSession<A> {
         if scroll == [0, 0] || !self.accepts_input(generation) {
             return Ok(None);
         }
-        if let Some(PreviewSurface::WorldPanel(current)) = &self.scene {
+        if let Some(PreviewSurface::WorldPanel(current)) = self.active.surface() {
             let index = self.bundle.index();
             let update = current
                 .scrolled_at(
                     index,
                     point,
                     scroll,
-                    (!self.app.meta().reduced_motion).then_some(self.visual_time),
+                    (!self.timing().reduced_motion).then_some(self.visual_time),
                 )
                 .map_err(|e| e.to_string())?;
             if !update.actions.is_empty() {
@@ -232,7 +237,9 @@ impl<A: PreviewApp> PreviewSession<A> {
                     update.frame.iter().flat_map(|frame| frame.scroll_regions()),
                 )?;
                 self.world_hover = None;
-                return self.render().map(Some);
+                return self
+                    .render_frame(update.frame.map(PreviewSurface::WorldPanel), None)
+                    .map(Some);
             }
             let Some(mut frame) = update.frame else {
                 return Ok(None);
@@ -243,29 +250,9 @@ impl<A: PreviewApp> PreviewSession<A> {
             {
                 frame = clean;
             }
-            let mut revision = self.revision;
-            revision.bump_interaction().map_err(|e| e.to_string())?;
-            revision.bump_visual().map_err(|e| e.to_string())?;
-            let surface = PreviewSurface::WorldPanel(frame);
-            let encoded = self.encoder.encode(
-                &self.app,
-                &surface,
-                snapshot::Update {
-                    damage: forma_render::Damage::Full,
-                    revision,
-                    focused: None,
-                    feedback: None,
-                    world_alpha_cutoff: self.world_alpha_cutoff,
-                    world_hover: None,
-                },
-            )?;
-            self.world_hover = None;
-            self.scene = Some(surface);
-            self.revision = revision;
-            self.remember();
-            return Ok(Some(encoded));
+            return self.publish_world(frame, None, None, true).map(Some);
         }
-        let Some(PreviewSurface::Screen(current)) = &self.scene else {
+        let Some(PreviewSurface::Screen(current)) = self.active.surface() else {
             return Ok(None);
         };
         let index = self.bundle.index();
@@ -274,7 +261,7 @@ impl<A: PreviewApp> PreviewSession<A> {
                 index,
                 point,
                 scroll,
-                (!self.app.meta().reduced_motion).then_some(self.visual_time),
+                (!self.timing().reduced_motion).then_some(self.visual_time),
             )
             .map_err(|e| e.to_string())?;
         if !update.actions.is_empty() {
@@ -283,7 +270,7 @@ impl<A: PreviewApp> PreviewSession<A> {
                 update.frame.iter().flat_map(|frame| frame.scroll_regions()),
             )?;
             return self
-                .render_frame(update.frame.as_ref(), Some(point))
+                .render_frame(update.frame.map(PreviewSurface::Screen), Some(point))
                 .map(Some);
         }
         let Some(frame) = update.frame else {
@@ -299,17 +286,14 @@ impl<A: PreviewApp> PreviewSession<A> {
         actions: Vec<(A::Action, forma_model::ScrollInput)>,
         regions: impl Iterator<Item = (forma_model::Rect, &'a forma_scene::ScrollRegion)>,
     ) -> Result<(), String> {
-        let mut next = self.app.clone();
-        if let Some(session) = next.session_mut() {
-            for (_, region) in regions {
-                session.remember_retained(region);
+        self.update(Change::Refresh, |next, ctx| {
+            if let Some(session) = next.session_mut() {
+                for (_, region) in regions {
+                    session.remember_retained(region);
+                }
             }
-        }
-        for (action, scroll) in actions {
-            next.input(action, Input::Scroll(scroll))?;
-        }
-        self.pending = Some(Pending::refresh(next));
-        Ok(())
+            next.scroll_batch(ctx, actions)
+        })
     }
 
     // Encode feedback against the published nodes first. Until encoding succeeds,
@@ -320,7 +304,7 @@ impl<A: PreviewApp> PreviewSession<A> {
         focus: Option<usize>,
         point: Option<[i32; 2]>,
     ) -> Result<Option<String>, String> {
-        let Some(surface @ PreviewSurface::Screen(current)) = self.scene.as_ref() else {
+        let Some(surface @ PreviewSurface::Screen(current)) = self.active.surface() else {
             return Ok(None);
         };
         let index = self.bundle.index();
@@ -343,8 +327,8 @@ impl<A: PreviewApp> PreviewSession<A> {
         } else if let Some(feedback) =
             current.project_feedback(self.visual_time, hover, focus, self.pressed)
         {
-            if focus == self.focus && !feedback.differs(&current.semantics) {
-                self.pointer = point;
+            if focus == self.focus && feedback == current.feedback() {
+                self.active.pointer = point;
                 return Ok(None);
             }
             (None, Some(feedback))
@@ -368,33 +352,46 @@ impl<A: PreviewApp> PreviewSession<A> {
                 frame.damage_since(current)
             });
         let candidate = candidate.map(PreviewSurface::Screen);
-        let encoded = self.encoder.encode(
-            &self.app,
-            candidate.as_ref().unwrap_or(surface),
+        let surface = candidate.as_ref().unwrap_or(surface);
+        let timing = self.timing();
+        let encoded = self.encoder.encode::<A>(
+            &self.active.local,
+            self.active.context(&self.shared),
+            self.player,
+            surface,
             snapshot::Update {
+                reduced_motion: timing.reduced_motion,
+                next_update: super::frame::wake_delay(
+                    self.visual_time,
+                    timing,
+                    self.background_due(),
+                    surface,
+                ),
+                locale: self.active.local.content_locale(),
                 damage,
                 revision,
                 focused: focus,
                 feedback,
-                world_alpha_cutoff: self.world_alpha_cutoff,
+                paused: self.paused,
+                host_reduced_motion: self.environment.reduced_motion,
                 world_hover: None,
             },
         )?;
         if let Some(candidate) = candidate {
-            self.scene = Some(candidate);
-        } else if let Some(PreviewSurface::Screen(current)) = &mut self.scene {
+            *self.active.surface_mut().ok_or("no published frame")? = candidate;
+        } else if let Some(PreviewSurface::Screen(current)) = self.active.surface_mut() {
             current
                 .set_interaction(index, self.visual_time, hover, focus, self.pressed)
                 .map_err(|e| e.to_string())?;
         }
-        self.pointer = point;
+        self.active.pointer = point;
         let changed = moved || self.focus != focus;
         self.focus = focus;
-        self.revision = revision;
+        let json = self.commit_snapshot(encoded)?;
         if changed {
-            self.remember();
+            self.remember(None);
         }
-        Ok(Some(encoded))
+        Ok(Some(json))
     }
 
     /// Dispatch a secondary press on a screen or world panel.
@@ -413,8 +410,8 @@ impl<A: PreviewApp> PreviewSession<A> {
             return Ok(false);
         }
         let Some(hit) = self
-            .scene
-            .as_ref()
+            .active
+            .surface()
             .and_then(|scene| scene.pick_pixel(left, top, MouseButton::Secondary))
         else {
             return Ok(false);
@@ -437,7 +434,7 @@ impl<A: PreviewApp> PreviewSession<A> {
     ///
     /// Rejects stale forms, invalid submitted fields or a failed application callback.
     pub fn form(&mut self, generation: u32, values: Option<FormValues>) -> Result<(), String> {
-        let Some(PreviewSurface::NativeForm(form)) = &self.scene else {
+        let Some(PreviewSurface::NativeForm(form)) = self.active.surface() else {
             return Err("stale form".into());
         };
         if !self.accepts_input(generation) {
@@ -447,10 +444,7 @@ impl<A: PreviewApp> PreviewSession<A> {
             form.validate_values(values)
                 .map_err(|error| error.to_string())?;
         }
-        let mut next = self.app.clone();
-        next.submit_form(values)?;
-        self.pending = Some(Pending::refresh(next));
-        Ok(())
+        self.update(Change::Refresh, |next, ctx| next.submit_form(ctx, values))
     }
 
     /// Synchronize keyboard or assistive technology focus with the active mount.
@@ -458,8 +452,8 @@ impl<A: PreviewApp> PreviewSession<A> {
     /// # Errors
     ///
     /// Rejects non-screen surfaces, stale frames and targets outside keyboard traversal.
-    pub fn focus(&mut self, generation: u32, id: usize) -> Result<(), String> {
-        let Some(PreviewSurface::Screen(frame)) = &self.scene else {
+    pub fn focus(&mut self, generation: u32, id: usize) -> Result<Option<String>, String> {
+        let Some(PreviewSurface::Screen(frame)) = self.active.surface() else {
             return Err("expected a screen".into());
         };
         if !self.accepts_input(generation)
@@ -467,9 +461,7 @@ impl<A: PreviewApp> PreviewSession<A> {
         {
             return Err("stale focus".into());
         }
-        self.focus = Some(id);
-        self.remember();
-        Ok(())
+        self.update_screen(None, Some(id), self.active.pointer)
     }
 
     /// Route one key from the session's current focus. Return the updated snapshot
@@ -482,20 +474,20 @@ impl<A: PreviewApp> PreviewSession<A> {
         if !self.accepts_input(generation) {
             return Err("stale frame".into());
         }
-        let Some(PreviewSurface::Screen(frame)) = &self.scene else {
+        let Some(PreviewSurface::Screen(frame)) = self.active.surface() else {
             return Err("expected a screen".into());
         };
         match input::key(
             frame,
             self.focus,
             key,
-            self.pointer.filter(|_| self.focus.is_none()),
+            self.active.pointer.filter(|_| self.focus.is_none()),
         ) {
             Some(KeyRoute::Activate(action)) => {
                 self.stage_input(action.clone(), Input::Shortcut(key), Change::Refresh)?
             }
             Some(KeyRoute::Focus(next)) => {
-                return self.update_screen(None, Some(next), self.pointer);
+                return self.update_screen(None, Some(next), self.active.pointer);
             }
             Some(KeyRoute::Scroll { point, delta }) => {
                 if let Some((action, input)) =
@@ -511,7 +503,7 @@ impl<A: PreviewApp> PreviewSession<A> {
         self.render().map(Some)
     }
 
-    /// Set or clear the highlighted world target and report whether it changed.
+    /// Publish world hover feedback, returning the new snapshot when it changed.
     ///
     /// # Errors
     ///
@@ -520,34 +512,83 @@ impl<A: PreviewApp> PreviewSession<A> {
         &mut self,
         generation: u32,
         target: Option<crate::WorldHover>,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<String>, String> {
         if !self.accepts_input(generation) {
             return Err("stale frame".into());
         }
-        let Some(PreviewSurface::WorldPanel(frame)) = &self.scene else {
-            let changed = self.world_hover.take().is_some();
-            return Ok(changed);
+        let Some(PreviewSurface::WorldPanel(frame)) = self.active.surface() else {
+            return Ok(None);
         };
-        if let Some(idx) = target
-            && idx.resolve(frame).is_none()
-        {
+        if target.is_some_and(|idx| idx.resolve(frame).is_none()) {
             return Err("invalid target".into());
         }
-        let changed = self.world_hover != target;
-        if changed
-            && let Some(next) = frame
-                .with_interaction(
-                    self.bundle.index(),
-                    self.visual_time,
-                    target.and_then(crate::WorldHover::control),
-                    self.pressed,
-                )
-                .map_err(|e| e.to_string())?
-        {
-            self.scene = Some(PreviewSurface::WorldPanel(next));
+        if self.world_hover == target {
+            return Ok(None);
         }
-        self.world_hover = target;
-        Ok(changed)
+        let frame = frame
+            .with_interaction(
+                self.bundle.index(),
+                self.visual_time,
+                target.and_then(crate::WorldHover::control),
+                self.pressed,
+            )
+            .map_err(|e| e.to_string())?
+            .unwrap_or_else(|| frame.clone());
+        self.publish_world(frame, target, self.pressed, false)
+            .map(Some)
+    }
+
+    fn publish_world(
+        &mut self,
+        frame: forma_render::WorldPanelFrame<A::Action>,
+        hover: Option<crate::WorldHover>,
+        pressed: Option<usize>,
+        scrolled: bool,
+    ) -> Result<String, String> {
+        let mut revision = self.revision;
+        if scrolled {
+            revision.bump_interaction().map_err(|e| e.to_string())?;
+        }
+        revision.bump_visual().map_err(|e| e.to_string())?;
+        let surface = PreviewSurface::WorldPanel(frame);
+        let timing = self.timing();
+        let encoded = self.encoder.encode::<A>(
+            &self.active.local,
+            self.active.context(&self.shared),
+            self.player,
+            &surface,
+            snapshot::Update {
+                reduced_motion: timing.reduced_motion,
+                next_update: super::frame::wake_delay(
+                    self.visual_time,
+                    timing,
+                    self.background_due(),
+                    &surface,
+                ),
+                locale: self.active.local.content_locale(),
+                damage: forma_render::Damage::Full,
+                revision,
+                focused: None,
+                feedback: None,
+                paused: self.paused,
+                host_reduced_motion: self.environment.reduced_motion,
+                world_hover: hover,
+            },
+        )?;
+        let current = self
+            .active
+            .frame
+            .as_deref_mut()
+            .ok_or("no published frame")?;
+        current.surface = surface;
+        current.world_hover = hover;
+        self.world_hover = hover;
+        self.pressed = pressed;
+        let json = self.commit_snapshot(encoded)?;
+        if scrolled {
+            self.remember(None);
+        }
+        Ok(json)
     }
 
     fn stage_input(
@@ -556,21 +597,26 @@ impl<A: PreviewApp> PreviewSession<A> {
         input: Input,
         change: Change,
     ) -> Result<(), String> {
-        let mut next = self.app.clone();
-        if let Change::Activate(id) = change
-            && let Some(PreviewSurface::Screen(frame)) = &self.scene
+        let focus = if let Change::Activate(id) = change
+            && let Some(PreviewSurface::Screen(frame)) = self.active.surface()
             && let Some(target) = frame.target(id).filter(|h| h.focusable())
-            && let Some(session) = next.session_mut()
         {
-            session.remember_focus(
-                Some(target.area.key.as_str()),
-                frame.modal.as_deref(),
-                &self.memory,
-            );
-        }
-        next.input(action, input)?;
-        self.pending = Some(Pending { app: next, change });
-        Ok(())
+            Some((
+                target.area.key.clone(),
+                frame.modal.clone(),
+                self.memory.clone(),
+            ))
+        } else {
+            None
+        };
+        self.update(change, |next, ctx| {
+            if let Some((key, modal, memory)) = focus
+                && let Some(session) = next.session_mut()
+            {
+                session.remember_focus(Some(key.as_str()), modal.as_deref(), &memory);
+            }
+            next.input(ctx, action, input)
+        })
     }
 }
 
@@ -587,7 +633,7 @@ mod tests {
     fn screen_frame(
         session: &PreviewSession<Workbench>,
     ) -> Option<&forma_render::CanvasFrame<WorkbenchAction>> {
-        match session.scene.as_ref()? {
+        match session.active.surface()? {
             PreviewSurface::Screen(frame) => Some(frame),
             _ => None,
         }
@@ -601,7 +647,7 @@ mod tests {
             .screen(
                 "page",
                 "Page",
-                move || {
+                move |_| {
                     counted.fetch_add(1, Ordering::Relaxed);
                     Node::stack("root")
                         .child(Node::new("a").size(30, 20).on_click(0))
@@ -625,7 +671,7 @@ mod tests {
                 .unwrap_err(),
             "input generation exhausted"
         );
-        assert_eq!(session.pointer, None);
+        assert_eq!(session.active.pointer, None);
         assert_eq!(session.focus, Some(0));
         assert_eq!(screen_frame(&session).unwrap().semantics.as_ptr(), storage);
         assert!(
@@ -633,7 +679,11 @@ mod tests {
                 .unwrap()
                 .semantics
                 .iter()
-                .any(|node| node.key == "a" && node.interaction.focused)
+                .any(|node| node.key == "a"
+                    && screen_frame(&session)
+                        .unwrap()
+                        .interaction(&node.key)
+                        .focused)
         );
         session.revision = revision;
 
@@ -657,17 +707,20 @@ mod tests {
         let published = Arc::clone(&screen_frame(&session).unwrap().semantics);
         let hover = Some([2, 2]);
         assert!(session.hover(generation, hover).unwrap().is_some());
-        assert!(!Arc::ptr_eq(
+        assert!(Arc::ptr_eq(
             &screen_frame(&session).unwrap().semantics,
             &published
         ));
-        assert!(published.iter().all(|node| !node.interaction.hovered));
         assert!(
             screen_frame(&session)
                 .unwrap()
                 .semantics
                 .iter()
-                .any(|node| node.key == "a" && node.interaction.hovered)
+                .any(|node| node.key == "a"
+                    && screen_frame(&session)
+                        .unwrap()
+                        .interaction(&node.key)
+                        .hovered)
         );
         assert!(session.hover(generation, hover).unwrap().is_none());
 

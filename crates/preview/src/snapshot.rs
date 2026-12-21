@@ -1,5 +1,5 @@
 //! Serialize borrowed frame data directly into the outgoing snapshot.
-use crate::{PreviewApp, PreviewDownload, PreviewSurface};
+use crate::{PreviewApp, PreviewDownload, PreviewState, PreviewSurface};
 use forma_assets::DENSITY;
 use forma_model::{Control, Fx, MouseButton, NativeForm, Rect, Role, Shortcut};
 use forma_render::{Damage, GlyphStream};
@@ -51,6 +51,8 @@ struct Node<'frame> {
     label: &'frame str,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<&'frame str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range: Option<forma_model::RangeValue>,
     role: Role,
     state: Control,
     interaction: forma_model::InteractionState,
@@ -100,14 +102,18 @@ struct Frame<'frame, A: PreviewApp> {
 #[serde(bound(serialize = ""))]
 struct Snapshot<'frame, A: PreviewApp> {
     damage: Damage,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    post_effects: &'frame [forma_model::PostEffectId],
     next_ms: Option<u32>,
     entry: usize,
-    mount: Option<u64>,
-    connection: Option<u64>,
-    player: Option<usize>,
+    mount: u64,
+    connection: u64,
+    player: usize,
     presentation: crate::protocol::Presentation,
     generation: u32,
     visual_revision: u64,
+    base_visual_revision: u64,
+    elapsed_ms: u64,
     focused: Option<usize>,
     frame: Option<Frame<'frame, A>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,13 +130,14 @@ struct Snapshot<'frame, A: PreviewApp> {
     direction: &'static str,
     locales: Vec<&'static str>,
     reduced_motion: bool,
-    world_alpha_cutoff: bool,
+    paused: bool,
+    host_reduced_motion: bool,
     world_hover: Option<crate::WorldHover>,
 }
 
 // Keep only one target and its optional debug payload live during serialization.
 struct Nodes<'frame, A: PreviewApp> {
-    app: &'frame A,
+    app: &'frame A::Local,
     surface: &'frame PreviewSurface<A::Action>,
     entries: &'frame [forma_scene::Semantics],
     feedback: Option<forma_render::CanvasFeedback<'frame>>,
@@ -210,10 +217,12 @@ impl<'frame, A: PreviewApp> Serialize for Nodes<'frame, A> {
                 label: &entry.label,
                 description: entry.description.as_deref(),
                 role: entry.role,
+                range: entry.range,
                 state: entry.state,
                 interaction: self
                     .feedback
-                    .map_or(entry.interaction, |value| value.state(&entry.key)),
+                    .map(|value| value.state(&entry.key))
+                    .unwrap_or_default(),
                 target,
             })?;
         }
@@ -237,7 +246,7 @@ fn serialize_cursors<S: serde::Serializer>(
 }
 
 fn build_frame<'frame, A: PreviewApp>(
-    app: &'frame A,
+    app: &'frame A::Local,
     surface: &'frame PreviewSurface<A::Action>,
     feedback: Option<forma_render::CanvasFeedback<'frame>>,
 ) -> Option<Frame<'frame, A>> {
@@ -319,7 +328,13 @@ fn build_frame<'frame, A: PreviewApp>(
             app,
             surface,
             entries: semantics,
-            feedback,
+            feedback: feedback.or_else(|| match surface {
+                PreviewSurface::Screen(frame) | PreviewSurface::Hud(frame) => {
+                    Some(frame.feedback())
+                }
+                PreviewSurface::WorldPanel(frame) => Some(frame.feedback()),
+                _ => None,
+            }),
         },
         modal: match surface {
             PreviewSurface::Screen(frame) => frame.modal.as_deref(),
@@ -332,11 +347,15 @@ fn build_frame<'frame, A: PreviewApp>(
 }
 
 pub(crate) struct Update<'a> {
+    pub reduced_motion: bool,
+    pub next_update: Option<std::time::Duration>,
+    pub locale: forma_i18n::Localizer,
     pub damage: Damage,
     pub revision: forma_runtime::Revision,
     pub focused: Option<usize>,
     pub feedback: Option<forma_render::CanvasFeedback<'a>>,
-    pub world_alpha_cutoff: bool,
+    pub paused: bool,
+    pub host_reduced_motion: bool,
     pub world_hover: Option<crate::WorldHover>,
 }
 
@@ -344,53 +363,41 @@ pub(crate) struct Update<'a> {
 // length so the next local update can allocate its output in one step.
 #[derive(Default)]
 pub(crate) struct Encoder {
-    pub(crate) background_due: Option<std::time::Duration>,
     size: usize,
+}
+
+pub(crate) struct Encoded {
+    pub(crate) json: String,
+    pub(crate) revision: forma_runtime::Revision,
+    pub(crate) downloads: Vec<PreviewDownload>,
+    pub(crate) next_delay: Option<std::time::Duration>,
 }
 
 impl Encoder {
     pub(crate) fn encode<A: PreviewApp>(
         &mut self,
-        app: &A,
+        app: &A::Local,
+        ctx: crate::PreviewContext<'_, A::Shared>,
+        player: usize,
         surface: &PreviewSurface<A::Action>,
         update: Update<'_>,
-    ) -> Result<String, String> {
+    ) -> Result<Encoded, String> {
         let Update {
+            reduced_motion,
+            next_update,
+            locale,
             damage,
             revision,
             focused,
             feedback,
-            world_alpha_cutoff,
+            paused,
+            host_reduced_motion,
             world_hover,
         } = update;
-        let meta = app.meta();
-        let visual_delay = |scrolling: bool,
-                            next: Option<std::time::Duration>,
-                            policy: forma_render::motion::MotionPolicy| {
-            if meta.reduced_motion {
-                return None;
-            }
-            let interval = meta.frame_interval.or_else(|| policy.next(true, None))?;
-            if scrolling {
-                Some(interval)
-            } else {
-                next.map(|d| d.max(interval))
-            }
-        };
-        let feedback_delay = match surface {
-            PreviewSurface::Screen(frame) => visual_delay(
-                frame.scrolling(),
-                frame.next_interaction_change(),
-                forma_render::motion::MotionPolicy::Tick,
-            ),
-            PreviewSurface::WorldPanel(frame) => visual_delay(
-                frame.scrolling(),
-                frame.next_interaction_change(),
-                forma_render::motion::MotionPolicy::Economy,
-            ),
-            _ => None,
-        };
-        let frame = build_frame(app, surface, feedback);
+        let window = ctx.window;
+        let elapsed_ms = u64::try_from(ctx.now.as_millis()).unwrap_or(u64::MAX);
+        let meta = app.meta(ctx);
+        let frame = build_frame::<A>(app, surface, feedback);
         let (presentation, form) = match surface {
             PreviewSurface::Screen(_) => (crate::protocol::Presentation::Screen, None),
             PreviewSurface::Hud(_) => (crate::protocol::Presentation::Hud, None),
@@ -402,30 +409,29 @@ impl Encoder {
         };
         let generation =
             u32::try_from(revision.interaction).map_err(|_| "input generation exhausted")?;
+        let effects = if matches!(surface, PreviewSurface::Screen(_)) {
+            app.post_effects()
+        } else {
+            Default::default()
+        };
         let snapshot = Snapshot {
             damage,
-            next_ms: meta
-                .next_update
-                .into_iter()
-                .chain(self.background_due)
-                .chain(feedback_delay)
-                .min()
-                .map(|delay| {
-                    delay
-                        .as_nanos()
-                        .div_ceil(1_000_000)
-                        .clamp(1, u128::from(u32::MAX)) as u32
-                }),
+            post_effects: effects.as_slice(),
+            next_ms: next_update.map(|delay| {
+                delay
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .clamp(1, u128::from(u32::MAX)) as u32
+            }),
             entry: app.active_entry(),
-            connection: app.viewer().map(|v| v.connection.0),
-            player: app
-                .viewer()
-                .and_then(|v| usize::try_from(v.player.0).ok())
-                .and_then(|n| n.checked_sub(1)),
-            mount: app.interaction_revision().map(|(id, _)| id.0),
+            connection: window.connection.0,
+            player,
+            mount: window.mount.0,
             presentation,
             generation,
             visual_revision: revision.visual,
+            base_visual_revision: revision.visual.saturating_sub(1),
+            elapsed_ms,
             focused,
             frame,
             form,
@@ -435,15 +441,16 @@ impl Encoder {
             properties: meta.properties,
             downloads: meta.downloads,
             client_locale: app.client_locale().tag(),
-            locale: app.content_locale().tag(),
-            direction: app.content_locale().direction().as_str(),
+            locale: locale.tag(),
+            direction: locale.direction().as_str(),
             locales: app
                 .catalog()
                 .into_iter()
                 .flat_map(|c| c.locales().map(forma_i18n::Localizer::tag))
                 .collect(),
-            reduced_motion: meta.reduced_motion,
-            world_alpha_cutoff,
+            reduced_motion,
+            paused,
+            host_reduced_motion,
             world_hover,
         };
         let json = if feedback.is_some() {
@@ -455,6 +462,11 @@ impl Encoder {
             serde_json::to_string(&snapshot).map_err(|e| e.to_string())?
         };
         self.size = json.len();
-        Ok(json)
+        Ok(Encoded {
+            json,
+            revision,
+            downloads: snapshot.downloads,
+            next_delay: next_update,
+        })
     }
 }

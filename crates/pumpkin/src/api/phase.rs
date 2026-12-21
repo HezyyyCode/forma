@@ -89,6 +89,17 @@ impl Phase {
         Ok(())
     }
 
+    /// The program queue already holds deadlines relative to the mount clock.
+    /// Re-registering its head must never restart the remaining delay.
+    pub fn schedule_at(&mut self, elapsed: Duration, callback: Wake) -> Result<Instant, Error> {
+        let Self::Live { started, wake } = self else {
+            return Err(Error::Expired);
+        };
+        let due = deadline(*started, elapsed)?;
+        *wake = Some((due, callback));
+        Ok(due)
+    }
+
     pub fn cancel(&mut self) {
         match self {
             Self::Pending { wake, .. } => *wake = None,
@@ -126,6 +137,8 @@ mod tests {
         Phase::pending(
             Some(4),
             Document {
+                post_effects: Default::default(),
+                publication: None,
                 view: std::sync::Arc::new(crate::declaration::Declaration::new(
                     Node::new("initial").into(),
                 )),
@@ -156,6 +169,26 @@ mod tests {
         assert!(live.take_due(presented + delay).is_none());
         assert!(live.begin(presented).is_err());
         assert!(live.presented().is_err());
+    }
+
+    #[test]
+    fn program_wake_keeps_the_original_deadline_across_new_input() {
+        let now = Instant::now();
+        let mut live = pending();
+        live.begin(now).unwrap();
+        live.presented().unwrap();
+        let elapsed = Duration::from_millis(300);
+        for _ in 0..4 {
+            let due = live.schedule_at(elapsed, Box::new(|_| Ok(()))).unwrap();
+            assert_eq!(due, now + elapsed);
+        }
+        assert!(live.take_due(now + elapsed).is_some());
+        assert!(live.take_due(now + elapsed).is_none());
+        assert!(
+            live.schedule_at(Duration::MAX, Box::new(|_| Ok(())))
+                .is_err()
+        );
+        assert!(live.next_wake().is_none());
     }
 
     #[test]

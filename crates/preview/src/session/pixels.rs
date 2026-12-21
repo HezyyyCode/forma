@@ -10,12 +10,66 @@ use forma_model::Rect;
 use forma_render::{FlatMetrics, GlyphStream};
 use std::sync::Arc;
 
+/// Inspection options for one raster read. They never change a shared publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewRasterOptions {
+    /// Highlight vector carrier cells.
+    pub carrier_grid: bool,
+    /// Apply the in-game world transparency threshold.
+    pub world_alpha_cutoff: bool,
+}
+impl Default for PreviewRasterOptions {
+    fn default() -> Self {
+        Self {
+            carrier_grid: false,
+            world_alpha_cutoff: true,
+        }
+    }
+}
+
+#[derive(Clone)]
 enum Drawing {
     Single(Arc<GlyphStream>),
     World {
         planes: Arc<[forma_render::WorldPlane]>,
-        focus: Option<WorldFocus>,
+        focus: Option<Arc<WorldFocus>>,
     },
+}
+
+// A tab can finish reading the frame it received while the shared clock advances.
+// This retains immutable drawing streams only, without bindings or application state.
+#[derive(Clone)]
+pub(crate) struct PixelSource {
+    bundle: Arc<PreviewBundle>,
+    drawing: Drawing,
+    bounds: Option<Rect>,
+    elapsed_secs: f64,
+}
+
+impl PixelSource {
+    pub(crate) fn request(
+        &self,
+        region: Rect,
+        viewport: crate::PreviewViewport,
+        settings: PreviewRasterOptions,
+    ) -> Result<PixelRequest, String> {
+        let canvas = self.bounds.unwrap_or_else(|| viewport.bounds());
+        let size = canvas_len(canvas, region).map_err(|e| e.to_string())?;
+        Ok(PixelRequest {
+            bundle: Arc::clone(&self.bundle),
+            drawing: self.drawing.clone(),
+            canvas,
+            region,
+            size,
+            options: RasterOptions {
+                elapsed_secs: self.elapsed_secs,
+                carrier_grid: settings.carrier_grid,
+                alpha_cutoff: (matches!(self.drawing, Drawing::World { .. })
+                    && settings.world_alpha_cutoff)
+                    .then_some(WORLD_ALPHA_CUTOFF),
+            },
+        })
+    }
 }
 
 pub(crate) struct PixelRequest {
@@ -50,7 +104,7 @@ impl PixelRequest {
                 planes,
                 self.canvas,
                 region,
-                focus.as_ref(),
+                focus.as_deref(),
                 self.options,
             ),
         }
@@ -64,7 +118,10 @@ impl<A: PreviewApp> PreviewSession<A> {
     ///
     /// Reports invalid bounds and unresolved drawing resources.
     pub fn pixels_hd(&self) -> Result<Vec<u8>, String> {
-        let Some((width, height)) = self.scene.as_ref().and_then(PreviewSurface::dimensions) else {
+        let Some((width, height)) = self
+            .published()
+            .and_then(|frame| frame.surface.dimensions())
+        else {
             return Ok(Vec::new());
         };
         self.pixels(0, 0, width, height)
@@ -91,7 +148,12 @@ impl<A: PreviewApp> PreviewSession<A> {
     /// A missing frame, invalid bounds or incorrect slice length leaves the
     /// destination untouched. A drawing error can leave a partial image.
     pub fn pixels_into(&self, region: Rect, image: &mut [u8]) -> Result<(), String> {
-        self.viewport_pixels_into(region, image, crate::PreviewViewport::default())
+        self.viewport_pixels_into(
+            region,
+            image,
+            crate::PreviewViewport::default(),
+            PreviewRasterOptions::default(),
+        )
     }
     /// Render a viewport region into a reusable output buffer.
     ///
@@ -102,8 +164,9 @@ impl<A: PreviewApp> PreviewSession<A> {
         region: Rect,
         image: &mut [u8],
         viewport: crate::PreviewViewport,
+        options: PreviewRasterOptions,
     ) -> Result<(), String> {
-        let request = self.viewport_request(region, viewport)?;
+        let request = self.pixel_source()?.request(region, viewport, options)?;
         if image.len() != request.size {
             return Err(PreviewError::InvalidBounds.to_string());
         }
@@ -114,50 +177,52 @@ impl<A: PreviewApp> PreviewSession<A> {
     }
 
     pub(crate) fn pixel_request(&self, region: Rect) -> Result<PixelRequest, String> {
-        self.viewport_request(region, crate::PreviewViewport::default())
+        self.pixel_source()?.request(
+            region,
+            crate::PreviewViewport::default(),
+            PreviewRasterOptions::default(),
+        )
     }
-    pub(crate) fn viewport_request(
-        &self,
-        region: Rect,
-        viewport: crate::PreviewViewport,
-    ) -> Result<PixelRequest, String> {
-        let surface = self.scene.as_ref().ok_or("missing frame")?;
-        let (width, height) = surface.dimensions().ok_or("missing frame")?;
-        let canvas = if matches!(surface, PreviewSurface::Screen(_) | PreviewSurface::Hud(_)) {
-            viewport.bounds()
+
+    #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+    pub(crate) fn published_pixels(&self) -> Result<Option<PixelSource>, String> {
+        if self
+            .published()
+            .is_some_and(|f| f.surface.dimensions().is_some())
+        {
+            self.pixel_source().map(Some)
         } else {
-            Rect::new(0, 0, width.into(), height.into())
-        };
-        let size = canvas_len(canvas, region).map_err(|error| error.to_string())?;
-        let mut options = RasterOptions {
-            elapsed_secs: self.app.elapsed().as_secs_f64(),
-            carrier_grid: self.carrier_grid,
-            alpha_cutoff: None,
-        };
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn pixel_source(&self) -> Result<PixelSource, String> {
+        let published = self.published().ok_or("missing frame")?;
+        let surface = &published.surface;
+        let (width, height) = surface.dimensions().ok_or("missing frame")?;
+        let bounds = (!matches!(surface, PreviewSurface::Screen(_) | PreviewSurface::Hud(_)))
+            .then(|| Rect::new(0, 0, width.into(), height.into()));
         let drawing = match surface {
             PreviewSurface::Screen(frame) | PreviewSurface::Hud(frame) => {
                 Drawing::Single(frame.shared_stream())
             }
             PreviewSurface::NativeDialog(frame) => Drawing::Single(frame.shared_stream()),
             PreviewSurface::WorldPanel(frame) => {
-                options.alpha_cutoff = self.world_alpha_cutoff.then_some(WORLD_ALPHA_CUTOFF);
                 let focus = Rasterizer::new(&self.bundle)
-                    .prepare_focus(frame, self.world_hover)
+                    .prepare_focus(frame, published.world_hover)
                     .map_err(|error| error.to_string())?;
                 Drawing::World {
                     planes: frame.shared_planes(),
-                    focus,
+                    focus: focus.map(Arc::new),
                 }
             }
             PreviewSurface::NativeForm(_) => return Err("missing frame".into()),
         };
-        Ok(PixelRequest {
+        Ok(PixelSource {
             bundle: Arc::clone(&self.bundle),
             drawing,
-            canvas,
-            region,
-            options,
-            size,
+            bounds,
+            elapsed_secs: published.elapsed.as_secs_f64(),
         })
     }
 }
@@ -169,13 +234,64 @@ mod tests {
     use forma_model::{DENSITY, Node, Profile};
 
     #[test]
+    fn failed_publication_preserves_the_raster_clock_until_retry() {
+        let mut session = Workbench::new("Retry")
+            .screen(
+                "id",
+                "Title",
+                |_| Node::<()>::new("clock").size(10, 10),
+                |_, ()| Ok(()),
+            )
+            .into_session()
+            .unwrap();
+        session.render().unwrap();
+        let time = |s: &PreviewSession<Workbench>| {
+            s.pixel_request(Rect::new(0, 0, 1, 1))
+                .unwrap()
+                .options
+                .elapsed_secs
+        };
+        let initial = time(&session);
+        // Force the wire encoder to reject the candidate after drawing succeeds.
+        let revision = session.revision;
+        session.revision.interaction = u64::from(u32::MAX) + 1;
+        session.advance(250).unwrap();
+        assert_eq!(session.render().unwrap_err(), "input generation exhausted");
+        assert_eq!(time(&session).to_bits(), initial.to_bits());
+        session.revision = revision;
+        session.render().unwrap();
+        assert!((time(&session) - initial - 0.25).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn reconciled_canvas_uses_the_current_environment() {
+        let mut session = Workbench::new("Motion")
+            .screen(
+                "id",
+                "Title",
+                |_| Node::<()>::new("same").size(10, 10),
+                |_, _| Ok(()),
+            )
+            .into_session()
+            .unwrap();
+        for reduced in [false, true, false, true] {
+            session.reduce_motion(reduced);
+            session.render().unwrap();
+            let Some(PreviewSurface::Screen(frame)) = session.active.surface() else {
+                panic!("expected screen")
+            };
+            assert_eq!(frame.motion.reduced, reduced);
+        }
+    }
+
+    #[test]
     fn captured_world_focus_survives_hover_changes_across_bands() {
         let mut session = Workbench::new("Focus")
             .interactive_world_panel(
                 "board",
                 "Board",
                 Profile::new(100, 60),
-                || {
+                |_| {
                     Node::stack("root")
                         .child(Node::new("control").at(20, 15).size(42, 30).on_click(()))
                 },
@@ -213,9 +329,9 @@ mod tests {
                     anchor: forma_render::Anchor::TopLeft,
                     ..Default::default()
                 },
-                || Node::new("tile").size(9, 7).bg_rgb(0x123456),
+                |_| Node::new("tile").size(9, 7).bg_rgb(0x123456),
             )
-            .world_panel("world", "World", Profile::new(64, 48), || {
+            .world_panel("world", "World", Profile::new(64, 48), |_| {
                 Node::new("empty")
             })
             .into_session()

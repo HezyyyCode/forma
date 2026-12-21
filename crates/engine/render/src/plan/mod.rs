@@ -5,7 +5,7 @@ mod scroll;
 mod snapshot;
 mod states;
 pub(crate) use scroll::InteractionMap;
-pub use scroll::{ScrollHint, ScrollUpdate};
+pub use scroll::{ScrollHint, ScrollRoute, ScrollUpdate};
 
 pub use damage::Damage;
 pub(crate) use damage::StaticEffects;
@@ -131,6 +131,7 @@ pub(super) struct StampRun {
 struct Binding {
     layer: usize,
     fragment: usize,
+    surface: Option<usize>,
     clip: Rect,
     semantic: Option<usize>,
 }

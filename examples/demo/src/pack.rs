@@ -61,7 +61,7 @@ fn permutations(
                 sample.apply(Action::Pause)?;
             }
             if matches!(sample.page(), DemoPage::Motion | DemoPage::Tempo) {
-                sample.reduced_motion = true;
+                sample.player_reduced_motion = true;
                 sample.apply(Action::Step)?;
                 visit(&sample)?;
             }
@@ -138,13 +138,18 @@ fn samples(mut visit: impl FnMut(&Demo) -> Result<(), EngineError>) -> Result<()
     // Compile animated and reduced-motion menu layouts, including preferences.
     let mut menu = |mut sample: Demo| {
         for reduced in [false, true] {
-            sample.reduced_motion = reduced;
+            sample.player_reduced_motion = reduced;
             visit(&sample)?;
             sample.apply(Action::Language)?;
             visit(&sample)?;
             sample.apply(Action::Cancel)?;
             sample.apply(Action::Preferences)?;
             visit(&sample)?;
+            if reduced {
+                sample.host_reduced_motion = true;
+                visit(&sample)?;
+                sample.host_reduced_motion = false;
+            }
             sample.apply(Action::Cancel)?;
         }
         Ok::<_, EngineError>(())
@@ -195,7 +200,7 @@ fn samples(mut visit: impl FnMut(&Demo) -> Result<(), EngineError>) -> Result<()
             for motion in [false, true] {
                 home.theme = theme as u8;
                 home.high_contrast = contrast;
-                home.reduced_motion = motion;
+                home.player_reduced_motion = motion;
                 home.status = crate::msg::blank();
                 visit(&home)?;
                 home.apply(Action::Refresh)?;
@@ -220,6 +225,9 @@ fn samples(mut visit: impl FnMut(&Demo) -> Result<(), EngineError>) -> Result<()
                 board.apply(Action::Motion)?;
                 visit(&board)?;
             }
+            board.host_reduced_motion = true;
+            visit(&board)?;
+            board.host_reduced_motion = false;
             board.apply(Action::Press)?;
             visit(&board)?;
             for action in [

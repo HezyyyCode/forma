@@ -12,6 +12,11 @@ impl<Action> CanvasFrame<Action> {
         let plan = self.plan.as_ref()?;
         plan.scroll_regions.get(InteractionMap(plan).target(point)?)
     }
+    /// Resolve the actual consuming path without cloning a frame or invoking bindings.
+    pub fn scroll_route(&self, point: [i32; 2], delta: [i32; 2]) -> Option<crate::ScrollRoute> {
+        crate::plan::InteractionMap(self.plan.as_ref()?).route(point, delta)
+    }
+
     /// Whether this delta would move a retained or lazy viewport.
     pub fn can_scroll(&self, point: [i32; 2], delta: [i32; 2]) -> bool {
         self.plan
@@ -80,10 +85,27 @@ impl<Action> CanvasFrame<Action> {
     where
         Action: Clone,
     {
+        self.scrolled_batch_at(index, point, &[delta], now)
+    }
+
+    /// Route ordered deltas sampled on a single interaction map. Clamping and
+    /// parent handoff happen per delta, with a single final retained frame.
+    /// # Errors
+    /// Reports a missing binding or an invalid retained frame.
+    pub fn scrolled_batch_at(
+        &self,
+        index: &GlyphIndex,
+        point: [i32; 2],
+        deltas: &[[i32; 2]],
+        now: Option<std::time::Duration>,
+    ) -> Result<ScrollUpdate<Action, Self>, EngineError>
+    where
+        Action: Clone,
+    {
         ScrollUpdate::route(
             self.plan.as_ref(),
             point,
-            delta,
+            deltas,
             |id| self.bindings.get(id),
             |moves| {
                 let mut next = self.clone();

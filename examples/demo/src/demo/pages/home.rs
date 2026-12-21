@@ -137,7 +137,7 @@ impl Ui {
             .card(MAP)
             .child(at(reveal(labels, 0), 26, 36, 224, 162));
         button.focus.initial = true;
-        let animate = !demo.reduced_motion && demo.overlay == Overlay::Idle;
+        let animate = !demo.reduced_motion() && demo.overlay == Overlay::Idle;
         // The bitmap is a static sibling of the interactive surface. Hover and
         // entrance transitions never require compositing its RGBA data.
         stack(

@@ -55,6 +55,60 @@ impl Inbox {
     pub fn push(&self, event: Event) {
         lock(&self.0).events.push(event);
     }
+    // A second packet may arrive before the first proposal is published,
+    // including a reversal at what is still an end stop on the visible frame.
+    pub fn queue_wheel(
+        &self,
+        player: &Weak<pumpkin::entity::player::Player>,
+        key: Key,
+        generation: u64,
+        route: forma_render::ScrollRoute,
+        point: [i32; 2],
+        delta: [i32; 2],
+    ) -> bool {
+        use crate::InteractionEvent::Wheel;
+        let mut queue = lock(&self.0);
+        if let Some(Event::Input(previous)) = queue.events.last_mut()
+            && previous.key == key
+            && previous.generation == generation
+            && previous.player.ptr_eq(player)
+            && let Wheel { target, deltas, .. } = &mut previous.event
+            && *target == route.target
+        {
+            if !route.can_scroll
+                && !deltas
+                    .iter()
+                    .any(|d| (0..2).any(|i| d[i].signum() * delta[i].signum() < 0))
+            {
+                return false;
+            }
+            if let Some(last) = deltas.last_mut()
+                && last.map(i32::signum) == delta.map(i32::signum)
+                && let (Some(x), Some(y)) =
+                    (last[0].checked_add(delta[0]), last[1].checked_add(delta[1]))
+            {
+                *last = [x, y];
+            } else {
+                deltas.push(delta);
+            }
+            return true;
+        }
+        if !route.requires_dispatch {
+            return false;
+        }
+        queue.events.push(Event::Input(Interaction {
+            player: Weak::clone(player),
+            key,
+            generation,
+            event: Wheel {
+                target: route.target,
+                point,
+                deltas: smallvec::smallvec![delta],
+            },
+        }));
+        true
+    }
+
     pub fn dispatch_events(&self, visit: impl FnMut(Event)) {
         let mut events = {
             let mut queue = lock(&self.0);
@@ -204,6 +258,43 @@ impl Inbox {
 mod tests {
     use super::*;
     use std::{sync::Arc, time::Duration};
+
+    #[test]
+    fn wheel_bursts_keep_turns_and_stop_at_unrelated_input() {
+        let inbox = Inbox::default();
+        let key = Key::Page(crate::PageId(1));
+        let player = Weak::new();
+        let append = |generation, target, delta: i32| {
+            let route = forma_render::ScrollRoute {
+                target,
+                can_scroll: delta > 0,
+                requires_dispatch: delta > 0,
+            };
+            inbox.queue_wheel(&player, key, generation, route, [4, 5], [0, delta])
+        };
+        assert!(!append(1, 0, -24));
+        assert!(append(1, 0, 24));
+        assert!(append(1, 0, 24));
+        assert!(append(1, 0, -24));
+        assert!(!append(1, 1, -24));
+        assert!(!append(2, 0, -24));
+        assert!(append(2, 0, 24));
+        assert!(append(2, 1, 24));
+        inbox.push(Event::Removed(key));
+        assert!(!append(2, 1, -24));
+        let mut bursts = Vec::new();
+        inbox.dispatch_events(|event| {
+            if let Event::Input(input) = event
+                && let crate::InteractionEvent::Wheel { deltas, .. } = input.event
+            {
+                bursts.push(deltas.into_vec());
+            }
+        });
+        assert_eq!(
+            bursts,
+            [vec![[0, 48], [0, -24]], vec![[0, 24]], vec![[0, 24]]]
+        );
+    }
 
     #[test]
     fn callbacks_can_enqueue_more_work_without_changing_the_active_batch() {

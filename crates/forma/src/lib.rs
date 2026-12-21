@@ -86,6 +86,7 @@ pub use forma_font_compiler as font_compiler;
 pub use forma_i18n as i18n;
 pub use forma_layout as layout;
 pub use forma_model as model;
+pub use forma_post as post;
 #[cfg(feature = "preview")]
 pub use forma_preview as preview;
 pub use forma_render as render;
@@ -107,13 +108,15 @@ pub use forma_render::motion;
 /// Design tokens, typed widget styles and state paint.
 pub mod theme {
     pub use forma_model::{
-        Accessibility, Color, ColorValue, ControlSize, Decoration, Feedback, FillValue, Metrics,
-        MotionSettings, PaintPatch, Palette, PartStyle, StyleContext, TextStyle, Theme, ThemeId,
-        ThemeLayer, ThemePreferences, ThemeSource, TypeScale,
+        Accessibility, BackgroundPatch, Color, ColorValue, ControlSize, Decoration, Feedback,
+        FillValue, ImagePatch, Metrics, MotionSettings, PaintPatch, Palette, PartStyle,
+        StyleContext, TextStyle, Theme, ThemeId, ThemeLayer, ThemePreferences, ThemeSource,
+        TypeScale,
     };
     pub use forma_widgets::styles::{
         AlertStyle, BadgeStyle, ButtonStyle, ButtonVariant, CardStyle, CheckboxStyle,
-        ItemSlotStyle, LabelStyle, ModalStyle, PanelStyle, ProgressBarStyle, ProgressRingStyle,
-        Scrim, ScrollBarStyle, SliderStyle, SwitchStyle, ToastStyle, TooltipStyle,
+        ChoiceItemStyle, ItemSlotStyle, LabelStyle, MenuItemStyle, MenuStyle, ModalStyle,
+        PanelStyle, ProgressBarStyle, ProgressRingStyle, RadioGroupStyle, Scrim, ScrollBarStyle,
+        SegmentedControlStyle, SliderStyle, SwitchStyle, TabsStyle, ToastStyle, TooltipStyle,
     };
 }

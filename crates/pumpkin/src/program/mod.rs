@@ -1,4 +1,5 @@
 //! Adapter between a shared program and Pumpkin mount lifetimes.
+mod scroll;
 mod shared;
 mod timers;
 use crate::{
@@ -18,6 +19,12 @@ type MessageFilter<M> = dyn Fn(&EventContext<'_>, &M) -> bool + Send + Sync;
 type External<E> = dyn Fn(&EventContext<'_>, E) -> Result<(), Error> + Send + Sync;
 
 /// One shared model. Mounts created from the host have independent input state.
+///
+/// Use [`Program::with_model`] when some messages only navigate or update a
+/// local session. Reading the model preserves the snapshot and its memoized
+/// views. A write schedules subscribed mounts after command validation.
+/// Reducers run outside the lock. A competing write invalidates the pending
+/// result, including commands that depended on the earlier snapshot.
 pub struct ProgramHost<S, M, E = Infallible> {
     program: Arc<Program<S, M, E>>,
     state: State<Store<S>>,
@@ -126,6 +133,19 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramHos
         self.state.read(|state| read(state.model()))
     }
 
+    fn reduce(
+        &self,
+        message: M,
+        context: forma_runtime::UpdateContext,
+        validate: impl FnOnce(&forma_runtime::Effects<M, E>) -> Result<(), Error>,
+    ) -> Result<forma_runtime::Effects<M, E>, Error> {
+        self.state.try_update(|store| {
+            let update = store.stage(&self.program, message, context)?;
+            validate(&update.effects)?;
+            Ok((update.store, update.effects))
+        })
+    }
+
     fn mount(
         &self,
         id: SurfaceId,
@@ -181,7 +201,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramHos
             let locale = locales.resolve(program.catalog(), slot.get().copied());
             let prefs = program.preferences(surface, store.model(), slot.get().copied());
             let build = || {
-                let theme = program.resolve_theme(&prefs);
+                let theme = program.surface_theme(surface, &prefs, Default::default());
                 let root = surface.compose_localized(
                     store.model(),
                     &theme,
@@ -194,6 +214,8 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramHos
                     return Err(EngineError::InvalidState("hud must be passive"));
                 }
                 Ok(BoundView {
+                    post_effects: Default::default(),
+                    publication: None,
                     view: bound.view,
                     values: Arc::default(),
                 })
@@ -232,8 +254,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramHos
         let owner = Arc::clone(&mount);
         Ok(WorldPanel::new(world, position, content)
             .cursor_palette(self.program.appearance().cursor.palette)
-            .session(Arc::clone(&mount.session))
-            .on_action(move |ctx, binding| mount.dispatch(ctx, binding))
+            .on_dispatch(Arc::new(move |ctx, event| mount.dispatch(ctx, &event)))
             .options(options)
             .viewer(
                 self.program.surface(id)?.is_personal(),
@@ -241,14 +262,15 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramHos
                     let surface = owner.host.program.surface(owner.id.as_str())?;
                     Ok(owner.host.read(|model| {
                         let viewer = Some(user.viewer());
-                        let theme = owner
-                            .host
-                            .program
-                            .resolve_theme(&owner.host.program.preferences(surface, model, viewer));
-                        let locale = owner
-                            .host
-                            .locales
-                            .resolve(owner.host.program.catalog(), viewer);
+                        let theme = owner.host.program.surface_theme(
+                            surface,
+                            &owner.host.program.preferences(surface, model, viewer),
+                            Default::default(),
+                        );
+                        let locale = owner.host.locales.resolve(
+                            owner.host.program.catalog(),
+                            viewer.filter(|_| surface.is_personal()),
+                        );
                         let root =
                             surface.compose_localized(model, &theme, session, viewer, locale)?;
                         BoundView::themed(root, None, &theme)
@@ -274,7 +296,10 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                     .program
                     .preferences(surface, store.model(), mount.viewer.get().copied());
             let build = || {
-                let theme = mount.host.program.resolve_theme(&prefs);
+                let theme = mount
+                    .host
+                    .program
+                    .surface_theme(surface, &prefs, Default::default());
                 // A private world has a passive empty base until its connection-specific frame arrives.
                 let root = if surface.is_personal()
                     && matches!(surface.kind(), SurfaceKind::WorldPanel(_))
@@ -291,7 +316,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                 };
                 BoundView::themed(root, placement, &theme)
             };
-            if surface.is_memoized() {
+            let mut bound = if surface.is_memoized() {
                 mount.host.views.resolve(
                     &mount.id,
                     (&prefs, locale),
@@ -299,10 +324,38 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                     &session,
                     placement,
                     build,
-                )
+                )?
             } else {
-                build()
+                build()?
+            };
+            if matches!(
+                surface.kind(),
+                SurfaceKind::Screen
+                    | SurfaceKind::NativeDialog(forma_runtime::NativeDialogMode::Live { .. })
+                    | SurfaceKind::WorldPanel(_)
+            ) {
+                bound.publication = Some(crate::declaration::Publication {
+                    session: Arc::clone(&mount.session),
+                    sample: session.sample_requests(),
+                });
             }
+            if let Some(&viewer) = mount.viewer.get() {
+                bound.post_effects = Some(
+                    surface.post_effects(
+                        store.model(),
+                        forma_runtime::ScreenContext {
+                            viewer,
+                            preferences: &prefs,
+                            accessibility: bound
+                                .view
+                                .presentation
+                                .ok_or(EngineError::InvalidState("missing program presentation"))?
+                                .accessibility,
+                        },
+                    ),
+                );
+            }
+            Ok(bound)
         })
     }
     fn page(self: Arc<Self>) -> Result<Page<Binding<M>>, Error> {
@@ -314,6 +367,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
         if self.viewer.get().is_none()
             && (self.host.program.catalog().is_some()
                 || surface.is_personal()
+                || surface.has_post_effects()
                 || self.host.program.uses_viewer_theme(surface)
                 || matches!(kind, SurfaceKind::NativeForm))
         {
@@ -324,7 +378,6 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
         }
         let page: Page<Binding<M>> = match kind {
             SurfaceKind::Screen => Page::screen(self.content())
-                .session(Arc::clone(&self.session))
                 .paging_keys(self.host.paging_keys)
                 .pointer(self.host.program.pointer_settings())
                 .cursor_style(self.host.program.appearance().cursor)
@@ -339,19 +392,20 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                 }
             },
             SurfaceKind::NativeForm => {
-                let fields = self
-                    .host
-                    .read(|state| {
-                        surface.fields_localized(
-                            state,
-                            self.viewer.get().copied(),
-                            self.host
-                                .locales
-                                .resolve(self.host.program.catalog(), self.viewer.get().copied())
-                                .unwrap_or_default(),
-                        )
-                    })
-                    .ok_or(Error::InvalidInput("missing form"))?;
+                let owner = Arc::clone(&self);
+                let fields = move || {
+                    let surface = owner.host.program.surface(owner.id.as_str())?;
+                    let viewer = owner.viewer.get().copied();
+                    let locale = owner
+                        .host
+                        .locales
+                        .resolve(owner.host.program.catalog(), viewer)
+                        .unwrap_or_default();
+                    owner
+                        .host
+                        .read(|state| surface.fields_localized(state, viewer, locale))
+                        .ok_or(Error::InvalidInput("missing form"))
+                };
                 let bind = |submit| {
                     let mount = Arc::clone(&self);
                     Binding::new(move |input| {
@@ -369,17 +423,36 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                             .map_or(Response::Ignored, Response::Message)
                     })
                 };
-                Page::native_form_actions(fields, bind(true), bind(false))?
+                Page::deferred_form(fields, bind(true), bind(false))
             }
             SurfaceKind::Hud(_) | SurfaceKind::WorldPanel(_) => unreachable!("checked page kind"),
         };
-        Ok(page.on_action(move |ctx, binding| self.dispatch(ctx, binding)))
+        Ok(page.on_dispatch(Arc::new(move |ctx, event| self.dispatch(ctx, &event))))
     }
+
+    fn finish_viewer_update(
+        &self,
+        ctx: &EventContext<'_>,
+        previous: &Arc<Session>,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
+        // Preserve commands delivered before a host error and report the first failure.
+        let next = Arc::clone(&lock(&self.session));
+        let saved = ctx.save_session(previous, next);
+        result.and(saved)
+    }
+
     fn dispatch(
         self: &Arc<Self>,
         ctx: &EventContext<'_>,
-        binding: &Binding<M>,
+        event: &crate::api::Dispatch<'_, Binding<M>>,
     ) -> Result<(), Error> {
+        let binding = match event {
+            crate::api::Dispatch::Action(binding) => binding,
+            crate::api::Dispatch::Wheel(bindings, wheel) => {
+                return self.scroll(ctx, bindings, wheel);
+            }
+        };
         let local = ctx.viewport_session(&mut lock(&self.session))?;
         let response = {
             let session = local
@@ -395,8 +468,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                     self.host
                         .mount(self.id.clone(), Default::default(), Arc::clone(&previous));
                 let result = viewer.update(ctx, message);
-                ctx.save_session(&previous, Arc::clone(&lock(&viewer.session)))?;
-                result
+                viewer.finish_viewer_update(ctx, &previous, result)
             }
             (
                 scroll @ (Response::Scroll { .. } | Response::ScrollCapture { .. }),
@@ -423,24 +495,56 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
         {
             return Ok(());
         }
+        let context = self.context(ctx, lock(&self.session).id())?;
+        let effects = self
+            .host
+            .reduce(message, context, |effects| self.validate(ctx, effects))?;
+        self.execute(ctx, effects)
+    }
+
+    fn context(
+        &self,
+        ctx: &EventContext<'_>,
+        session: forma_runtime::SessionId,
+    ) -> Result<forma_runtime::UpdateContext, Error> {
         let viewer = crate::Connection::of(ctx.player)?.viewer();
         let mount = forma_runtime::MountId(match ctx.key {
             crate::Key::Page(id) => id.0,
             crate::Key::WorldPanel(id) => id.0,
             crate::Key::Hud(id) => id.0,
         });
-        let context = forma_runtime::UpdateContext::Mounted {
+        Ok(forma_runtime::UpdateContext::Mounted {
             viewer,
             mount,
-            session: lock(&self.session).id(),
+            session,
             surface: self.id.clone(),
             source: ctx.input().into(),
-        };
-        let effects = self.host.state.try_update(|store| {
-            let effects = store.update_with(&self.host.program, message, context);
-            effects.validate(&self.host.program, &self.id)?;
-            Ok(effects)
-        })?;
+        })
+    }
+
+    fn validate(
+        &self,
+        ctx: &EventContext<'_>,
+        effects: &forma_runtime::Effects<M, E>,
+    ) -> Result<(), Error> {
+        if !ctx.is_open() {
+            return Err(Error::Expired);
+        }
+        for command in effects.as_slice() {
+            match command {
+                Command::After(delay, _) => ctx.check_delay(*delay)?,
+                Command::OpenPage(_) if ctx.page().is_some() => self.history.check_push()?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(
+        self: &Arc<Self>,
+        ctx: &EventContext<'_>,
+        effects: forma_runtime::Effects<M, E>,
+    ) -> Result<(), Error> {
         let mut effects = effects.into_iter().peekable();
         while let Some(effect) = effects.next() {
             match effect {
@@ -481,10 +585,16 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
                     Arc::make_mut(&mut lock(&self.session)).scroll_by(id, delta);
                     ctx.request_render();
                 }
-                Command::External(effect) => (self.host.external)(ctx, effect)?,
+                Command::External(effect) => {
+                    (self.host.external)(ctx, effect)?;
+                    if !ctx.is_open() {
+                        break;
+                    }
+                }
                 Command::After(delay, message) => {
-                    enqueue_timers(&self.timers, ctx.elapsed, delay, message, &mut effects);
-                    self.schedule(ctx)?;
+                    if enqueue_timers(&self.timers, ctx.elapsed, delay, message, &mut effects) {
+                        self.schedule(ctx)?;
+                    }
                 }
             }
         }
@@ -500,7 +610,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> ProgramMou
         ))?;
         let mount = Arc::clone(self);
         let owner = handle.clone();
-        handle.after(next.saturating_sub(ctx.elapsed), move |ctx| {
+        handle.wake_at(next, move |ctx| {
             let result = deliver_due(
                 &mount.timers,
                 ctx.elapsed,

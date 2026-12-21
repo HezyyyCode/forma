@@ -13,6 +13,7 @@
 //! | Trigger an action | [`button`](fn@button), [`icon_button`] |
 //! | Edit a value | [`switch`], [`checkbox`], [`toggle_button`], [`slider`], [`stepper`] |
 //! | Choose an option | [`tabs`], [`radio_group`], [`segmented_control`], [`select`] |
+//! | Give custom views behavior | [`toggleable`], [`choice_group`], [`slider_with`] |
 //! | Offer floating actions | [`menu`], [`popover`], [`context_menu`] |
 //! | Browse data | [`list`], [`table`], [`tree`], [`virtual_list`] |
 //! | Scroll a document | [`scroll_view`], [`scroll_bar`], [`scroll_indicator`] |
@@ -56,11 +57,14 @@ pub use containers::{
     scroll_view, spacer, stack,
 };
 pub use content::{canvas, image, static_layer, text};
-pub use controls::{button, checkbox, icon_button, slider, stepper, switch, toggle_button};
+pub use controls::{
+    ToggleRole, button, checkbox, icon_button, slider, slider_with, stepper, switch, toggle_button,
+    toggleable,
+};
 pub use feedback::{alert, badge, loading, toast, tooltip};
 pub use minecraft::{avatar, item_grid, item_slot, slot, stack_count};
 pub use progress::{progress_bar, progress_ring};
-pub use selection::{radio_group, segmented_control, tabs};
+pub use selection::{ChoiceRole, choice_group, menu_item, radio_group, segmented_control, tabs};
 pub use virtual_list::virtual_list;
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ The parent allocates width before `at_width` chooses content. Put the key, place
 
 The active branch supplies its height, internal layout, appearance, children and bindings. It keeps the outer path and respects the outer visibility, disabled state and focus restrictions. Child keys must be unique within the active tree. Use a parent for a shared visual transform or opacity.
 
-`Style` groups sizing limits and flex rules in `constraints`, paint in `appearance` and text settings in `typography`. The declaration's `Control` carries availability, selection, checked and expanded state and tone. The frame's semantic snapshot carries transient `interaction` flags for hover, focus and press.
+`Style` groups sizing limits and flex rules in `constraints`, paint in `appearance` and text settings in `typography`. The declaration's `Control` carries availability, selection, checked and expanded state and tone. The frame keeps hover, focus and press keys separately from its shared semantic tree. Use `frame.interaction(key)` to query one control or `frame.feedback()` to project the current input over a set of controls. The preview inspector combines these values when it serializes a snapshot.
 
 Measurement and painting use the same [rich text layout](../crates/engine/layout/src/rich/mod.rs) rules. For inline text, explicit newlines and automatic wraps both count toward `Typography::max_lines`. Use `None` for unlimited lines. A limit of zero is invalid. A single baked paragraph delegates shaping and line breaking to its font provider.
 
@@ -69,7 +69,9 @@ Custom hosts can use `next_interaction_change()` to schedule a sample. A zero de
 
 ### Motion clocks and retained layers
 
-Use [state transitions and clips](../crates/forma/guide/motion.md) for ordinary controls. A property override has its own start time. Updating opacity during movement preserves the original movement deadline. Compatible gradient stops, rich text colors, borders, corner radii and shadows can transition. Structural changes such as adding a border take effect immediately. Transform and opacity changes can use retained patches. Paint changes and responsive branches can require a full sample.
+Use [state transitions and clips](../crates/forma/guide/motion.md) for ordinary controls. A property override has its own start time. Updating opacity during movement preserves the original movement deadline. Compatible gradient stops, rich text colors, borders, corner radii and shadows can transition. Structural changes such as adding a border take effect immediately. Transform, opacity, and eligible opaque fill and border colors use retained patches. Shape changes, inline content and responsive branches can require a full sample. When a background changes during interaction, the renderer samples the current state mixture against the new colors. At most eight combinations of focus, hover and press contribute, regardless of how often the animation reverses.
+
+For a moving layer that should stay aligned with the logical pixel grid, set `layer.snap_translation = true` inside `.with_layer(...)`. The switch thumb uses this option. Composition rounds the local displacement of a pure translation, preserving fractional samples for interrupted transitions. Parent transforms, rotation and scale remain unchanged.
 
 | Surface | Default visual cadence |
 | --- | --- |
@@ -95,15 +97,15 @@ HUD drawing can use `Painter::effect` with `Effect::opacity(Oscillator { wave, t
 
 ### Continuous values
 
-`Progress` represents either a measurement or a finite application clock. `MotionSettings::values` controls retargeting between measurements. Running clocks use elapsed time, so late frames skip ahead. Reduced motion samples clocks at most once a second plus their endpoint. The scheduler stops at the endpoint. Use `Tracks::retains_sample()` when redrawing a completed clock or a paused clip.
+`Progress` represents either a measurement or a finite application clock. `MotionSettings::value` controls retargeting between measurements. Running clocks use elapsed time, so late frames skip ahead. Reduced motion samples clocks at most once a second plus their endpoint. The scheduler stops at the endpoint. Use `Tracks::retains_sample()` when redrawing a completed clock or a paused clip.
 
-Fixed-size bars and rings can replace only the drawing of their fill layer. Relative widths and styled fills use measured layout. A custom `ValuePaint` can fill horizontally or vertically, draw a ring, fade a rectangle or move it by a fixed displacement. These drawings never move the hit target.
+Progress bars and rings use their measured content area. Rings occupy a centered square. Value layers using `ValueTarget::Content` resolve the same bounds for initial drawing, retained updates and client interpolation. Styled bar fills participate in layout. A custom `ValuePaint` can fill horizontally or vertically, draw a ring, fade a rectangle or move it by a fixed displacement. These drawings never move the hit target.
 
 With `Interpolation::Auto`, Pumpkin can present the last unobscured clock on a passive screen drawing or HUD using the resource pack. The pack records up to 128 distinct paint templates. One glyph carries two 12-bit fractions, a start tick and a duration of up to 16 ticks. The client samples Minecraft game time across the 24,000-tick wrap. The host normally refreshes the segment after 10 ticks and restores ordinary paint at completion. The music HUD in the demo uses this path.
 
 Use `.interpolation(Interpolation::Host)` on a drawing or ancestor to require host sampling. Missing templates, unstable server ticks, interaction targets, clipping through the drawing, competing motion and insufficient component budgets also select the host path. Browser previews, world panels and dialogs sample on the host. Client interpolation never schedules application events.
 
-Within a screen, use `.key(route).crossfade()` on a child of a stable container. The theme supplies the navigation timing. On a Pumpkin canvas replacement, only the incoming page owns input. A short fade retains the outgoing glyph stream until completion. Both pages use the same horizontal coordinate range throughout the fade. The pack reads eight opacity levels from the low bit of each RGB channel. Each channel keeps seven bits of color during the transition and returns to eight bits on the final frame. Native text, objects, active client clock glyphs, reduced motion and insufficient space for both pages cause an immediate switch.
+Within a screen, use `.key(route).crossfade()` on a child of a stable container. The theme supplies `MotionRole::Presentation` timing. Pumpkin skips page fades that fit within one visual tick. On a Pumpkin canvas replacement, only the incoming page owns input. A short fade retains the outgoing glyph stream until completion. Both pages use the same horizontal coordinate range throughout the fade. The pack reads eight opacity levels from the low bit of each RGB channel. Each channel keeps seven bits of color during the transition and returns to eight bits on the final frame. Native text, objects, active client clock glyphs, reduced motion and insufficient space for both pages cause an immediate switch.
 
 ### Encode the drawing
 
@@ -119,7 +121,7 @@ Dialogs and world panels sort overlay tiles by row in a single [scratch buffer](
 
 In a Pumpkin handler or workbench callback, use `ctx.input()` for the full event and `ctx.local()` for the activation point. Keyboard activation and native dialogs have no local pointer coordinates.
 
-A custom [`PreviewApp`](../crates/preview/src/app.rs) handles actions in `input(action, input)`. Match on `Input` to distinguish a press, drag, scroll, shortcut or confirmation. The [demo](../examples/demo/src/preview.rs) uses `input.local()` for controls that only need coordinates. Native forms use `submit_form` for submission and cancellation.
+A custom [`PreviewState`](../crates/preview/src/app.rs) handles actions in `input(ctx, action, input)`. Match on `Input` to distinguish a press, drag, scroll, shortcut or confirmation. The [demo](../examples/demo/src/preview.rs) uses `input.local()` for controls that only need coordinates. Native forms use `submit_form` for submission and cancellation.
 
 When driving frames directly, use the same calls for `CanvasFrame` and `WorldPanelFrame`.
 
@@ -323,3 +325,9 @@ In Minecraft, run `/forma demo vectors` to open the screen, then choose **Shapes
 | S3 Circle | The curve stays smooth where carrier cell sizes change. |
 | S4 Opacity | The four alpha levels, 64, 128, 192, and 255, are visibly distinct. |
 | S5 Gradients and RGBA | Both gradients show their color bands. The bitmap retains its colors and transparency. |
+
+## Additional client resources
+
+Register namespaced client files with `PackAssets::insert` and attach them with `Project::pack_assets`. File names are relative to `assets/<namespace>/`. The client archive and its hash include these bytes. The runtime glyph index stays independent. Lower-level pack builders can use `PreparedPack::with_assets`.
+
+A screen can apply [ordered post effects](post-effects.md) to the scene behind the HUD. Declare effects directly on `ScreenSpec`. The workbench collects them for packaging and preview. Standalone Pumpkin pages select resource IDs on `ScreenPage`. The [Liquid Glass example](../examples/liquid-glass/README.md) shares its pane geometry between the view and shader.

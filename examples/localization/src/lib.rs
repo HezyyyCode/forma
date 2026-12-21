@@ -25,17 +25,17 @@ struct Party {
     name: String,
 }
 
-fn update(party: &mut Party, action: Action) -> Effects<Action> {
+fn update(party: &mut Model<'_, Party>, action: Action, _: UpdateContext) -> Effects<Action> {
     match action {
-        Action::Add => party.count = party.count.saturating_add(1),
-        Action::Remove => party.count = party.count.saturating_sub(1),
+        Action::Add => party.write().count = party.read().count.saturating_add(1),
+        Action::Remove => party.write().count = party.read().count.saturating_sub(1),
         Action::Language(tag) => {
             return Command::SetLocale(tag.map_or(LocalePreference::Auto, |tag| {
                 LocalePreference::Fixed(tag.into())
             }))
             .into();
         }
-        Action::Public(public) => party.public = public,
+        Action::Public(public) => party.write().public = public,
         Action::Save => {}
     }
     Effects::none()
@@ -82,7 +82,7 @@ fn panel_view(party: &Party) -> View<'_, Action> {
 /// # Errors
 /// Reports invalid registrations.
 pub fn workbench() -> Result<Workbench, EngineError> {
-    let app = Program::new(
+    let app = Program::with_model(
         || Party {
             count: 3,
             public: true,

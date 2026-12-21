@@ -25,6 +25,33 @@ impl EventContext<'_> {
         self.client.start.elapsed()
     }
 
+    pub(crate) fn with_input<'a>(&'a self, input: &'a Input) -> EventContext<'a> {
+        EventContext {
+            client: self.client,
+            key: self.key,
+            player: self.player,
+            elapsed: self.elapsed,
+            input,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.client
+            .runtime()
+            .and_then(|rt| rt.route(self.key))
+            .is_ok()
+    }
+
+    pub(crate) fn check_delay(&self, delay: Duration) -> Result<(), Error> {
+        let slot = self.client.get(self.key)?;
+        let start = lock(&slot).phase.started().ok_or(Error::Expired)?;
+        self.elapsed
+            .checked_add(delay)
+            .and_then(|at| start.checked_add(at))
+            .ok_or(Error::InvalidInput("deadline exceeds clock range"))?;
+        Ok(())
+    }
+
     pub(crate) fn viewport_session(
         &self,
         shared: &mut Arc<forma_runtime::Session>,
@@ -211,6 +238,19 @@ macro_rules! visibility {
 visibility!(HudHandle);
 visibility!(WorldPanelHandle);
 impl PageHandle {
+    pub(crate) fn wake_at(
+        &self,
+        elapsed: Duration,
+        callback: impl FnOnce(&EventContext<'_>) -> Result<(), Error> + Send + 'static,
+    ) -> Result<(), Error> {
+        let client = self.client()?;
+        let slot = client.get(self.key)?;
+        let mut mount = lock(&slot);
+        let due = mount.phase.schedule_at(elapsed, Box::new(callback))?;
+        client.inbox.schedule(self.key, Task::Wake, due);
+        Ok(())
+    }
+
     /// Replace the current page and return a handle to its successor.
     ///
     /// # Errors
@@ -271,7 +311,6 @@ macro_rules! timer {
                 ) {
                     return Err(Error::Unavailable("static dialogs have no clock"));
                 }
-                let delay = delay.max(m.interval());
                 m.phase.schedule(Instant::now(), delay, Box::new(wake))?;
                 if let Some(due) = m.phase.next_wake() {
                     client.inbox.schedule(self.key, Task::Wake, due);

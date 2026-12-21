@@ -575,8 +575,7 @@ impl Runtime {
                 player: Arc::downgrade(player),
                 key: Key::WorldPanel(id),
                 generation,
-                input,
-                action,
+                event: crate::InteractionEvent::Action { input, action },
             })?;
             return feedback;
         }

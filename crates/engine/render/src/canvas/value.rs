@@ -30,7 +30,7 @@ fn terminal(mut node: &Node, boxes: &[BoxInfo]) -> Option<ValuePaint> {
     }
     let spec = node.transition.as_ref()?;
     let forma_model::ValueBinding {
-        paint: Some(mut paint),
+        paint: Some(target),
         progress,
     } = **spec.value.as_ref()?
     else {
@@ -45,11 +45,13 @@ fn terminal(mut node: &Node, boxes: &[BoxInfo]) -> Option<ValuePaint> {
         return None;
     }
     let info = boxes.last().filter(|b| b.key == node.key)?;
+    let content = node.style.content_rect(info.bounds);
+    let mut paint = target.resolve(content.width, content.height);
     let rect = &mut paint.bounds;
-    rect.left = rect.left.checked_add(info.bounds.left)?;
-    rect.top = rect.top.checked_add(info.bounds.top)?;
+    rect.left = rect.left.checked_add(content.left)?;
+    rect.top = rect.top.checked_add(content.top)?;
     let canvas = positioning::Material::default().clip;
-    let visible = canvas.intersect(info.clip)?.intersect(info.bounds)?;
+    let visible = canvas.intersect(info.clip)?.intersect(content)?;
     if visible.intersect(*rect) != Some(*rect) {
         return None;
     }
@@ -210,4 +212,56 @@ fn reduced_countdown_survives_redraw_and_stops_at_zero() {
     assert!(
         matches!(&root.draws[0].paint, forma_model::Paint::Image(spec) if matches!(spec.source(),forma_model::ImageSource::Vector(graphic) if graphic.commands.is_empty()))
     );
+}
+
+#[test]
+fn content_relative_values_replay_against_the_measured_box_and_fixed_paints_stay_local() {
+    use crate::{Atlas, Engine};
+    use forma_model::{Progress, Rect, ValueTarget};
+    let ms = Duration::from_millis;
+    let color = 0xee5522;
+    let bar = ValueShape::Bar {
+        radius: 2,
+        reverse: true,
+    };
+    let fixed = ValuePaint {
+        bounds: Rect::new(2, 1, 37, 6),
+        color,
+        shape: bar,
+    };
+    for (target, expected) in [
+        (
+            ValueTarget::Content { shape: bar, color },
+            Rect::new(14, 24, 96, 16),
+        ),
+        (
+            ValueTarget::Content {
+                shape: ValueShape::Ring(3),
+                color,
+            },
+            Rect::new(54, 24, 16, 16),
+        ),
+        (ValueTarget::Fixed(fixed), Rect::new(16, 25, 37, 6)),
+    ] {
+        let mut tree: Node = Node::stack("root").child(
+            Node::new("meter")
+                .at(10, 20)
+                .size(104, 24)
+                .padding(4)
+                .value_target(target, Progress::playback(ms(0), ms(1000))),
+        );
+        let engine = Engine::default();
+        let mut atlas = Atlas::default();
+        let initial = CanvasFrame::compile(&engine, &mut atlas, tree.clone()).unwrap();
+        let paint = terminal(&tree, &initial.layout_boxes()).unwrap();
+        assert_eq!(paint.bounds, expected);
+        let tracks = Tracks::default().retarget(&tree, ms(0), false).unwrap();
+        tracks.sample(&mut tree, ms(500)).unwrap();
+        let full = CanvasFrame::compile(&engine, &mut atlas, tree).unwrap();
+        let patched = initial
+            .patched(atlas.index(), tracks.patch(ms(500)).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(patched.stream(), full.stream());
+        assert_eq!(patched.layout_boxes(), full.layout_boxes());
+    }
 }

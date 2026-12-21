@@ -2,11 +2,23 @@
 use forma_model::{Direction, Input, Modifiers, MouseButton, Shortcut};
 use forma_render::{CanvasFrame, PointerHit};
 
-/// Preserve the untransformed allocation used for pointer coordinates.
+/// Primary range controls use their measured track, including a grabbed thumb.
+/// All other pointer events retain the original untransformed allocation.
 pub fn press<A>(hit: &PointerHit<'_, A>, button: MouseButton, modifiers: Modifiers) -> Input {
+    let mut thumb_value = None;
+    let (local, size) = match button {
+        MouseButton::Primary => {
+            let grab = hit.target.grab_offset(hit.local);
+            thumb_value = grab.and_then(|_| hit.target.range_axis.as_ref().map(|a| a.range.value));
+            hit.target
+                .input_coordinates(hit.local, grab.unwrap_or_default())
+        }
+        MouseButton::Secondary => (hit.local, hit.target.size),
+    };
     Input::Press {
-        size: hit.target.size,
-        local: hit.local,
+        thumb_value,
+        size,
+        local,
         button,
         modifiers,
     }
@@ -18,6 +30,14 @@ pub struct DragCapture {
     original: usize,
     key: String,
     local: [i32; 2],
+    range: Option<(u32, u32, bool)>,
+    thumb: Option<ThumbGrab>,
+}
+
+struct ThumbGrab {
+    value: u32,
+    origin: i32,
+    width: i32,
 }
 
 impl DragCapture {
@@ -29,25 +49,37 @@ impl DragCapture {
             return None;
         }
         frame.drag_action(id)?;
+        let local = hit.local_pixel(point);
+        let grab = hit.grab_offset(local);
+        let (local, size) = hit.input_coordinates(local, grab.unwrap_or_default());
         Some(Self {
             original: id,
             key: hit.area.key.to_string(),
-            local: hit.local_pixel(point),
+            local,
+            range: hit.range_axis.as_ref().map(|a| a.domain()),
+            thumb: grab
+                .zip(hit.range_axis.as_ref())
+                .map(|(offset, axis)| ThumbGrab {
+                    value: axis.range.value,
+                    origin: axis.origin + offset,
+                    width: size[0],
+                }),
         })
     }
 
     fn target<A>(&self, frame: &CanvasFrame<A>) -> Option<usize> {
-        if frame
+        let hit = frame
             .target(self.original)
-            .is_some_and(|hit| hit.area.key.as_str() == self.key && hit.drag_action.is_some())
-        {
-            return Some(self.original);
-        }
-        frame
-            .targets()
-            .iter()
-            .find(|hit| hit.drag_action.is_some() && hit.area.key.as_str() == self.key)
-            .map(|hit| hit.id.0)
+            .filter(|hit| hit.area.key.as_str() == self.key)
+            .or_else(|| {
+                frame
+                    .targets()
+                    .iter()
+                    .find(|hit| hit.area.key.as_str() == self.key)
+            })?;
+        hit.drag_action?;
+        let range = hit.range_axis.as_ref().map(|a| a.domain());
+        (self.range == range).then_some(hit.id.0)
     }
 
     /// Resolve the current drag appearance by stable key after reordering.
@@ -70,13 +102,22 @@ impl DragCapture {
         let id = self.target(frame)?;
         let hit = frame.target(id)?;
         let position = hit.local_pixel(end.map(|x| f64::from(x) + 0.5));
+        // A grabbed thumb uses the original scale for the entire gesture.
+        let (position, size) = match &self.thumb {
+            Some(grab) => (
+                [position[0].saturating_sub(grab.origin), position[1]],
+                [grab.width, hit.size[1]],
+            ),
+            None => hit.input_coordinates(position, 0),
+        };
         Some((
             frame.drag_action(id)?,
             Input::Drag(forma_model::DragEvent {
+                thumb_value: self.thumb.as_ref().map(|grab| grab.value),
                 phase,
                 start: self.local,
                 position,
-                size: hit.size,
+                size,
             }),
         ))
     }

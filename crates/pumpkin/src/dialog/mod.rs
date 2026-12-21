@@ -149,9 +149,8 @@ impl Runtime {
         self.dispatch(Interaction {
             player: Arc::downgrade(player),
             key: crate::Key::Page(click.id),
-            input,
             generation: revision.interaction,
-            action,
+            event: crate::InteractionEvent::Action { input, action },
         })
     }
 }

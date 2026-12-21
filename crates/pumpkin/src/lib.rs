@@ -67,7 +67,7 @@ use forma_render::{CanvasFrame, GlyphIndex, NativeDialogFrame};
 use forma_runtime::Revision;
 use input::FormDialog;
 pub use lifecycle::Connection;
-use lifecycle::{HudId, Interaction, Key, PageId, WorldPanelId};
+use lifecycle::{HudId, Interaction, InteractionEvent, Key, PageId, WorldPanelId};
 pub use package::{LocalPack, Package};
 pub use program::ProgramHost;
 use pumpkin::entity::player::Player;

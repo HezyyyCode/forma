@@ -257,6 +257,8 @@ pub(super) struct Output<'a> {
     dir: &'a Path,
     pub preview: Option<&'a crate::PreviewExport>,
     pub with_index: bool,
+    pub assets: crate::PackAssets,
+    pub post: forma_preview::post::Resources,
 }
 
 impl<'a> Output<'a> {
@@ -265,6 +267,8 @@ impl<'a> Output<'a> {
             dir,
             preview: None,
             with_index: false,
+            assets: crate::PackAssets::default(),
+            post: Default::default(),
         }
     }
 
@@ -274,7 +278,7 @@ impl<'a> Output<'a> {
     ) -> Result<StagedPack<'atlas>, Box<dyn Error>> {
         use forma_preview::PreviewBundle;
         let preview = if let Some(export) = self.preview {
-            let bytes = PreviewBundle::prepared(&prepared)?;
+            let bytes = PreviewBundle::prepared_with_post(&prepared, &self.post)?;
             let html = export.document(&bytes)?;
             PreviewBundle::verify_html(&html, prepared.index_bytes(), Some(&bytes))?;
             Some(html)
@@ -288,7 +292,7 @@ impl<'a> Output<'a> {
                     PreviewBundle::verify_html(
                         &html,
                         prepared.index_bytes(),
-                        Some(&PreviewBundle::prepared(&prepared)?),
+                        Some(&PreviewBundle::prepared_with_post(&prepared, &self.post)?),
                     )
                     .map_err(|e| {
                         io::Error::other(format!(
@@ -320,7 +324,7 @@ impl<'a> Output<'a> {
         validate: impl FnOnce(&GlyphIndex) -> Result<(), Box<dyn Error>>,
     ) -> Result<PackHash, Box<dyn Error>> {
         let glyphs = atlas.glyphs().len();
-        let prepared = atlas.prepare_pack()?;
+        let prepared = atlas.prepare_pack()?.with_assets(self.assets.clone());
         validate_index(glyphs, prepared.index_bytes(), validate)?;
         let dir = self.dir;
         let preview = self.preview.is_some();

@@ -31,6 +31,8 @@ fn a_reentrant_handle_can_invalidate_a_reader_before_layout() {
         let slot = weak.upgrade().unwrap();
         slot.try_lock().unwrap().interrupt(&inbox);
         Ok(Document {
+            post_effects: Default::default(),
+            publication: None,
             view: view(10),
             actions: None,
         })
@@ -41,6 +43,8 @@ fn a_reentrant_handle_can_invalidate_a_reader_before_layout() {
     ));
     lock(&slot).reader = Some(Arc::new(|| {
         Ok(Document {
+            post_effects: Default::default(),
+            publication: None,
             view: view(20),
             actions: None,
         })
@@ -133,4 +137,51 @@ fn interrupt_releases_the_deferred_frame_and_preserves_the_wake_timer() {
     assert!(weak.upgrade().is_none());
     assert_eq!(mount.superseded, 0);
     assert_eq!(inbox.due(now), [(mount.key, Task::Wake)]);
+}
+
+#[test]
+fn snapshot_dialog_reads_the_latest_content_once_after_waiting_for_resources() {
+    use crate::{Page, PageId, State};
+    let inbox = Arc::new(Inbox::default());
+    let key = Key::Page(PageId(4));
+    let state = State::new(1_u8);
+    let page = Page::native_dialog(
+        forma_model::NativeDialogMode::Snapshot,
+        state.bind(|n| Node::new(n.to_string()).on_click(*n)).once(),
+    )
+    .on_action(|_, _| Ok(()));
+    let (surface, feed) = page.prepare(key, &inbox).unwrap();
+    assert_eq!(feed.initial.view.key, "1");
+    let slot = Mutex::new(Mount::new(key, surface, feed, None).unwrap());
+    state.set(2);
+    let (mount, latest) = Mount::read(&slot, lock(&slot)).unwrap();
+    let mount = Mount::freeze_native(&slot, mount).unwrap();
+    assert_eq!(latest.unwrap().view.key, "2");
+    assert!(mount.reader.is_none());
+    state.set(3);
+    assert!(inbox.due(Instant::now()).is_empty());
+}
+
+#[test]
+fn form_builder_is_validated_once_when_the_mount_is_ready() {
+    use crate::{Page, PageId};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let key = Key::Page(PageId(5));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let fields = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(forma_model::NativeForm::new("Ready").toggle("enabled", "Enable", true))
+    };
+    let page = Page::deferred_form(fields, true, false).on_action(|_, _| Ok(()));
+    let (surface, feed) = page.prepare(key, &Arc::default()).unwrap();
+    let slot = Mutex::new(Mount::new(key, surface, feed, None).unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let mount = Mount::freeze_native(&slot, lock(&slot)).unwrap();
+    let mount = Mount::freeze_native(&slot, mount).unwrap();
+    assert!(matches!(
+        mount.surface,
+        Surface::NativeForm(crate::api::spec::FormSource::Ready(_))
+    ));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }

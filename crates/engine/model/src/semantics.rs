@@ -14,14 +14,20 @@ pub enum Role {
     Image,
     /// Control that triggers an action.
     Button,
-    /// Control that switches a boolean value.
+    /// Button or custom control with persistent on/off state.
     Toggle,
+    /// Switch exposing its on/off state through [`Control::checked`].
+    Switch,
+    /// Checkbox exposing its mark through [`Control::checked`].
+    Checkbox,
     /// One selectable page label.
     Tab,
     /// An editable value.
     Field,
     /// Interactive track controlling a viewport.
     ScrollBar,
+    /// Interactive track for selecting a numeric value.
+    Slider,
     /// Indicator of task completion.
     Progress,
     /// Collection of related entries.
@@ -30,6 +36,8 @@ pub enum Role {
     ListItem,
     /// Collection of available actions.
     Menu,
+    /// A command or choice within a menu.
+    MenuItem,
     /// Data arranged in rows and columns.
     Table,
     /// Hierarchical collection of expandable entries.
@@ -116,6 +124,31 @@ impl Control {
     pub fn interactive(self) -> bool {
         self.availability == Availability::Ready
     }
+}
+
+/// Numeric state for hosts that expose range controls to assistive technology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RangeValue {
+    /// Lowest selectable value.
+    pub min: u32,
+    /// Highest selectable value.
+    pub max: u32,
+    /// Current value, including either endpoint.
+    pub value: u32,
+}
+
+/// Horizontal pointer geometry of a range control, relative to its content box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeTrack {
+    /// Distances from the leading and trailing edges to the selectable endpoints.
+    Insets(u16, u16),
+    /// Follow a child thumb's actual size and grab location after layout.
+    Thumb {
+        /// Stable path of the thumb within the control.
+        key: String,
+        /// Intrinsic width used when the thumb is outside the projected clip.
+        width: u16,
+    },
 }
 
 /// How a node participates in pointer picking.

@@ -117,6 +117,10 @@ pub struct Node<A = ActionId> {
     pub label: Option<String>,
     /// Additional explanation for the control.
     pub description: Option<String>,
+    /// Numeric range and value independent of the accessible name.
+    pub range: Option<crate::RangeValue>,
+    /// Optional range pointer geometry. By default the entire content width is active.
+    pub range_track: Option<Box<crate::RangeTrack>>,
     /// Keyboard navigation and initial focus policy.
     pub focus: crate::Focus,
     /// Action dispatched when a drag finishes.
@@ -172,6 +176,8 @@ impl<A> Node<A> {
             drag_cursor: crate::Cursor::Auto,
             label: None,
             description: None,
+            range: None,
+            range_track: None,
             focus: crate::Focus::default(),
             animation_action: None,
             drag_action: None,
@@ -312,8 +318,13 @@ impl<A> Node<A> {
                 })
                 .collect();
         }
-        if let Position::Anchor { target, .. } = &mut self.style.position {
+        if let Position::Anchor { target, .. } | Position::Cover { target } =
+            &mut self.style.position
+        {
             rewrite(target);
+        }
+        if let Some(crate::RangeTrack::Thumb { key, .. }) = self.range_track.as_deref_mut() {
+            rewrite(key);
         }
         if let Some(track) = self.scroll.as_mut().and_then(|s| s.bar.as_mut()) {
             let mut path = track.viewport.to_string();

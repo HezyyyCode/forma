@@ -215,40 +215,65 @@ impl Ui {
                 ),
             ],
         );
+        let single = mode == 0;
+        let mut choices = stack("destinations", []);
+        if single {
+            choices = choices.role(Role::RadioGroup);
+        }
         for (index, &label) in labels.iter().enumerate() {
             let picked = bits & (1 << index) != 0;
             let action = Action::Toggle(index as u8);
-            let state = Control {
-                selected: mode == 0 && picked,
-                checked: mode != 0 && picked,
-                ..enabled(active)
-            };
-            let role = if mode == 0 { Role::Tab } else { Role::Toggle };
-            let ink = if !active {
-                self.theme.color(Color::Muted)
-            } else if picked {
-                self.theme.color(Color::OnAccent)
+            let key = format!("selection-{index}");
+            let ink = self.theme.color(if !active {
+                Color::OnDisabled
+            } else if single && picked {
+                Color::OnAccent
             } else {
-                self.theme.color(Color::Text)
+                Color::Text
+            });
+            // The icon and caption form one focusable option.
+            let caption = forma::widgets::text(label).typography(typeface(15, 600));
+            let card = if single {
+                let state = Control {
+                    availability: Availability::from_enabled(active),
+                    ..radio_state(picked)
+                };
+                self.button_node(key, caption, state, false, action)
+                    .role(Role::Radio)
+                    .align(Align::Center)
+                    .justify(Align::End)
+            } else {
+                self.component(
+                    forma::widgets::checkbox(caption, picked, move |_| action)
+                        .key(key)
+                        .enabled(active)
+                        .customize::<forma::theme::CheckboxStyle>(|style| style.size = Some(20)),
+                )
+                .map_actions(|_| action)
+                .align(Align::End)
+                .justify(Align::Center)
+                .bg_rgb(self.theme.color(Color::SurfaceRaised))
+                .rounded(u16::from(RADIUS))
             };
-            let x = index as i16 * 161;
-            let card = self
-                .surface(format!("selection-{index}"), state, false, action)
-                .role(role)
+            let card = card
                 .named(label)
+                .padding(Insets {
+                    bottom: 22,
+                    ..Insets::ZERO
+                })
                 .draw(|p| {
                     p.rounded(
-                        Rect::new(53, 14, 42, 42),
-                        20,
-                        if picked && active {
-                            self.theme.color(Color::Surface)
+                        Rect::new(48, 20, 52, 52),
+                        26,
+                        self.theme.color(if picked && active {
+                            Color::Surface
                         } else {
-                            self.theme.color(Color::SurfaceRaised)
-                        },
+                            Color::Control
+                        }),
                     );
                     p.image(
-                        Rect::new(65, 26, 18, 18),
-                        forma::model::ImageSpec::new(forma::model::SpriteRef::new(
+                        Rect::new(62, 34, 24, 24),
+                        ImageSpec::new(forma::model::SpriteRef::new(
                             ["drop", "compass", "layers"][index],
                             18,
                             18,
@@ -259,54 +284,10 @@ impl Ui {
                             ink
                         }),
                     );
-                    p.text(Rect::new(0, 65, 148, 24), label, ink, typeface(16, 640));
                 });
-            let option = stack(format!("pick-{index}"), [])
-                .role(role)
-                .on_click(action)
-                .state(state)
-                .named(label)
-                .draw(|p| {
-                    let frame = if picked {
-                        self.theme.color(Color::Accent)
-                    } else {
-                        self.theme.color(Color::Muted)
-                    };
-                    let radius = if mode == 0 { 10 } else { 4 };
-                    p.rounded(Rect::new(24, 10, 20, 20), radius, frame);
-                    if !picked || mode == 0 {
-                        p.rounded(
-                            Rect::new(26, 12, 16, 16),
-                            if mode == 0 { 8 } else { 4 },
-                            self.theme.color(Color::Surface),
-                        );
-                    }
-                    if picked && mode == 0 {
-                        p.rounded(Rect::new(29, 15, 10, 10), 4, frame);
-                    } else if picked {
-                        p.image(
-                            Rect::new(25, 11, 18, 18),
-                            forma::model::ImageSpec::new(forma::model::SpriteRef::new(
-                                "check", 18, 18,
-                            ))
-                            .tint(self.theme.color(Color::OnAccent)),
-                        );
-                    }
-                    p.text(
-                        Rect::new(48, 10, 76, 24),
-                        label,
-                        if active {
-                            self.theme.color(Color::Text)
-                        } else {
-                            self.theme.color(Color::Muted)
-                        },
-                        typeface(15, 530),
-                    );
-                });
-            stage = stage
-                .child(at(card, x, 50, 148, 102))
-                .child(at(option, x, 170, 148, 40));
+            choices = choices.child(at(card, index as i16 * 161, 0, 148, 142));
         }
+        stage = stage.child(at(choices, 0, 54, 470, 142));
         stage
     }
 
@@ -398,7 +379,7 @@ impl Ui {
         );
         for i in 0..10 {
             let step = i + 1;
-            let mut button = self.choice(
+            let mut button = self.radio_option(
                 format!("step-{step}"),
                 step.to_string(),
                 Action::Set(0, step),

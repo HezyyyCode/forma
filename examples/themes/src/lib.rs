@@ -61,7 +61,10 @@ pub fn program() -> Program<BTreeSet<PlayerId>, ()> {
     let hover = Background::Image(ImageSpec::new(STRIPES).fit(ImageFit::Fill));
     let light = Theme::light()
         .with_style(PresetName("Daylight"))
-        .with_interaction_motion(Motion::ease_out_ms(100))
+        .with_motion_for(
+            forma::model::MotionRole::Interaction,
+            Motion::ease_out_ms(100),
+        )
         .with_style(MeterStyle {
             fill: Some(Color::Success),
             height: Some(8),

@@ -11,14 +11,16 @@ pub(super) fn enqueue_timers<M, E>(
     delay: Duration,
     message: M,
     effects: &mut std::iter::Peekable<impl Iterator<Item = Command<M, E>>>,
-) {
+) -> bool {
     let mut timers = lock(timers);
+    let previous = timers.next_due();
     timers.schedule(elapsed, delay, message);
     while let Some(Command::After(delay, message)) =
         effects.next_if(|cmd| matches!(cmd, Command::After(..)))
     {
         timers.schedule(elapsed, delay, message);
     }
+    timers.next_due() != previous
 }
 
 // A callback can navigate or schedule more work. Never call it under the timer lock.
@@ -71,6 +73,26 @@ mod tests {
             queue.take_due(now + delay),
             (0..1024).map(Message).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn later_messages_do_not_rearm_or_postpone_the_queue_head() {
+        let timers = Mutex::default();
+        let enqueue = |now, delay| {
+            enqueue_timers(
+                &timers,
+                Duration::from_millis(now),
+                Duration::from_millis(delay),
+                now,
+                &mut std::iter::empty::<Command<u64>>().peekable(),
+            )
+        };
+        assert!(enqueue(0, 300));
+        assert!(!enqueue(100, 200));
+        assert!(!enqueue(200, 800));
+        assert!(!enqueue(300, 1000));
+        assert_eq!(lock(&timers).take_due(Duration::from_millis(300)), [0, 100]);
+        assert!(enqueue(400, 10));
     }
 
     #[test]

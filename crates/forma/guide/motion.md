@@ -2,11 +2,27 @@
 
 Use a transition for a change between two model values, a progress clock for a timer and an animation clip for a sequence such as an entrance or exit.
 
-Light and dark themes use 150 ms control transitions, 100 ms interaction feedback, 180 ms value changes and 150 ms navigation. Press feedback takes at most 50 ms. Sliders follow pointer input directly. Set individual timings in `MotionSettings`, override a part with `PartStyle::transition`, or use `theme.with_motion(MotionSettings::immediate())` for reduced motion. Playback and countdown clocks still report application time.
+Switches, checkboxes, tabs and segmented controls share a 200 ms cubic Bézier transition. A switch moves its thumb and changes the track color together. Tab and segment indicators slide between choices while the hit regions stay in place. Changing the selection during motion continues from the current position and size.
+
+Tabs and segments paint one passive indicator behind the selected item. Its target is the item's measured box, including padding. A long label can change both the width and position of the destination. When local effects are unavailable or motion is reduced, the same indicator moves directly to its destination. Style it with `TabsStyle` or `SegmentedControlStyle`.
+
+Use `PixelSheet::travel()` as the background of a layer with a translation transition or `animate_layout`. Arrange the cells from the resting appearance to the fully raised appearance. The transition selects them in order while lifting and in reverse while settling. Rapid reversals keep the current lift. All cells share one layout box, so leave transparent space around the resting artwork for expansion. No image timer runs when the layer is stationary. See the [Liquid Glass example](../../../examples/liquid-glass/src/menu.rs).
+
+A world panel can sample switch movement and checkbox opacity on the host even when client drawing effects are unavailable. Reduced motion settles both controls immediately.
+
+Tooltips appear immediately. Fading a whole tooltip can turn text into a much larger drawing during intermediate frames. For a moving hint, use `tooltip("Details").enter(Animation::slide_from_y(3).duration_ms(120))` and check the drawing budget while hovering.
+
+Hover, focus and press transitions keep their own clocks through a color change, including a release that is still fading after the pointer leaves. Removing a key or disabling the control ends its feedback.
+
+Interaction feedback takes 100 ms, with press feedback capped at 50 ms. Value changes take 180 ms and navigation takes 150 ms. Sliders follow pointer input directly.
+
+Use `theme.with_motion_for(MotionRole::State, timing)` to change discrete transitions. Any view can read `theme.motion_for(role)`. The other roles are `Value` for numerical targets, `Interaction` for input feedback and `Presentation` for navigation, entrances and exits. Disabled timings return `None`. Loading loops respect reduced motion independently. Scope it with `.theme_with(...)` on one control or a subtree. `Motion::immediate()` skips the transition. `PartStyle::transition` controls hover, focus and press paint separately. Use `theme.with_motion(MotionSettings::immediate())` to suppress decorative motion throughout the theme. Playback and countdown clocks still report application time.
+
+Custom controls can share the same timing. Read the resolved value from `ctx.control` inside the [behavior adapter’s content](components.md#compose-custom-controls). Keep a stable key for each moving part. When `ctx.theme.motion_for(MotionRole::State)` returns `Some(timing)`, declare a transition on that part. When it returns `None`, draw the target directly. This keeps local theme overrides and reduced motion effective without a separate animation clock.
 
 ## Show a measurement or countdown
 
-Use `progress_bar(Progress::ratio(value, max))` for measurements and `progress_ring(Progress::countdown(remaining, total))` for a timer. Zero capacity is empty. A stable key keeps the clock running across unrelated redraws. Pass a new position to seek, use `Progress::fixed(position, total)` to pause, and supply a fresh `.at(now)` to restart the same clock. The anchor uses the host animation clock.
+Use `progress_bar(Progress::ratio(value, max))` for measurements and `progress_ring(Progress::countdown(remaining, total))` for a timer. Zero capacity is empty. Changing a value or layout transition in flight continues from the displayed sample, even when the destination stays the same. `Motion::immediate()` settles the transition at once. A stable key keeps the clock running across unrelated redraws. Pass a new position to seek, use `Progress::fixed(position, total)` to pause, and supply a fresh `.at(now)` to restart the same clock. The anchor uses the host animation clock.
 
 ```rust
 use forma::prelude::*;
@@ -25,7 +41,7 @@ let displayed = score.sample(elapsed);
 assert!((0..=100).contains(&displayed));
 ```
 
-For a custom gauge, dedicate a drawing layer to `.value_paint(paint, progress)`. A `ValuePaint` specifies the local rectangle, RGB color and `ValueShape`. Use `Painter::value` for manual sampling. For numeric labels, use `next_unit` to schedule text changes independently.
+A progress bar fills its allocated content width after padding and parent constraints. A ring stays centered in the largest square inside its content area. A custom gauge can use `.value_target(ValueTarget::Content { color, shape }, progress)` to follow layout. To keep fixed coordinates, dedicate a drawing layer to `.value_paint(paint, progress)`. A `ValuePaint` specifies the local rectangle, RGB color and `ValueShape`. Use `Painter::value` for manual sampling. For numeric labels, use `next_unit` to schedule text changes independently.
 
 Custom hosts pass monotonic time to `with_interaction` and schedule the next sample using `next_interaction_change()`. Image replacements switch immediately. Tooltip clips and animated state images start on activation, with a separate clock for each viewer.
 

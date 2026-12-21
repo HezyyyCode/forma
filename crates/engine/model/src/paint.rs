@@ -66,6 +66,8 @@ pub enum GroupEffect {
 /// Content to draw in a node or [`Draw`] rectangle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Paint {
+    /// A sampled continuous primitive fitted to the current content area.
+    Value(crate::ValueSample),
     /// Ordered local commands recorded by a painter scope.
     Group(GroupEffect, Vec<Draw>),
     /// Place a precomputed decorative display list.
@@ -118,7 +120,7 @@ impl Paint {
                     }
                 }
             }
-            Self::StaticLayer(_) | Self::Mask { .. } => {}
+            Self::StaticLayer(_) | Self::Value(_) | Self::Mask { .. } => {}
         }
     }
 
@@ -177,7 +179,7 @@ impl Paint {
             }),
             Self::Image(crate::ImageSpec { tint, .. }) => Some(*tint),
             Self::Mask { color, .. } => Some(*color),
-            Self::StaticLayer(_) | Self::Group(..) => None,
+            Self::StaticLayer(_) | Self::Value(_) | Self::Group(..) => None,
         }
     }
 
@@ -194,7 +196,7 @@ impl Paint {
             }
             Self::Image(crate::ImageSpec { tint, .. }) => *tint = rgb,
             Self::Mask { color, .. } => *color = rgb,
-            Self::StaticLayer(_) | Self::Group(..) => {}
+            Self::StaticLayer(_) | Self::Value(_) | Self::Group(..) => {}
         }
     }
 }

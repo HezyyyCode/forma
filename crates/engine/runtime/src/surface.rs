@@ -93,7 +93,7 @@ impl WorldPanelOptions {
             scroll: None,
         }
     }
-    /// Select the visual sampling cadence independently of input.
+    /// Choose the visual sampling cadence independently of input.
     #[must_use]
     pub const fn motion(mut self, policy: forma_render::motion::MotionPolicy) -> Self {
         self.policy = policy;
@@ -183,6 +183,7 @@ pub struct Surface<S, M> {
     spec: SurfaceSpec,
     kind: SurfaceKind,
     body: Body<S, M>,
+    effects: Option<Box<crate::screen::EffectSelection<S>>>,
 }
 impl<S, M: 'static> Surface<S, M> {
     pub(crate) fn personal(
@@ -193,6 +194,7 @@ impl<S, M: 'static> Surface<S, M> {
         Self {
             spec,
             kind,
+            effects: None,
             body: Body::Personal(Arc::new(build)),
         }
     }
@@ -204,9 +206,36 @@ impl<S, M: 'static> Surface<S, M> {
         Self {
             spec: id.into(),
             kind: SurfaceKind::NativeForm,
+            effects: None,
             body: Body::PersonalForm(Arc::new(build), Arc::new(submit)),
         }
     }
+    pub(crate) fn with_effects(
+        mut self,
+        effects: Option<Box<crate::screen::EffectSelection<S>>>,
+    ) -> Self {
+        self.effects = effects;
+        self
+    }
+
+    /// All effect declarations, independent of the current viewer and model.
+    pub fn post_resources(&self) -> impl Iterator<Item = &forma_post::PostEffect> {
+        self.effects
+            .iter()
+            .flat_map(|s| s.layers.iter().map(|(effect, _)| effect))
+    }
+    /// Whether the surface has a post effect selector.
+    pub fn has_post_effects(&self) -> bool {
+        self.effects.is_some()
+    }
+
+    /// Resolve presentation outside the shared view cache.
+    pub fn post_effects(&self, model: &S, context: crate::ScreenContext<'_>) -> crate::PostEffects {
+        self.effects
+            .as_ref()
+            .map_or_else(Default::default, |effects| effects.resolve(model, context))
+    }
+
     /// Whether rendering requires a specific connection.
     pub fn is_personal(&self) -> bool {
         matches!(self.body, Body::Personal(_) | Body::PersonalForm(..))
@@ -219,6 +248,7 @@ impl<S, M: 'static> Surface<S, M> {
         Self {
             spec,
             kind,
+            effects: None,
             body: Body::View(Arc::new(f)),
         }
     }
@@ -230,6 +260,7 @@ impl<S, M: 'static> Surface<S, M> {
         Self {
             spec: id.into(),
             kind: SurfaceKind::NativeForm,
+            effects: None,
             body: Body::NativeForm(Arc::new(build), Arc::new(submit)),
         }
     }

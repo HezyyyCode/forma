@@ -179,8 +179,8 @@ impl Demo {
                     .saturating_sub(self.live.elapsed)
                     .max(Duration::from_millis(1)),
             ),
-            DemoPage::Motion if !self.reduced_motion => Some(Duration::from_millis(50)),
-            DemoPage::Tempo if !self.reduced_motion => {
+            DemoPage::Motion if !self.reduced_motion() => Some(Duration::from_millis(50)),
+            DemoPage::Tempo if !self.reduced_motion() => {
                 // Keep the next deadline on the beat grid even after a late frame.
                 let phase = self.live.elapsed.as_millis() % TEMPO_BEAT.as_millis();
                 TEMPO_BEAT.checked_sub(Duration::from_millis(phase as u64))
@@ -251,7 +251,7 @@ fn tempo_corrects_early_and_late_samples_and_preserves_pause() {
     assert_eq!(demo.tempo_tick(), 0);
     assert_eq!(demo.next_update(), None);
     demo.apply(Action::Pause).unwrap();
-    demo.reduced_motion = true;
+    demo.player_reduced_motion = true;
     demo.apply(Action::Step).unwrap();
     assert_eq!(demo.tempo_tick(), 1);
     assert_eq!(demo.next_update(), None);

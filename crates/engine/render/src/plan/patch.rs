@@ -16,6 +16,7 @@ pub struct FramePatch(
 #[derive(Debug, Default, Clone)]
 struct Change {
     list: Option<DisplayList>,
+    surface: Option<Box<forma_model::Appearance>>,
     transform: Option<Affine2>,
     opacity: Option<u8>,
     visible: Option<bool>,
@@ -32,6 +33,9 @@ impl FramePatch {
             let target = self.0.entry(key).or_default();
             if change.list.is_some() {
                 target.list = change.list;
+            }
+            if change.surface.is_some() {
+                target.surface = change.surface;
             }
             if change.transform.is_some() {
                 target.transform = change.transform;
@@ -60,11 +64,43 @@ impl FramePatch {
                 }
             }
             change.list.is_some()
+                || change.surface.is_some()
                 || change.transform.is_some()
                 || change.visible.is_some()
                 || change.opacity.is_some()
                 || change.label.is_some()
         });
+    }
+
+    // The cells were compiled with identical geometry and material.
+    pub(crate) fn travel_frame(&mut self, key: &str, surface: forma_model::Appearance) {
+        self.0.entry(key.to_owned()).or_default().surface = Some(Box::new(surface));
+    }
+
+    // Restrict incremental repaint to unchanged, opaque surface geometry.
+    // Other fills and outlines may need different materials and a full projection.
+    pub(crate) fn surface(
+        &mut self,
+        key: &str,
+        from: &forma_model::Appearance,
+        to: &forma_model::Appearance,
+    ) -> bool {
+        use forma_model::Background;
+        let solid = |appearance: &forma_model::Appearance| {
+            matches!(appearance.background, Some(Background::Solid(c)) if c.alpha() == 255)
+                && appearance.border.is_none_or(|b| b.color.alpha() == 255)
+                && appearance.shadow.is_none()
+        };
+        if !solid(from)
+            || !solid(to)
+            || from.corners != to.corners
+            || from.border.map(|b| b.width) != to.border.map(|b| b.width)
+            || from.background_viewport != to.background_viewport
+        {
+            return false;
+        }
+        self.0.entry(key.to_owned()).or_default().surface = Some(Box::new(to.clone()));
+        true
     }
 
     /// Compute supported changes, returning `None` when the new tree needs a full render.
@@ -90,7 +126,6 @@ impl FramePatch {
             return old == next;
         }
         if old.key != next.key
-            || old.style != next.style
             || old.skin != next.skin
             || old.theme_source != next.theme_source
             || old.role != next.role
@@ -101,6 +136,8 @@ impl FramePatch {
             || old.cursor != next.cursor
             || old.drag_cursor != next.drag_cursor
             || old.description != next.description
+            || old.range != next.range
+            || old.range_track != next.range_track
             || old.hit_shape != next.hit_shape
             || old.focus != next.focus
             || old.drag_action != next.drag_action
@@ -117,6 +154,17 @@ impl FramePatch {
         {
             return false;
         }
+        if old.style != next.style {
+            let mut rest = old.style.clone();
+            rest.appearance.clone_from(&next.style.appearance);
+            if old.layer.is_none()
+                || old.paint.is_some()
+                || rest != next.style
+                || !self.surface(&next.key, &old.style.appearance, &next.style.appearance)
+            {
+                return false;
+            }
+        }
         let redraw = old.draws != next.draws;
         let relabel = old.label != next.label;
         if redraw || old.layer != next.layer || relabel {
@@ -124,21 +172,18 @@ impl FramePatch {
                 return false;
             };
             if before.draw_only != after.draw_only
+                || before.snap_translation != after.snap_translation
                 || before.pivot != after.pivot
                 || old.label.is_some() != next.label.is_some()
             {
                 return false;
             }
-            self.0.insert(
-                next.key.clone(),
-                Change {
-                    transform: Some(after.transform),
-                    opacity: Some(after.opacity),
-                    visible: Some(after.visible),
-                    list: redraw.then(|| DisplayList(next.draws.clone())),
-                    label: next.label.as_ref().filter(|_| relabel).cloned(),
-                },
-            );
+            let change = self.0.entry(next.key.clone()).or_default();
+            change.transform = Some(after.transform);
+            change.opacity = Some(after.opacity);
+            change.visible = Some(after.visible);
+            change.list = redraw.then(|| DisplayList(next.draws.clone()));
+            change.label = next.label.as_ref().filter(|_| relabel).cloned();
         }
         old.children
             .iter()
@@ -200,7 +245,11 @@ pub(crate) struct Changes {
 
 impl RenderPlan {
     pub fn accepts(&self, patch: &FramePatch) -> bool {
-        patch.0.keys().all(|key| self.bindings.contains_key(key))
+        patch.0.iter().all(|(key, change)| {
+            self.bindings
+                .get(key)
+                .is_some_and(|binding| change.surface.is_none() || binding.surface.is_some())
+        })
     }
 
     fn retained_stamps(&self, patch: &FramePatch) -> Result<usize, EngineError> {
@@ -210,6 +259,12 @@ impl RenderPlan {
                 .bindings
                 .get(key)
                 .ok_or_else(|| EngineError::UnknownLayer(key.clone()))?;
+            if change.surface.is_some() {
+                let surface = binding
+                    .surface
+                    .ok_or(EngineError::InvalidState("missing surface"))?;
+                retained -= self.fragments[surface].stamps();
+            }
             if change.list.is_some() {
                 retained -= self.fragments[binding.fragment].stamps();
             }
@@ -233,6 +288,7 @@ impl RenderPlan {
         let engine = engine
             .with_resources(index.layers(), index.native_fonts())
             .with_pixels(index);
+        let mut surface_stamps = 0;
         let mut dirty = Vec::new();
         let mut geometry_changed = false;
         for (key, change) in patch.0 {
@@ -241,6 +297,33 @@ impl RenderPlan {
                 .get(&key)
                 .ok_or_else(|| EngineError::UnknownLayer(key.clone()))?;
             let node = &self.nodes[binding.layer];
+            if let Some(appearance) = change.surface {
+                let surface = binding
+                    .surface
+                    .ok_or(EngineError::InvalidState("missing surface"))?;
+                let (items, states) = engine.record_surface(self.profile, node, *appearance)?;
+                // A focused or pressed outline can have a different cost from the base.
+                // Charge only the variant that will actually be displayed.
+                let base = recorder.alternative(|rec| {
+                    Fragment::record(rec, binding.layer, &items, binding.clip)
+                })?;
+                let painted = if let Some(state) = states {
+                    let variants = Self::record_variants(
+                        &mut recorder,
+                        binding.layer,
+                        &items,
+                        binding.clip,
+                        &key,
+                        &state,
+                    )?;
+                    self.states.repaint(surface, &state, base, variants)?
+                } else {
+                    base
+                };
+                surface_stamps += painted.stamps();
+                self.fragments[surface] = painted;
+                changes.stream = true;
+            }
             let mut label = change.label;
             if label.is_some() && node.label.is_none() && !self.named.contains(&binding.layer) {
                 Arc::make_mut(&mut self.named).insert(binding.layer);
@@ -325,7 +408,14 @@ impl RenderPlan {
                 }
             }
         }
-        self.stamps = recorder.stamps();
+        self.stamps = recorder.stamps() + surface_stamps;
+        if surface_stamps != 0 {
+            self.profile.check_budget(
+                "recipe stamps",
+                self.stamps,
+                forma_font_compiler::MAX_RECIPE_STAMPS,
+            )?;
+        }
         if !dirty.is_empty() {
             recompose(&self.nodes, &mut self.layer_states, &mut dirty)?;
         }

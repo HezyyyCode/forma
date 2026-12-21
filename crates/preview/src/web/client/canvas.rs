@@ -1,5 +1,6 @@
 //! Transparent semantic controls live above a pixel canvas. Their keys preserve
 //! keyboard focus across paints while hit geometry follows the current frame.
+use super::super::semantics::ButtonState;
 use super::{
     Request, Ui,
     data::{Frame, Node, Presentation, Snapshot, Target},
@@ -65,71 +66,108 @@ pub(super) fn style(rect: Rect, parent: Rect) -> String {
 }
 
 // A new frame can move or restyle controls without changing the keyed list.
-type ControlKey = (usize, usize, Arc<str>);
+type ControlKey = (forma_runtime::WindowId, usize, usize, Arc<str>, bool);
 
 fn control_keys(ui: Ui) -> Memo<Vec<ControlKey>> {
-    fn keys(s: &Snapshot) -> impl Iterator<Item = (usize, usize, &str)> {
+    fn keys(s: &Snapshot) -> impl Iterator<Item = (usize, usize, &str, bool)> {
         s.frame
             .iter()
             .flat_map(|f| &f.semantics)
             .enumerate()
             .filter_map(|(position, node)| {
-                Some((position, node.target.as_ref()?.index, node.key.as_str()))
+                let slider = node.role == Role::Slider && node.range.is_some();
+                Some((
+                    position,
+                    node.target.as_ref()?.index,
+                    node.key.as_str(),
+                    slider,
+                ))
             })
     }
     Memo::new_owning(move |previous: Option<Vec<ControlKey>>| {
+        if ui.delivery.get().isolated() {
+            return (Vec::new(), true);
+        }
         ui.snapshot.with(|s| {
+            let window = s.window_id();
             if let Some(old) = previous
-                && keys(s).eq(old.iter().map(|(p, i, key)| (*p, *i, key.as_ref())))
+                && old.first().is_none_or(|(id, ..)| *id == window)
+                && keys(s).eq(old
+                    .iter()
+                    .map(|(_, p, i, key, slider)| (*p, *i, key.as_ref(), *slider)))
             {
                 return (old, false);
             }
             (
-                keys(s).map(|(p, i, key)| (p, i, Arc::from(key))).collect(),
+                keys(s)
+                    .map(|(p, i, key, slider)| (window, p, i, Arc::from(key), slider))
+                    .collect(),
                 true,
             )
         })
     })
 }
 
-fn press_feedback(ui: Ui, index: Option<usize>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PressSource {
+    Pointer(i32),
+    Enter,
+    Space,
+}
+
+impl PressSource {
+    fn key(event: &KeyboardEvent) -> Option<Self> {
+        match event.key().as_str() {
+            "Enter" => Some(Self::Enter),
+            " " => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
+fn press_feedback(ui: Ui, index: usize, source: PressSource) {
     let s = ui.snapshot.get_untracked();
     if matches!(
         s.presentation,
         Presentation::Screen | Presentation::WorldPanel
-    ) && (!ui.picking.get_untracked() || index.is_none())
+    ) && !ui.picking.get_untracked()
+        && ui.pressed.get_untracked().is_none()
     {
+        ui.pressed.set(Some(source));
         ui.input(Request::Pressed {
             generation: s.generation,
-            index,
+            index: Some(index),
         });
     }
 }
 
-fn release_feedback(ui: Ui) {
-    if ui.pressed.get_untracked() {
-        ui.pressed.set(false);
-        press_feedback(ui, None);
+pub(super) fn release_feedback(ui: Ui) {
+    if ui.pressed.get_untracked().is_some() {
+        ui.pressed.set(None);
+        ui.input(Request::Pressed {
+            generation: ui.snapshot.with_untracked(|s| s.generation),
+            index: None,
+        });
     }
 }
 
 #[component]
 pub(super) fn Canvas(ui: Ui) -> impl IntoView {
     let blur = window_event_listener(leptos::ev::blur, move |_| {
-        ui.point.set(None);
-        release_feedback(ui);
-        if let Some(d) = ui.drag.get_untracked() {
-            cancel_capture(ui, &d);
-        }
+        ui.cancel_gesture();
     });
     on_cleanup(move || blur.remove());
-    let release = window_event_listener(leptos::ev::pointerup, move |_| {
-        release_feedback(ui);
+    let release = window_event_listener(leptos::ev::pointerup, move |event| {
+        if owns_pointer(ui, &event) {
+            release_feedback(ui);
+        }
     });
     on_cleanup(move || release.remove());
     // Enter can move focus before the corresponding keyup.
     let key_release = window_event_listener(leptos::ev::keyup, move |event| {
-        if matches!(event.key().as_str(), "Enter" | " ") {
+        if let Some(key) = PressSource::key(&event)
+            && ui.pressed.get_untracked() == Some(key)
+        {
             release_feedback(ui);
         }
     });
@@ -170,7 +208,10 @@ pub(super) fn Canvas(ui: Ui) -> impl IntoView {
     };
     let controls = control_keys(ui);
     view! {
-            <canvas lang=move ||ui.snapshot.with(|s|s.locale.clone()) dir=move ||ui.snapshot.with(|s|s.direction.clone()) id="image" role="img" aria-label=image_label hidden=move || ui.snapshot.with(|s| s.frame.is_none())></canvas>
+        <div lang=move ||ui.snapshot.with(|s|s.locale.clone()) dir=move ||ui.snapshot.with(|s|s.direction.clone())
+            role="img" aria-label=image_label hidden=move || ui.snapshot.with(|s| s.frame.is_none())>
+            <canvas id="image" width="0"></canvas>
+        </div>
         <div id="canvas" style=move ||uses_canvas().then(||{
             let vp=ui.viewport.get();
             format!("position:absolute;{}",style(vp.fitted(),vp.bounds()))
@@ -184,7 +225,6 @@ pub(super) fn Canvas(ui: Ui) -> impl IntoView {
                 }
             }
             on:pointerdown=move |e| {
-                ui.pressed.set(true);
                 ui.point.set(ui.snapshot.with_untracked(|s|position(s.frame.as_ref()?, &e)));
             }
             on:pointermove=move |e| {
@@ -210,6 +250,7 @@ pub(super) fn Canvas(ui: Ui) -> impl IntoView {
             on:wheel=move |e| wheel(ui, &e)
             on:contextmenu=move |e| secondary(ui, &e)
             on:pointerup=move |e| {
+                if !owns_pointer(ui, &e) { return; }
                 release_feedback(ui);
                 end_drag(ui, &e);
                 ui.point.set(ui.snapshot.with_untracked(|s| {
@@ -217,10 +258,12 @@ pub(super) fn Canvas(ui: Ui) -> impl IntoView {
                     position(frame,&e).filter(|[x,y]|frame.bounds().contains(f64::from(*x),f64::from(*y)))
                 }));
             }
-            on:pointercancel=move |e| cancel_drag(ui, &e)
+            on:pointercancel=move |e| {
+                if owns_pointer(ui, &e) { ui.cancel_gesture(); }
+            }
             on:lostpointercapture=move |e| {
                 if ui.drag.with_untracked(|d| d.as_ref().is_some_and(|drag| drag.pointer == e.pointer_id())) {
-                    cancel_drag(ui, &e);
+                    ui.cancel_gesture();
                 }
             }
             on:click=move |e| {
@@ -235,7 +278,7 @@ pub(super) fn Canvas(ui: Ui) -> impl IntoView {
             <div id="buttons" inert=move || ui.picking.get()
                 role=move || spatial().then_some("toolbar") aria-label=move || spatial().then(|| ui.title())>
                 <For each=move || controls.get() key=ControlKey::clone
-                    children=move |(position,index,key)| view! { <Action ui=ui position=position index=index name=key/> }/>
+                    children=move |(_,position,index,key,slider)| view! { <Action ui=ui position=position index=index name=key slider=slider/> }/>
                 <Fields ui=ui/>
             </div>
             <Overlay ui=ui/>
@@ -318,33 +361,34 @@ impl Drag {
         }
     }
 }
-fn cancel_drag(ui: Ui, event: &PointerEvent) {
-    release_feedback(ui);
-    if let Some(d) = ui
-        .drag
-        .get_untracked()
-        .filter(|d| d.pointer == event.pointer_id())
-    {
-        cancel_capture(ui, &d);
-    }
+
+fn owns_pointer(ui: Ui, event: &PointerEvent) -> bool {
+    ui.pressed.get_untracked() == Some(PressSource::Pointer(event.pointer_id()))
 }
-pub(super) fn release_capture(ui: Ui) {
-    let drag = ui.drag.get_untracked();
-    ui.drag.set(None);
-    ui.pressed.set(false);
-    if let Some(drag) = drag
+
+pub(super) fn release_capture(ui: Ui) -> Option<Drag> {
+    // Clear ownership first. Releasing a capture can deliver lostpointercapture.
+    let drag = ui.drag.write().take();
+    ui.pressed.set(None);
+    if let Some(drag) = &drag
         && let Some(canvas) = document().get_element_by_id("canvas")
     {
         let _ = canvas.release_pointer_capture(drag.pointer);
     }
+    drag
 }
-fn cancel_capture(ui: Ui, d: &Drag) {
-    release_capture(ui);
-    ui.point.set(None);
-    if d.started {
-        ui.input(d.request(DragPhase::Cancel, d.start));
+
+impl Ui {
+    pub(super) fn cancel_gesture(self) {
+        release_feedback(self);
+        if let Some(drag) = self.clear_pointer()
+            && drag.started
+        {
+            self.input(drag.request(DragPhase::Cancel, drag.start));
+        }
     }
 }
+
 fn end_drag(ui: Ui, event: &PointerEvent) {
     let Some(drag) = ui
         .drag
@@ -357,7 +401,7 @@ fn end_drag(ui: Ui, event: &PointerEvent) {
         .snapshot
         .with_untracked(|s| coords(s.frame.as_ref()?, event))
     else {
-        cancel_drag(ui, event);
+        ui.cancel_gesture();
         return;
     };
     ui.drag.set(None);
@@ -500,10 +544,11 @@ fn hit_area(ui: Ui, position: usize) -> Memo<HitArea> {
 }
 
 #[derive(PartialEq, Eq, Default)]
-struct Button {
+struct ActionInfo {
     label: String,
     description: Option<String>,
-    pressed: Option<&'static str>,
+    state: ButtonState,
+    range: Option<forma_model::RangeValue>,
     focusable: bool,
     primary: bool,
     drag: bool,
@@ -511,20 +556,19 @@ struct Button {
 }
 
 #[component]
-fn Action(ui: Ui, position: usize, index: usize, name: Arc<str>) -> impl IntoView {
+fn Action(ui: Ui, position: usize, index: usize, name: Arc<str>, slider: bool) -> impl IntoView {
     let area = hit_area(ui, position);
-    let button = Memo::new(move |_| {
+    let info = Memo::new(move |_| {
         ui.snapshot.with(|s| {
             let Some((_, node, target)) = control_at(s, position) else {
-                return Button::default();
+                return ActionInfo::default();
             };
             let spatial = s.presentation == Presentation::Screen;
-            let pressed = node.state.selected || node.state.checked;
-            Button {
+            ActionInfo {
                 label: node.label.clone(),
                 description: node.description.clone(),
-                pressed: matches!(node.role, Role::Toggle | Role::Tab | Role::Radio)
-                    .then_some(if pressed { "true" } else { "false" }),
+                state: ButtonState::new(node.role, node.state),
+                range: node.range,
                 focusable: target.focusable,
                 primary: target.primary,
                 drag: target.drag,
@@ -538,14 +582,13 @@ fn Action(ui: Ui, position: usize, index: usize, name: Arc<str>) -> impl IntoVie
     });
     let key = Arc::clone(&name);
     let start = move |e: PointerEvent| {
-        if e.button() == 0 || e.button() == 2 {
-            press_feedback(ui, Some(index));
+        if ui.pressed.get_untracked().is_some() {
+            return;
         }
-        if !button.with_untracked(|b| b.drag)
-            || ui.picking.get_untracked()
-            || e.button() != 0
-            || ui.drag.with_untracked(Option::is_some)
-        {
+        if e.button() == 0 || e.button() == 2 {
+            press_feedback(ui, index, PressSource::Pointer(e.pointer_id()));
+        }
+        if !info.with_untracked(|b| b.drag) || ui.picking.get_untracked() || e.button() != 0 {
             return;
         }
         if let Some(start) = point(ui, &e)
@@ -559,33 +602,61 @@ fn Action(ui: Ui, position: usize, index: usize, name: Arc<str>) -> impl IntoVie
                 index,
                 start,
                 generation: ui.snapshot.with_untracked(|s| s.generation),
-                primary: button.with_untracked(|b| b.primary),
+                primary: info.with_untracked(|b| b.primary),
             }));
         }
     };
-    view! {
-        <button data-index=index data-key=name data-drag=move || button.with(|b| b.drag.then_some("true"))
-            tabindex=move || button.with(|b| b.tabindex)
-            aria-label=move || button.with(|b| b.label.clone()) aria-description=move || button.with(|b| b.description.clone())
-            aria-pressed=move || button.with(|b| b.pressed) style=move || area.with(|a| style(a.bounds, a.canvas))
+    let common = view! {
+        <{..} data-index=index data-key=name data-drag=move || info.with(|b| b.drag.then_some("true"))
+            tabindex=move || info.with(|b| b.tabindex)
+            aria-label=move || info.with(|b| b.label.clone()) aria-description=move || info.with(|b| b.description.clone())
+            style=move || area.with(|a| style(a.bounds, a.canvas))
             on:pointerdown=start on:click=move |e| activate(ui, index, &e)
             on:keydown=move |e| {
-                if !e.repeat() && matches!(e.key().as_str(), "Enter" | " ") {
-                    ui.pressed.set(true);
-                    press_feedback(ui, Some(index));
+                if !slider && !e.repeat() && let Some(key) = PressSource::key(&e) {
+                    press_feedback(ui, index, key);
                 }
                 navigate(ui, Some(index), &e)
             }
             on:focus=move |_| {
                 let s = ui.snapshot.get_untracked();
-                if s.presentation == Presentation::Screen && button.with_untracked(|b| b.focusable) && s.focused != Some(index) {
-                    ui.log(format!("Focus · {}", button.with_untracked(|b| b.label.clone())));
+                if s.presentation == Presentation::Screen && info.with_untracked(|b| b.focusable) && s.focused != Some(index) {
+                    ui.log(format!("Focus · {}", info.with_untracked(|b| b.label.clone())));
                     ui.input(Request::Focus {generation: s.generation, index});
                 }
-            }>
-            {move || area.with(|a| a.tiles.iter().enumerate().map(|(i, &tile)| view! {
-                <span data-tile=i style=style(tile, a.bounds)></span>
-            }).collect_view())}
-        </button>
+            }/>
+    };
+    let tiles = move || {
+        area.with(|a| {
+            a.tiles
+                .iter()
+                .enumerate()
+                .map(|(i, &tile)| {
+                    view! {
+                        <span data-tile=i style=style(tile, a.bounds)></span>
+                    }
+                })
+                .collect_view()
+        })
+    };
+    if slider {
+        // A native range input cannot contain the clipped hit tiles.
+        view! {
+            <div role="slider"
+                aria-valuemin=move || info.with(|b| b.range.map(|r| r.min))
+                aria-valuemax=move || info.with(|b| b.range.map(|r| r.max))
+                aria-valuenow=move || info.with(|b| b.range.map(|r| r.value))
+                {..common}>{tiles}</div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <button role=move || info.with(|b| b.state.role)
+                aria-pressed=move || info.with(|b| b.state.pressed)
+                aria-checked=move || info.with(|b| b.state.checked)
+                aria-current=move || info.with(|b| b.state.current)
+                {..common}>{tiles}</button>
+        }
+        .into_any()
     }
 }

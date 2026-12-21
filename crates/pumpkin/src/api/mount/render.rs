@@ -79,8 +79,10 @@ impl Mount {
                         key: self.key,
                         player: Arc::downgrade(&player),
                         generation: revision.interaction,
-                        action,
-                        input: forma_model::Input::Animation(outcome),
+                        event: crate::InteractionEvent::Action {
+                            action,
+                            input: forma_model::Input::Animation(outcome),
+                        },
                     }));
             }
         });
@@ -161,13 +163,13 @@ impl Mount {
                 (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && !a.same(b.as_ref()),
                 _ => true,
             });
-        let (base, actions) = match doc {
-            Some(doc) => (doc.view, doc.actions),
+        let (base, actions, effects, publication) = match doc {
+            Some(doc) => (doc.view, doc.actions, doc.post_effects, doc.publication),
             None => {
                 let Some(target) = &mount.target else {
                     return Ok(mount);
                 };
-                (Arc::clone(target), None)
+                (Arc::clone(target), None, None, None)
             }
         };
         if let Surface::WorldPanel { options, .. } = &mount.surface
@@ -177,7 +179,7 @@ impl Mount {
         }
         let mut config = Config::from(&mount.surface);
         let mut policy = mount.motion_policy();
-        if let Some((motion, cursor)) = base.presentation {
+        if let Some(crate::declaration::Presentation { motion, cursor, .. }) = base.presentation {
             if let Config::Screen(_, _, budget) = config {
                 config = Config::Screen(Arc::new(motion), cursor, budget);
                 policy = forma_render::motion::MotionPolicy::Tick;
@@ -378,6 +380,9 @@ impl Mount {
             )? {
                 delay = next;
             }
+        }
+        if replacing {
+            mount.accept_declaration(rt, publication.as_ref(), effects.as_ref())?;
             mount.failed = false;
         }
         mount.superseded = 0;
@@ -417,23 +422,45 @@ impl Mount {
         }
         Ok(mount)
     }
+    pub(super) fn freeze_native<'a>(
+        slot: &'a Mutex<Self>,
+        mut mount: MutexGuard<'a, Self>,
+    ) -> Result<MutexGuard<'a, Self>, Error> {
+        use crate::api::spec::FormSource;
+        // Form definitions and snapshot declarations freeze at first presentation,
+        // after the resource wait. User builders must run outside the mount lock.
+        if let Surface::NativeForm(FormSource::Pending(build)) = &mount.surface {
+            let build = Arc::clone(build);
+            let version = mount.next_version();
+            drop(mount);
+            let form = build().and_then(|fields| crate::FormDialog::new(fields, 0, 1));
+            mount = lock(slot);
+            mount.check_version(version)?;
+            mount.surface = Surface::NativeForm(FormSource::Ready(form?));
+        }
+        if matches!(
+            mount.surface,
+            Surface::NativeDialog {
+                mode: forma_model::NativeDialogMode::Snapshot,
+                ..
+            }
+        ) {
+            mount.reader = None;
+        }
+        Ok(mount)
+    }
+
     // A resource download must not consume animation time or show an old snapshot.
     pub(in crate::api) fn start<'a>(
         slot: &'a Mutex<Self>,
-        mut mount: MutexGuard<'a, Self>,
+        mount: MutexGuard<'a, Self>,
         client: &Client,
         latest: Option<Document>,
         expected: Option<crate::PageId>,
     ) -> Result<MutexGuard<'a, Self>, Error> {
+        let mut mount = Self::freeze_native(slot, mount)?;
         let now = Instant::now();
         let initial = mount.phase.begin(now)?;
-        if latest.is_some() && initial.view.transitions {
-            mount.tracks = mount.tracks.retarget(
-                &initial.view,
-                now.saturating_duration_since(client.start),
-                true,
-            )?;
-        }
         let mut mount = Self::render(
             slot,
             mount,

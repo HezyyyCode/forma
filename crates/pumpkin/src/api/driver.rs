@@ -64,19 +64,40 @@ impl Client {
                     m.personal.get(&crate::Connection::of(&player)?).cloned()
                 } else {
                     m.actions.clone()
-                }
-                .ok_or(Error::Expired)?,
+                },
                 m.phase.started().ok_or(Error::Expired)?.elapsed(),
             )
         };
-        let ctx = EventContext {
-            client: self,
-            elapsed,
-            player: &player,
-            key: input.key,
-            input: &input.input,
-        };
-        actions.invoke(&ctx, input.action)
+        match &input.event {
+            crate::InteractionEvent::Action {
+                input: event,
+                action,
+            } => {
+                let ctx = EventContext {
+                    client: self,
+                    elapsed,
+                    player: &player,
+                    key: input.key,
+                    input: event,
+                };
+                actions.ok_or(Error::Expired)?.invoke(&ctx, *action)
+            }
+            crate::InteractionEvent::Wheel { point, deltas, .. } => {
+                let wheel = super::WheelUpdate::prepare(rt, &player, input, *point, deltas)?;
+                let Some(&(_, movement)) = wheel.actions.first() else {
+                    return wheel.publish(rt, &player, input.key, false);
+                };
+                let movement = forma_model::Input::Scroll(movement);
+                let ctx = EventContext {
+                    client: self,
+                    elapsed,
+                    player: &player,
+                    key: input.key,
+                    input: &movement,
+                };
+                actions.ok_or(Error::Expired)?.scroll(&ctx, &wheel)
+            }
+        }
     }
     fn event(self: &Arc<Self>, event: Event) -> Result<(), Error> {
         let user = match event {
@@ -159,8 +180,10 @@ impl Client {
                         key: Key::WorldPanel(id),
                         player: Weak::clone(player),
                         generation,
-                        action,
-                        input: forma_model::Input::Animation(outcome),
+                        event: crate::InteractionEvent::Action {
+                            action,
+                            input: forma_model::Input::Animation(outcome),
+                        },
                     }));
                 });
         });
@@ -175,7 +198,7 @@ impl Client {
             return Ok(());
         };
         let slot = self.get(key)?;
-        let (read, profile, palette, version, started, policy) = {
+        let (read, profile, palette, version, started, policy, interactive) = {
             let mount = lock(&slot);
             let super::spec::Surface::WorldPanel {
                 viewer: Some(read),
@@ -193,6 +216,7 @@ impl Client {
                 mount.version,
                 mount.phase.started(),
                 mount.motion_policy(),
+                options.interactive,
             )
         };
         let rt = self.runtime()?;
@@ -202,6 +226,7 @@ impl Client {
             }
             let result = (|| -> Result<(), Error> {
                 let cached = lock(&slot).viewer_tracks.get(&user).cloned();
+                let sample = (!visual).then(|| session.sample_requests());
                 let doc = if visual {
                     let Some(state) = &cached else { return Ok(()) };
                     let Some(due) = state.due else { return Ok(()) };
@@ -210,28 +235,29 @@ impl Client {
                         return Ok(());
                     }
                     super::spec::Document {
+                        post_effects: Default::default(),
+                        publication: None,
                         view: Arc::clone(&state.view),
                         actions: lock(&slot).personal.get(&user).cloned(),
                     }
                 } else {
                     self.locales
                         .ensure(user, || rt.panels.viewer_locale(id, user));
-                    read(user, &session)?
+                    let doc = read(user, &session)?;
+                    if !interactive {
+                        forma_model::Capabilities::READ_ONLY_WORLD_PANEL
+                            .validate(doc.view.indexed.tree())?;
+                    }
+                    doc
                 };
                 let now = Instant::now();
                 let elapsed = now.saturating_duration_since(self.start);
                 let image_time = started.map_or(std::time::Duration::ZERO, |t| {
                     now.saturating_duration_since(t)
                 });
-                let palette = doc
-                    .view
-                    .presentation
-                    .map_or(palette, |(_, cursor)| cursor.palette);
+                let palette = doc.view.presentation.map_or(palette, |p| p.cursor.palette);
                 let reduced = policy == forma_render::motion::MotionPolicy::Reduced
-                    || doc
-                        .view
-                        .presentation
-                        .is_some_and(|(motion, _)| motion.reduced);
+                    || doc.view.presentation.is_some_and(|p| p.motion.reduced);
                 let scope = if !visual && (doc.view.transitions || doc.view.has_images()) {
                     super::prepare::motion_layout(
                         &doc.view,
@@ -300,8 +326,14 @@ impl Client {
                         .personal
                         .get(&user)
                         .is_none_or(|old| !old.same(actions.as_ref()));
-                rt.panels
-                    .deliver(id, user, &session, &frame, rebind, &rt.index)?;
+                rt.panels.deliver(
+                    id,
+                    user,
+                    &session,
+                    &frame,
+                    sample.map(|s| (s, rebind)),
+                    &rt.index,
+                )?;
                 // Drop the old cache reference after publication, before mutating the
                 // sampled clock. A normal visual tick can now reuse the allocation.
                 if let Some(previous) = mount.viewer_tracks.get_mut(&user) {
@@ -408,6 +440,9 @@ impl Client {
             return Ok(());
         }
         if task != Task::Render {
+            if mount.failed {
+                return Ok(());
+            }
             drop(Mount::render(&slot, mount, self, None, now, None)?);
             return self.refresh_viewers(key, None, true);
         }

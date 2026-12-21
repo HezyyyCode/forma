@@ -7,65 +7,75 @@ use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 
 #[component]
 pub(super) fn Fields(ui: Ui) -> impl IntoView {
-    let spec = Memo::new(move |_| {
-        ui.snapshot
-            .with(|s| (s.connection, s.mount, s.form.clone()))
+    let window = Memo::new(move |_| {
+        if ui.delivery.get().isolated() {
+            return None;
+        }
+        ui.snapshot.with(|s| s.form.as_ref().map(|_| s.window_id()))
     });
     let finish = move |submit| {
-        if ui.submitting.get_untracked() {
+        if !ui.delivery.get_untracked().ready() || ui.submitting.get_untracked() {
             return;
         }
         let snapshot = ui.snapshot.get_untracked();
         let Some(form) = &snapshot.form else { return };
         let generation = snapshot.generation;
         let request = if submit {
-            let Some(values) = form
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(i, field)| read(i, field).map(|value| (field.key().to_owned(), value)))
-                .collect::<Option<_>>()
-            else {
+            let Some(values) = read_values(form) else {
                 ui.error.set(Some("Could not read the form fields".into()));
                 return;
             };
-            Request::Submit {
-                generation,
-                values: FormValues(values),
-            }
+            Request::Submit { generation, values }
         } else {
             Request::Cancel { generation }
         };
         ui.submitting.set(true);
         ui.input(request);
     };
-    move || {
-        let (connection, mount, form) = spec.get();
-        let draft = connection
-            .and_then(|id| ui.drafts.write_value().remove(&id))
-            .filter(|(original, _)| *original == mount)
-            .map(|(_, form)| form);
-        form.map(|form| draft.unwrap_or(form)).map(|form| view! {
-            <form lang=move ||ui.snapshot.with(|s|s.locale.clone()) dir=move ||ui.snapshot.with(|s|s.direction.clone()) aria-labelledby="form-title"
-                on:submit=move |e| { e.prevent_default(); finish(true); }
-                on:keydown=move |e| {
-                    if e.key() == "Escape" && !e.is_composing() { e.prevent_default(); finish(false); }
-                }>
-                <h2 id="form-title">{form.title}</h2>
-                {form.fields.into_iter().enumerate().map(|(i, field)| field_view(i, field)).collect_view()}
-                <button type="submit" disabled=move || ui.submitting.get()>{form.submit_label}</button>
-                <button type="button" disabled=move || ui.submitting.get() on:click=move |_| finish(false)>{form.cancel_label}</button>
-            </form>
+    let mount_form = move |window| {
+        ui.snapshot.with_untracked(|s| s.form.clone()).map(|mut form| {
+            if let Some((_, values)) = ui.drafts.write_value().remove(&window) {
+                restore(&mut form, values);
+            }
+            view! {
+                <form lang=move ||ui.snapshot.with(|s|s.locale.clone()) dir=move ||ui.snapshot.with(|s|s.direction.clone()) aria-labelledby="form-title"
+                    on:submit=move |e| { e.prevent_default(); finish(true); }
+                    on:keydown=move |e| {
+                        if e.key() == "Escape" && !e.is_composing() { e.prevent_default(); finish(false); }
+                    }>
+                    <h2 id="form-title">{form.title}</h2>
+                    {form.fields.into_iter().enumerate().map(|(i, field)| field_view(i, field)).collect_view()}
+                    <button type="submit" disabled=move || ui.submitting.get()>{form.submit_label}</button>
+                    <button type="button" disabled=move || ui.submitting.get() on:click=move |_| finish(false)>{form.cancel_label}</button>
+                </form>
+            }
         })
+    };
+    view! {
+        <For each=move || window.get() key=|id| *id children=mount_form/>
     }
 }
 
 pub(super) fn save_draft(ui: Ui, current: &super::data::Snapshot) {
-    let (Some(connection), Some(mut form)) = (current.connection, current.form.clone()) else {
-        return;
-    };
-    for (i, field) in form.fields.iter_mut().enumerate() {
-        match (read(i, field), field) {
+    if let Some(values) = current.form.as_ref().and_then(read_values) {
+        ui.drafts
+            .write_value()
+            .insert(current.window_id(), (current.player, values));
+    }
+}
+
+fn read_values(form: &forma_model::NativeForm) -> Option<FormValues> {
+    form.fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| read(i, field).map(|value| (field.key().to_owned(), value)))
+        .collect::<Option<_>>()
+        .map(FormValues)
+}
+
+fn restore(form: &mut forma_model::NativeForm, mut values: FormValues) {
+    for field in &mut form.fields {
+        match (values.0.remove(field.key()), field) {
             (Some(FormValue::Text(v)), FormField::Text { initial, .. }) => *initial = v,
             (Some(FormValue::Bool(v)), FormField::Toggle { initial, .. }) => *initial = v,
             (Some(FormValue::Number(v)), FormField::Range { initial, .. }) => {
@@ -75,9 +85,6 @@ pub(super) fn save_draft(ui: Ui, current: &super::data::Snapshot) {
             _ => {}
         }
     }
-    ui.drafts
-        .write_value()
-        .insert(connection, (current.mount, form));
 }
 
 fn read(index: usize, field: &FormField) -> Option<FormValue> {

@@ -265,6 +265,7 @@ ready-to-unlock = Ready to unlock
 recruitment = Recruitment
 red = Red
 redo = Redo
+motion-locked = Reduced by workbench
 reduce-motion = Reduce motion
 reduced-motion-is-on-step-forward-to = Reduced motion is on. Step forward to move the target manually.
 refresh = Refresh

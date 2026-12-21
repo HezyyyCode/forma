@@ -1,6 +1,6 @@
 # Draw text, artwork and Minecraft items
 
-Use a widget for text or a single image. Use `canvas` when several drawing operations share one local coordinate system. Use `View::compose` when the component needs the current theme, locale or child layout. Keep input on the view that owns the drawing.
+Use a widget for text or a single image. Use `canvas` when several drawing operations share one local coordinate system. Use `View::compose` when the component needs the current theme, locale or child layout. Keep input on the view that owns the drawing. [Behavior adapters](components.md#compose-custom-controls) give that view boolean, keyed selection or range semantics. Start with `ctx.node()` to pick up the effective control state and typography. A child composed with `ctx.child` inherits availability and text styling. Pass the parent’s selection explicitly if a child needs it.
 
 ## Choose the text source
 

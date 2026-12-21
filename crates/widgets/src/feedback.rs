@@ -11,6 +11,9 @@ pub fn badge<'a, M: 'static>(content: impl Into<View<'a, M>>) -> View<'a, M> {
 }
 
 /// A passive tooltip. Combine headings, icons and paragraphs in a column.
+///
+/// Tooltips appear immediately so text can keep its compact glyph representation.
+/// Use [`View::enter`] for an explicit entrance animation.
 pub fn tooltip<'a>(content: impl Into<Visual<'a>>) -> Visual<'a> {
     surface(content.into(), Surface::Tooltip)
 }
@@ -33,7 +36,7 @@ pub fn loading<'a, M: 'static>(label: impl Into<Label<'a>> + 'a) -> View<'a, M> 
             .size(8, 8)
             .rounded(4)
             .bg_rgb(ctx.theme.color(forma_model::Color::Accent));
-        if ctx.theme.motion.reduced || ctx.theme.motion.controls.duration_ms == 0 {
+        if ctx.theme.motion.reduced {
             return Ok(dot);
         }
         Ok(dot.animate(

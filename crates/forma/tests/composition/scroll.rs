@@ -370,6 +370,100 @@ fn world_hints_patch_only_the_viewer_drawing_and_need_no_click_proxy() {
 }
 
 #[test]
+fn wheel_dispatch_follows_consumption_and_batches_reverse_from_the_clamped_offset() {
+    let tree = || {
+        let mut inner = Node::column("inner")
+            .size(100, 40)
+            .scrollable(ScrollAxis::Vertical)
+            .child(Node::new("content").size(100, 60));
+        inner.scroll_mut().action = Some("inner");
+        let outer = Node::column("outer")
+            .size(100, 60)
+            .scrollable(ScrollAxis::Vertical)
+            .child(inner)
+            .child(Node::new("tail").size(100, 100));
+        Node::stack("root").child(outer)
+    };
+    let engine = Engine::default();
+    let mut atlas = Atlas::default();
+    let screen = CanvasFrame::compile(&engine, &mut atlas, tree()).unwrap();
+    let panel =
+        WorldPanelFrame::compile(&engine, &mut atlas, Profile::new(180, 96), tree()).unwrap();
+    let point = [5, 5];
+    let deltas = [[0, 24], [0, 24], [0, -8]];
+    for (at, delta, can_scroll, dispatch) in [
+        (point, [0, -12], false, false),
+        (point, [0, 24], true, true),
+        ([5, 50], [0, 24], true, false),
+    ] {
+        let route = screen.scroll_route(at, delta).unwrap();
+        assert_eq!(Some(route), panel.scroll_route(at, delta));
+        assert_eq!(
+            (route.can_scroll, route.requires_dispatch),
+            (can_scroll, dispatch)
+        );
+    }
+    let screen = screen
+        .scrolled_batch_at(atlas.index(), point, &deltas, None)
+        .unwrap();
+    let panel = panel
+        .scrolled_batch_at(atlas.index(), point, &deltas, None)
+        .unwrap();
+    assert_eq!(screen.actions, panel.actions);
+    assert_eq!(screen.actions.len(), 2);
+    let offset = |i: usize| (screen.actions[i].1.offset[1], screen.actions[i].1.delta[1]);
+    assert_eq!([offset(0), offset(1)], [(0, 20), (20, -8)]);
+    assert_eq!(
+        screen.frame.unwrap().declared_scroll_regions()[0].offset[1],
+        28
+    );
+    assert_eq!(
+        panel.frame.unwrap().declared_scroll_regions()[0].offset[1],
+        28
+    );
+}
+
+#[test]
+fn only_the_overflow_reaches_a_bound_ancestor() {
+    let inner = Node::column("inner")
+        .size(100, 40)
+        .scrollable(ScrollAxis::Vertical)
+        .child(Node::new("content").size(100, 60));
+    let mut outer = Node::column("outer")
+        .size(100, 60)
+        .scrollable(ScrollAxis::Vertical)
+        .child(inner)
+        .child(Node::new("tail").size(100, 100));
+    outer.scroll_mut().action = Some("outer");
+    let mut atlas = Atlas::default();
+    let frame = CanvasFrame::compile(
+        &Engine::default(),
+        &mut atlas,
+        Node::stack("root").child(outer),
+    )
+    .unwrap();
+    let point = [5, 5];
+    assert!(
+        !frame
+            .scroll_route(point, [0, 20])
+            .unwrap()
+            .requires_dispatch
+    );
+    assert!(
+        frame
+            .scroll_route(point, [0, 21])
+            .unwrap()
+            .requires_dispatch
+    );
+    let mut scroll = frame.scrolled(atlas.index(), point, [0, 21]).unwrap();
+    assert_eq!(scroll.actions.pop().unwrap().1.delta, [0, 1]);
+    assert_eq!(
+        scroll.frame.unwrap().declared_scroll_regions()[1].offset[1],
+        20
+    );
+}
+
+#[test]
 fn a_front_viewport_that_fits_its_contents_blocks_the_list_behind_it() {
     let viewport = |name, height| {
         Node::<()>::column(name)
@@ -386,7 +480,7 @@ fn a_front_viewport_that_fits_its_contents_blocks_the_list_behind_it() {
         tree(),
     )
     .unwrap();
-    assert!(world.scroll_target_at([3, 3]));
+    assert!(world.scroll_region_at([3, 3]).is_some());
     assert!(!world.can_scroll([3, 3], [0, 24]));
     let frame = CanvasFrame::compile(&Engine::default(), &mut atlas, tree()).unwrap();
     assert!(!frame.can_scroll([3, 3], [0, 24]));
@@ -485,7 +579,11 @@ fn bar_dispatches_to_the_document_selected_by_layout() {
         .unwrap();
         let frame = CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), root).unwrap();
         let mut session = Session::default();
-        session.publish(frame.declared_scroll_regions(), 0, None);
+        session.publish(
+            session.sample_requests(),
+            frame.declared_scroll_regions(),
+            None,
+        );
         let id = frame.at(121., 28.).unwrap();
         assert_eq!(
             frame.action(id).unwrap().dispatch_in(

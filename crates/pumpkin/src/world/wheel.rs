@@ -54,7 +54,7 @@ impl Runtime {
             }
             let Some((distance, point)) = panel.plane.hit(player, reach, |x, y| {
                 let point = [x.floor() as i32, y.floor() as i32];
-                frame.scroll_target_at(point).then_some(point)
+                frame.scroll_region_at(point).map(|_| point)
             }) else {
                 continue;
             };
@@ -72,23 +72,27 @@ impl Runtime {
         let mut panel = lock(&slot);
         if !panel.viewers.contains_key(&user)
             || panel.current(user).2 != generation
-            || !panel.current(user).0.can_scroll(point, delta)
             || !panel.visible(player, &player.world())
             || panel.interaction_range(player).is_none()
         {
             return Ok(());
         }
-        let actions = panel.apply_wheel(user, point, delta, &self.index)?;
-        let generation = panel.current(user).2;
-        drop(panel);
-        for (action, scroll) in actions {
-            self.dispatch(Interaction {
-                player: Arc::downgrade(player),
-                key: Key::WorldPanel(id),
-                generation,
-                input: forma_model::Input::Scroll(scroll),
-                action,
-            })?;
+        let Some(route) = panel.current(user).0.scroll_route(point, delta) else {
+            return Ok(());
+        };
+        let queued = panel.owner.upgrade().ok_or(Error::Expired)?.queue_wheel(
+            &Arc::downgrade(player),
+            Key::WorldPanel(id),
+            generation,
+            route,
+            point,
+            delta,
+        );
+        if !queued {
+            if !route.can_scroll {
+                return Ok(());
+            }
+            panel.apply_wheel(user, point, delta, &self.index)?;
         }
         event.cancelled = true;
         client.try_send_packet(&CSetSelectedSlot::new(previous as i8));

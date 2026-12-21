@@ -7,12 +7,16 @@
 //!
 //! # Processing a message
 //!
-//! A host calls [`Store::update`], checks [`Effects::validate`] against the
-//! originating surface, then executes the [`Command`]s in order. A host that
-//! needs rollback can stage the update on a clone before publishing it.
+//! For mounted events, [`Store::stage`] validates an entire batch against its
+//! originating surface before returning it. Accept the optional replacement
+//! store, then execute the [`Command`]s in order. [`Store::update`] provides
+//! direct, in-place updates without a host.
 //!
 //! ```
-//! use forma_runtime::{Command, Effects, Program};
+//! use forma_runtime::{
+//!     Command, ConnectionId, Effects, MountId, PlayerId, Program, SessionId,
+//!     UpdateContext, UpdateSource, Viewer,
+//! };
 //! use forma_model::{EngineError, NativeForm};
 //!
 //! let app: Program<String, Option<String>> = Program::new(String::new, |name, value| {
@@ -26,20 +30,30 @@
 //! );
 //! app.validate()?;
 //! let mut store = app.store();
-//! let effects = store.update(&app, Some("Alex".into()));
-//! effects.validate(&app, app.surface("edit")?.id())?;
+//! let event = UpdateContext::Mounted {
+//!     viewer: Viewer { player: PlayerId(1), connection: ConnectionId(7) },
+//!     surface: "edit".into(), mount: MountId(2), session: SessionId(3),
+//!     source: UpdateSource::NativeForm,
+//! };
+//! let update = store.stage(&app, Some("Alex".into()), event)?;
+//! if let Some(next) = update.store {
+//!     store = next;
+//! }
+//! assert!(matches!(update.effects.into_iter().next(), Some(Command::Back)));
 //! assert_eq!(store.model(), "Alex");
 //! # Ok::<(), EngineError>(())
 //! ```
 //!
 //! See [`Navigator`] for page history and [`Timers`] for delayed messages.
 mod context;
-pub use context::{ConnectionId, PlayerId, UpdateContext, UpdateSource, Viewer};
+pub use context::{ConnectionId, PlayerId, UpdateContext, UpdateSource, Viewer, WindowId};
 pub use forma_model::SessionId;
 mod effects;
 pub mod input;
 mod navigation;
 pub mod pointer;
+mod screen;
+pub use screen::{ActiveEffect, PostEffects, ScreenContext, ScreenSpec};
 mod session;
 mod store;
 mod surface;
@@ -47,8 +61,10 @@ mod timers;
 
 pub use effects::{Command, Effects};
 pub use navigation::Navigator;
-pub use session::{FocusMemory, FocusState, MountId, Revision, Session, SessionDiagnostic};
-pub use store::Store;
+pub use session::{
+    FocusMemory, FocusState, MountId, Revision, Session, SessionDiagnostic, SessionSample,
+};
+pub use store::{Model, StagedUpdate, Store};
 pub use surface::{
     NativeDialogMode, ScrollScope, Surface, SurfaceId, SurfaceKind, SurfaceSpec, WorldPanelOptions,
 };
@@ -61,7 +77,7 @@ use std::{convert::Infallible, sync::Arc};
 /// A non-capturing factory evaluated only when preparing a pack.
 pub type StaticVisual = fn() -> Visual<'static>;
 
-type Update<S, M, E> = dyn Fn(&mut S, M, UpdateContext) -> Effects<M, E> + Send + Sync;
+type Update<S, M, E> = dyn Fn(&mut Model<'_, S>, M, UpdateContext) -> Effects<M, E> + Send + Sync;
 
 /// A specific state and scroll position to exercise during resource checks.
 pub struct ViewportSample<S> {
@@ -120,6 +136,42 @@ impl<S: 'static, M: 'static, E> Program<S, M, E> {
     pub fn with_context<R: Into<Effects<M, E>>>(
         init: impl Fn() -> S + Send + Sync + 'static,
         update: impl Fn(&mut S, M, UpdateContext) -> R + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_model(init, move |model, message, context| {
+            update(model.write(), message, context)
+        })
+    }
+
+    /// Defer copying shared state until the reducer explicitly requests a write.
+    ///
+    /// [`Model::read`] lets a command inspect data without invalidating other
+    /// viewers. [`Model::write`] marks this update as a shared change. Both
+    /// [`Self::new`] and [`Self::with_context`] request a write for every message.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use forma_runtime::{Command, Effects, Program};
+    /// enum Msg { Back, Add }
+    /// let app: Program<u32, Msg> = Program::with_model(
+    ///     || 0,
+    ///     |model, msg, _| match msg {
+    ///         Msg::Back => Effects::from(Command::Back),
+    ///         Msg::Add => {
+    ///             *model.write() += 1;
+    ///             Effects::none()
+    ///         }
+    ///     },
+    /// );
+    /// let mut store = app.store();
+    /// let _ = store.update(&app, Msg::Back);
+    /// assert_eq!(store.revision(), 0);
+    /// let _ = store.update(&app, Msg::Add);
+    /// assert_eq!(*store.model(), 1);
+    /// ```
+    pub fn with_model<R: Into<Effects<M, E>>>(
+        init: impl Fn() -> S + Send + Sync + 'static,
+        update: impl Fn(&mut Model<'_, S>, M, UpdateContext) -> R + Send + Sync + 'static,
     ) -> Self {
         Self {
             init: Arc::new(init),
@@ -226,6 +278,17 @@ impl<S: 'static, M: 'static, E> Program<S, M, E> {
         }
         Default::default()
     }
+    /// Resolve the root theme including host and surface constraints.
+    pub fn surface_theme(
+        &self,
+        surface: &Surface<S, M>,
+        prefs: &forma_model::ThemePreferences,
+        mut host: forma_model::Accessibility,
+    ) -> Theme {
+        host.reduced_motion |= matches!(surface.kind(), SurfaceKind::WorldPanel(o) if o.motion_policy() == forma_render::motion::MotionPolicy::Reduced);
+        self.resolve_theme(prefs).accessible(&host)
+    }
+
     /// Registered preset names and themes in declaration order.
     pub fn theme_presets(&self) -> &[(forma_model::ThemeId, Theme)] {
         &self.presets
@@ -323,11 +386,13 @@ impl<S: 'static, M: 'static, E> Program<S, M, E> {
     /// Declare a full-screen interactive page.
     pub fn screen(
         mut self,
-        id: impl Into<SurfaceSpec>,
+        spec: impl Into<ScreenSpec<S>>,
         view: impl for<'a> Fn(&'a S) -> View<'a, M> + Send + Sync + 'static,
     ) -> Self {
-        self.surfaces
-            .push(Surface::view(id.into(), SurfaceKind::Screen, view));
+        let spec = spec.into();
+        self.surfaces.push(
+            Surface::view(spec.surface, SurfaceKind::Screen, view).with_effects(spec.effects),
+        );
         self
     }
 
@@ -416,11 +481,13 @@ impl<S: 'static, M: 'static, E> Program<S, M, E> {
     /// Declare a viewer-specific full-screen interactive page.
     pub fn screen_for_viewer(
         mut self,
-        id: impl Into<SurfaceSpec>,
+        spec: impl Into<ScreenSpec<S>>,
         view: impl for<'a> Fn(&'a S, Viewer) -> View<'a, M> + Send + Sync + 'static,
     ) -> Self {
-        self.surfaces
-            .push(Surface::personal(id.into(), SurfaceKind::Screen, view));
+        let spec = spec.into();
+        self.surfaces.push(
+            Surface::personal(spec.surface, SurfaceKind::Screen, view).with_effects(spec.effects),
+        );
         self
     }
 

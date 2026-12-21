@@ -110,6 +110,12 @@ fn selected(active: bool) -> Control {
         ..Control::default()
     }
 }
+fn radio_state(active: bool) -> Control {
+    Control {
+        checked: active,
+        ..selected(active)
+    }
+}
 fn enabled(active: bool) -> Control {
     Control {
         availability: Availability::from_enabled(active),
@@ -147,7 +153,7 @@ impl Ui {
         let layer = ThemeLayer {
             base_typography: Some(typeface(15, 620)),
             metrics: Some(Metrics {
-                control: 0,
+                control_padding: Insets::xy(12, 0),
                 ..Metrics::default()
             }),
             decoration: Some(forma::theme::Decoration {
@@ -158,11 +164,13 @@ impl Ui {
         };
         let player = Accessibility {
             high_contrast: demo.high_contrast,
-            reduced_motion: demo.reduced_motion,
+            reduced_motion: demo.reduced_motion(),
         };
         let canvas = demo.page().presentation() == Presentation::Screen;
-        let theme = palette::theme(demo.theme, layer)
-            .with_interaction_motion(forma::model::Motion::ease_out_ms(100));
+        let theme = palette::theme(demo.theme, layer).with_motion_for(
+            forma::model::MotionRole::Interaction,
+            forma::model::Motion::ease_out_ms(100),
+        );
         let theme = theme.accessible(&player);
         Self {
             locale: demo.locale,
@@ -332,15 +340,15 @@ impl Ui {
         self.caption(key, text.into(), action, Control::default(), true)
     }
 
-    fn choice(
+    fn radio_option(
         &self,
         key: impl Into<String>,
         text: impl Into<String>,
         action: Action,
         active: bool,
     ) -> Widget {
-        self.control(key, text, action, selected(active))
-            .role(Role::Tab)
+        self.control(key, text, action, radio_state(active))
+            .role(Role::Radio)
     }
 
     fn progress(&self, key: &str, value: u16, max: u16, width: u16) -> Widget {
@@ -372,6 +380,13 @@ impl Demo {
         frame.cursor_style = theme.cursor;
         Ok(frame)
     }
+    pub(crate) fn prepare_view(&self, mut view: Widget) -> Widget {
+        if self.reduced_motion() {
+            view.reduce_motion();
+        }
+        view
+    }
+
     pub(crate) fn screen_view(&self) -> Result<(Widget, Theme), EngineError> {
         if self.page().presentation() != Presentation::Screen {
             return Err(EngineError::Unavailable("expected a screen"));
@@ -429,7 +444,7 @@ impl Demo {
             return Err(error);
         }
 
-        Ok((screen, ui.theme))
+        Ok((self.prepare_view(screen), ui.theme))
     }
     #[cfg(any(feature = "build", target_arch = "wasm32"))]
     pub(crate) fn dialog(
@@ -461,7 +476,7 @@ impl Demo {
             return Err(error);
         }
 
-        Ok(dialog)
+        Ok(self.prepare_view(dialog))
     }
     pub(crate) fn theme(&self) -> Theme {
         Ui::new(self).theme
@@ -474,7 +489,8 @@ impl Demo {
             || self.locale != previous.locale
             || self.theme != previous.theme
             || self.high_contrast != previous.high_contrast
-            || self.reduced_motion != previous.reduced_motion
+            || self.host_reduced_motion != previous.host_reduced_motion
+            || self.reduced_motion() != previous.reduced_motion()
         {
             return None;
         }

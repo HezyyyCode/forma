@@ -82,8 +82,8 @@ macro_rules! export_wasm {
             /// # Errors
             ///
             /// Rejects malformed requests and stale input, and propagates session errors.
-            pub fn request(&mut self, json: &str) -> Result<String, String> {
-                self.0.request(json)
+            pub fn request(&mut self, json: &str) -> Result<Option<String>, String> {
+                self.0.request(json).map_err(|error| error.to_string())
             }
 
             /// Export little-endian width and height followed by RGBA pixels.
@@ -91,8 +91,18 @@ macro_rules! export_wasm {
             /// # Errors
             ///
             /// Reports unavailable downloads and application export failures.
-            pub fn export_rgba(&self, id: &str) -> Result<Vec<u8>, String> {
-                let Some((width, height, rgba)) = self.0.export_rgba(id)? else {
+            pub fn export_rgba(
+                &self,
+                id: &str,
+                connection: u64,
+                mount: u64,
+                revision: u64,
+            ) -> Result<Vec<u8>, String> {
+                let window = self.0.window();
+                if window.connection.0 != connection || window.mount.0 != mount {
+                    return Err("stale download".into());
+                }
+                let Some((width, height, rgba)) = self.0.export_rgba(id, window, revision)? else {
                     return Err("export unavailable".into());
                 };
                 let mut out = Vec::with_capacity(4 + rgba.len());

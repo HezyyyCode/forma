@@ -99,7 +99,7 @@ pub fn slot<'a, M: 'static>(
         if let Some(r) = cfg.radius {
             node = node.rounded(r)
         }
-        let body = crate::styles::interactive_part(ctx, ctx.theme.color(Color::Control), &cfg.body);
+        let body = crate::styles::interactive_part(ctx, &cfg.body, None);
         Ok(body.apply(ctx, node))
     })
 }

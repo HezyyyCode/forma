@@ -4,7 +4,7 @@ use super::CanvasFrame;
 use crate::{Direction, FramePatch, bindings::Slots};
 use forma_assets::GlyphIndex;
 use forma_model::{EngineError, MouseButton, Rect, Shortcut};
-use forma_scene::{Hit, Semantics, ShortcutRoute, ShortcutScope};
+use forma_scene::{Hit, ShortcutRoute, ShortcutScope, SmolStr};
 use std::sync::Arc;
 
 // Preserve declaration order within a scope, including fallback page bindings.
@@ -68,19 +68,24 @@ pub struct CanvasFeedback<'a> {
 }
 
 impl<'a> CanvasFeedback<'a> {
-    fn new(
+    pub(crate) fn new(
         targets: &'a crate::bindings::Targets,
         hover: Option<usize>,
         focus: Option<usize>,
         pressed: Option<usize>,
     ) -> Self {
         let hover = hover.and_then(|id| targets.by_id(id));
-        let focus = focus.and_then(|id| targets.by_id(id));
+        let focus = focus
+            .and_then(|id| targets.by_id(id))
+            .filter(|hit| hit.focusable());
         let key = |hit: &'a Hit| hit.area.key.as_str();
         Self {
             hovered: hover.map(key),
             focused: focus.map(key),
-            pressed: pressed.and_then(|id| targets.by_id(id)).map(key),
+            pressed: pressed
+                .and_then(|id| targets.by_id(id))
+                .filter(|hit| hit.is_actionable())
+                .map(key),
             tooltip: hover.or(focus).filter(|hit| hit.has_tooltip).map(key),
         }
     }
@@ -94,21 +99,38 @@ impl<'a> CanvasFeedback<'a> {
         }
     }
 
-    /// Whether any semantic node needs new feedback.
-    pub fn differs(&self, nodes: &[Semantics]) -> bool {
-        nodes
-            .iter()
-            .any(|node| node.interaction != self.state(&node.key))
+    pub(crate) fn stored(self) -> Interaction {
+        Interaction([self.hovered, self.focused, self.pressed].map(|key| key.map(SmolStr::new)))
     }
+}
 
-    fn apply(&self, nodes: &mut Arc<[Semantics]>) {
-        for node in Arc::make_mut(nodes) {
-            node.interaction = self.state(&node.key);
+/// Only three identities change during input. Labels and roles remain shared.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Interaction([Option<SmolStr>; 3]);
+
+impl Interaction {
+    pub(crate) fn projected<'a>(&'a self, tooltip: Option<&'a str>) -> CanvasFeedback<'a> {
+        let [hovered, focused, pressed] = self.0.each_ref().map(Option::as_deref);
+        CanvasFeedback {
+            hovered,
+            focused,
+            pressed,
+            tooltip,
         }
     }
 }
 
 impl<Action> CanvasFrame<Action> {
+    /// Borrow the current input state independently of the shared semantic tree.
+    pub fn feedback(&self) -> CanvasFeedback<'_> {
+        self.interaction.projected(self.tooltip_owner())
+    }
+
+    /// Transient state for a stable control key.
+    pub fn interaction(&self, key: &str) -> forma_model::InteractionState {
+        self.feedback().state(key)
+    }
+
     /// Return the hit regions in the active input scope.
     pub fn targets(&self) -> &[Hit] {
         &self.targets.hits
@@ -232,8 +254,8 @@ impl<Action> CanvasFrame<Action> {
         let feedback = CanvasFeedback::new(&self.targets, hover, focus, pressed);
         let mut next =
             self.patch_feedback(index, feedback.tooltip, self.feedback_patch(feedback, now))?;
-        if feedback.differs(&self.semantics) {
-            feedback.apply(&mut next.get_or_insert_with(|| self.clone()).semantics);
+        if feedback != self.feedback() {
+            next.get_or_insert_with(|| self.clone()).interaction = feedback.stored();
         }
         Ok(next)
     }
@@ -259,16 +281,16 @@ impl<Action> CanvasFrame<Action> {
         if let Some(mut next) =
             self.patch_feedback(index, feedback.tooltip, self.feedback_patch(feedback, now))?
         {
-            if feedback.differs(&next.semantics) {
-                feedback.apply(&mut next.semantics);
+            if feedback != next.feedback() {
+                next.interaction = feedback.stored();
             }
             *self = next;
             return Ok(true);
         }
-        if !feedback.differs(&self.semantics) {
+        if feedback == self.feedback() {
             return Ok(false);
         }
-        feedback.apply(&mut self.semantics);
+        self.interaction = feedback.stored();
         Ok(true)
     }
 
@@ -315,27 +337,19 @@ impl<Action> CanvasFrame<Action> {
     where
         Action: Clone,
     {
-        let (mut hover, mut focus, mut press) = (None, None, None);
-        for node in previous.semantics.iter() {
-            let state = node.interaction;
-            if !(state.hovered || state.focused || state.pressed) {
-                continue;
-            }
-            let Some(hit) = self.targets().iter().find(|hit| hit.area.key == node.key) else {
-                continue;
-            };
-            if state.hovered {
-                hover = Some(hit.id.0);
-            }
-            if state.focused {
-                focus = Some(hit.id.0);
-            }
-            if state.pressed && hit.is_actionable() {
-                press = Some(hit.id.0);
-            }
-        }
+        let previous_state = previous.feedback();
+        let lookup = |key: &str| self.targets().iter().find(|hit| hit.area.key == key);
+        let mut hover = previous_state.hovered.and_then(lookup).map(|h| h.id.0);
+        let focus = previous_state
+            .focused
+            .and_then(|key| self.focus_by_key(key));
+        let press = previous_state
+            .pressed
+            .and_then(lookup)
+            .filter(|h| h.is_actionable())
+            .map(|h| h.id.0);
         if hover.is_none()
-            && focus.is_none()
+            && previous_state.focused.is_none()
             && let Some(owner) = previous.tooltip_owner()
         {
             hover = self
@@ -354,8 +368,8 @@ impl<Action> CanvasFrame<Action> {
             plan.resume_feedback(old, &mut patch, now);
         }
         let mut next = self.patch_feedback(index, feedback.tooltip, patch)?;
-        if feedback.differs(&self.semantics) {
-            feedback.apply(&mut next.get_or_insert_with(|| self.clone()).semantics);
+        if feedback != self.feedback() {
+            next.get_or_insert_with(|| self.clone()).interaction = feedback.stored();
         }
         Ok(next)
     }

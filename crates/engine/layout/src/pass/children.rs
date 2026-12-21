@@ -1,6 +1,6 @@
 //! Resolve child positions once for painting, scrolling, and hit testing.
 
-use super::{Context, Deferred, Pass, content_rect};
+use super::{Context, Deferred, Pass};
 use crate::arrange::{self, LIMIT};
 use forma_model::{EngineError, Node, Overflow, Position, Rect, ScrollAxis, ScrollThumb};
 use forma_scene::ScrollRegion;
@@ -26,7 +26,7 @@ impl<'tree> Pass<'_, 'tree, '_> {
                         self.solver.absolute(child, content, x, y)
                     }
                     // Anchors are resolved after their targets have been visited.
-                    Position::Anchor { .. } => Ok(Rect::default()),
+                    Position::Anchor { .. } | Position::Cover { .. } => Ok(Rect::default()),
                     Position::Flow | Position::Relative(..) | Position::StickyTop(_) => flow
                         .next()
                         .ok_or_else(|| EngineError::Layout(child.key.clone())),
@@ -39,6 +39,31 @@ impl<'tree> Pass<'_, 'tree, '_> {
             if let Position::Relative(x, y) = child.style.position {
                 bounds.left += i32::from(x);
                 bounds.top += i32::from(y);
+            }
+        }
+        // A cover shares the final layout box, never the target's input or
+        // transform. Only direct flow siblings can supply that box.
+        if children.len() != view.children.len() {
+            for (index, child) in view.children.iter().enumerate() {
+                if let Position::Cover { target } = &child.style.position {
+                    let source = view
+                        .children
+                        .iter()
+                        .position(|sibling| {
+                            sibling.key == *target
+                                && matches!(
+                                    sibling.style.position,
+                                    Position::Flow | Position::Relative(..)
+                                )
+                        })
+                        .ok_or_else(|| {
+                            EngineError::Layout(format!(
+                                "{}: expected a flow sibling for cover {target}",
+                                child.key
+                            ))
+                        })?;
+                    positions[index] = positions[source];
+                }
             }
         }
         Ok(positions)
@@ -55,7 +80,7 @@ impl<'tree> Pass<'_, 'tree, '_> {
         for (child, &bounds) in view.children.iter().zip(positions) {
             if matches!(
                 child.style.position,
-                Position::Fixed(..) | Position::Anchor { .. }
+                Position::Fixed(..) | Position::Anchor { .. } | Position::Cover { .. }
             ) {
                 continue;
             }
@@ -72,7 +97,7 @@ impl<'tree> Pass<'_, 'tree, '_> {
             if matches!(child.style.overflow, Overflow::Scroll(_)) {
                 return Ok(None);
             }
-            let positions = self.child_positions(child, content_rect(child, bounds))?;
+            let positions = self.child_positions(child, child.style.content_rect(bounds))?;
             return self.target_bounds(child, &positions, key);
         }
         Ok(None)
@@ -102,7 +127,7 @@ impl<'tree> Pass<'_, 'tree, '_> {
         for (child, bounds) in view.children.iter().zip(&layout.positions) {
             if matches!(
                 child.style.position,
-                Position::Anchor { .. } | Position::Fixed(..)
+                Position::Anchor { .. } | Position::Cover { .. } | Position::Fixed(..)
             ) {
                 continue;
             }

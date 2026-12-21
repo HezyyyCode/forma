@@ -67,6 +67,7 @@ fn visit_entry(
     state: &super::Snapshot,
     coverage: Coverage,
     within: Option<&forma_model::NodeId>,
+    missing: &mut Vec<&forma_model::NodeId>,
     visit: &mut impl FnMut(Sample) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     let sample = match kind {
@@ -84,23 +85,11 @@ fn visit_entry(
     let (Sample::Canvas(view) | Sample::WorldPanel(_, view)) = &sample else {
         unreachable!()
     };
-    if within.is_none()
-        && (!state.session.viewports().is_empty() || !state.session.viewports().commands.is_empty())
-    {
-        for key in state
-            .session
-            .viewports()
-            .keys()
-            .chain(state.session.viewports().commands.keys())
-        {
-            if !find(view.tree(), key)
+    if within.is_none() {
+        missing.retain(|key| {
+            !find(view.tree(), key)
                 .is_some_and(|n| matches!(n.style.overflow, forma_model::Overflow::Scroll(_)))
-            {
-                return Err(EngineError::Layout(format!(
-                    "unknown sampled viewport {key}"
-                )));
-            }
-        }
+        });
     }
     let mut documents = Vec::new();
     if let Some(key) = within {
@@ -125,7 +114,7 @@ fn visit_entry(
                 doc.key.clone(),
                 forma_model::ScrollPosition::new([0, offset]),
             );
-            visit_entry(kind, &next, coverage, Some(&doc.key), visit)
+            visit_entry(kind, &next, coverage, Some(&doc.key), missing, visit)
         };
         match coverage {
             Coverage::Quick => {
@@ -245,23 +234,45 @@ impl Workbench {
         } else {
             coverage
         };
-        let mut visit_viewers = |index: usize, state: &super::Snapshot| {
-            let kind = &self.registry.entries[index].kind;
+        let mut visit_viewers = |entry: &super::WorkbenchEntry, state: &super::Snapshot| {
+            let kind = &entry.kind;
+            // A layout may omit a viewport present in a different theme or locale.
+            let viewports = state.session.viewports();
+            let mut missing: Vec<_> = viewports.keys().chain(viewports.commands.keys()).collect();
             let mut sample_locale = |state: &super::Snapshot| -> Result<(), EngineError> {
-                visit_entry(kind, state, coverage, None, &mut visit)?;
+                visit_entry(kind, state, coverage, None, &mut missing, &mut visit)?;
                 if !matches!(kind, EntryKind::NativeForm(..))
-                    && (!matches!(kind, EntryKind::WorldPanel(..))
-                        || self.registry.personal.contains(&index))
+                    && entry
+                        .appearance
+                        .as_ref()
+                        .and_then(|resolve| resolve(state))
+                        .is_none_or(|theme| !theme.motion.reduced)
                 {
+                    let mut reduced = state.clone();
+                    reduced.environment.reduced_motion = true;
+                    reduced.resolved.take();
+                    visit_entry(kind, &reduced, coverage, None, &mut missing, &mut visit)?;
+                }
+                if !matches!(kind, EntryKind::NativeForm(..))
+                    && entry.appearance.is_some()
+                    && (!matches!(kind, EntryKind::WorldPanel(..)) || entry.personal)
+                {
+                    let active = state.preferences.get();
+                    let reduced = active.cloned().map(|mut prefs| {
+                        prefs.accessibility.reduced_motion = true;
+                        prefs
+                    });
                     for (name, theme) in &self.registry.theme_samples {
+                        if Some(theme) == active || Some(theme) == reduced.as_ref() {
+                            continue;
+                        }
                         let mut variant = state.clone();
-                        variant.sample_theme = Some(theme.clone());
-                        visit_entry(kind, &variant, coverage, None, &mut visit).map_err(|e| {
-                            EngineError::Field(format!(
-                                "{} theme {name}: {e}",
-                                self.registry.entries[index].meta.id
-                            ))
-                        })?;
+                        variant.resolved.take();
+                        variant.sample_preferences = Some(theme.clone());
+                        visit_entry(kind, &variant, coverage, None, &mut missing, &mut visit)
+                            .map_err(|e| {
+                                EngineError::Field(format!("{} theme {name}: {e}", entry.meta.id))
+                            })?;
                     }
                 }
                 Ok(())
@@ -277,15 +288,9 @@ impl Workbench {
                     for locale in catalog.locales() {
                         sample.client_locale = locale.tag().to_owned();
                         sample_locale(&sample).map_err(|e| {
-                            EngineError::Field(format!(
-                                "{} [{}]: {e}",
-                                self.registry.entries[index].meta.id,
-                                locale.tag()
-                            ))
+                            EngineError::Field(format!("{} [{}]: {e}", entry.meta.id, locale.tag()))
                         })?;
-                        if matches!(kind, EntryKind::WorldPanel(..))
-                            && !self.registry.personal.contains(&index)
-                        {
+                        if matches!(kind, EntryKind::WorldPanel(..)) && !entry.personal {
                             break;
                         }
                     }
@@ -295,7 +300,7 @@ impl Workbench {
                 }
             };
             sample_viewer(state)?;
-            if self.registry.personal.contains(&index) {
+            if entry.personal {
                 for slot in 1..self.players {
                     let mut personal = state.clone();
                     personal.set_viewer(forma_runtime::Viewer {
@@ -305,14 +310,19 @@ impl Workbench {
                     sample_viewer(&personal)?;
                 }
             }
+            if let Some(key) = missing.first() {
+                return Err(EngineError::Layout(format!(
+                    "unknown sampled viewport {key}"
+                )));
+            }
             Ok::<(), EngineError>(())
         };
         for (sample, state) in std::iter::once(&self.initial)
             .chain(&self.registry.samples)
             .enumerate()
         {
-            for (index, entry) in self.registry.entries.iter().enumerate() {
-                visit_viewers(index, state).map_err(|error| match error {
+            for entry in &self.registry.entries {
+                visit_viewers(entry, state).map_err(|error| match error {
                     EngineError::MissingGlyph(key) => EngineError::MissingGlyph(format!(
                         "{} sample {sample}: {key}",
                         entry.meta.id
@@ -322,13 +332,13 @@ impl Workbench {
             }
         }
         for (id, state) in &self.registry.viewport_samples {
-            let index = self
+            let entry = self
                 .registry
                 .entries
                 .iter()
-                .position(|e| e.meta.id == *id)
+                .find(|e| e.meta.id == *id)
                 .ok_or(EngineError::InvalidState("unknown viewport sample"))?;
-            visit_viewers(index, state)?;
+            visit_viewers(entry, state)?;
         }
         Ok(())
     }
@@ -353,7 +363,7 @@ impl Workbench {
         coverage: Coverage,
     ) -> Result<(usize, u8), EngineError> {
         self.validate_entries()?;
-        let engine = self.engine(index.text());
+        let engine = self.registry.engine(index.text());
         let mut largest = 0;
         let mut step = 1;
         let mut measure = |stream: &forma_render::GlyphStream| {
@@ -386,6 +396,20 @@ impl Workbench {
         Ok((largest, step))
     }
 
+    /// Build the complete preview, including initially inactive screen effects.
+    /// # Errors
+    /// Returns atlas, effect compilation or encoding errors.
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
+    pub fn build_bundle(&self) -> Result<crate::PreviewBundle, crate::PreviewError> {
+        if self.registry.entries.is_empty() {
+            return Err(EngineError::InvalidState("preview has no entries").into());
+        }
+        let atlas = self.build_atlas()?;
+        let post = forma_post::compile(self.post_resources())
+            .map_err(|e| EngineError::Field(e.to_string()))?;
+        Ok(crate::PreviewBundle::from_atlas(&atlas)?.with_post(post.into_preview()))
+    }
+
     /// Compile resources and create a session ready for its first render.
     ///
     /// # Errors
@@ -399,7 +423,7 @@ impl Workbench {
     /// use forma_preview::Workbench;
     ///
     /// let mut session = Workbench::new("Status")
-    ///     .hud("status", "Status", Default::default(), || Node::new("root"))
+    ///     .hud("status", "Status", Default::default(), |_| Node::new("root"))
     ///     .into_session()?;
     /// session.render()?;
     /// let region = Rect::new(0, 0, 128, 72);
@@ -410,13 +434,9 @@ impl Workbench {
     /// assert_eq!(rgba.len(), 128 * 72 * 3 * 3 * 4);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(feature = "build")]
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
     pub fn into_session(self) -> Result<crate::PreviewSession<Self>, crate::PreviewError> {
-        if self.registry.entries.is_empty() {
-            return Err(EngineError::InvalidState("preview has no entries").into());
-        }
-        let atlas = self.build_atlas()?;
-        let bundle = crate::PreviewBundle::from_atlas(&atlas)?;
+        let bundle = self.build_bundle()?;
         Ok(crate::PreviewSession::with_app(self, bundle))
     }
 

@@ -9,10 +9,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[dev-dependencies]
-base64.workspace = true
-wasmparser.workspace = true
-
 [lib]
 crate-type = ["rlib", "cdylib"]
 

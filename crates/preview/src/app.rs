@@ -7,6 +7,13 @@ use forma_render::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Host settings shared by every player in a preview session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewEnvironment {
+    /// Force reduced motion without changing the player's own preference.
+    pub reduced_motion: bool,
+}
+
 /// One selectable view in the workbench sidebar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,7 +34,7 @@ pub struct PreviewEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewDownload {
-    /// Key passed to [`PreviewApp::export_rgba`].
+    /// Key passed to [`PreviewState::export_rgba`].
     pub id: String,
     /// Action label shown in the workbench.
     pub label: String,
@@ -46,17 +53,37 @@ pub struct PreviewNotes {
     pub pitches: Vec<u8>,
 }
 
-/// Status, scheduling hints and inspector data for the current view.
+/// Business deadlines are absolute simulation times. Visual intervals are relative.
+/// Hidden players wake only for business deadlines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewTiming {
+    /// Business deadline for this connection, including when another player is visible.
+    pub local_deadline: Option<Duration>,
+    /// Visible content, including terminal animation events.
+    pub frame_update: Option<Duration>,
+    /// Minimum interval for interaction and scrolling feedback.
+    pub frame_interval: Option<Duration>,
+    /// Effective motion preference after combining host and player constraints.
+    pub reduced_motion: bool,
+}
+
+impl PreviewTiming {
+    pub(crate) fn next_update(self, now: Duration) -> Option<Duration> {
+        [
+            self.local_deadline.map(|due| due.saturating_sub(now)),
+            self.frame_update,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+/// Inspector data for the current view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreviewMeta {
     /// Optional human-readable status of the current view.
     pub status: Option<String>,
-    /// Suggested delay before the next clock update.
-    pub next_update: Option<Duration>,
-    /// Minimum interval between scroll and interaction samples. Defaults to the surface cadence.
-    pub frame_interval: Option<Duration>,
-    /// Whether the app is currently reducing animation.
-    pub reduced_motion: bool,
     /// Name and value pairs displayed by the inspector.
     pub properties: Vec<(String, String)>,
     /// Image exports available in the current state.
@@ -116,20 +143,109 @@ impl<Action> PreviewSurface<Action> {
     }
 }
 
-/// Application adapter driving `PreviewSession` across all five surface kinds.
-pub trait PreviewApp: Clone + 'static {
-    /// Payload attached to an interactive target and passed to [`Self::input`].
+/// Immutable application configuration. The host owns one shared model and one
+/// local state per connection. Neither switching nor ticking clones the app.
+pub trait PreviewApp: Sized + 'static {
+    /// Payload attached to an interactive target.
     type Action: Clone;
+    /// State owned by one connection.
+    type Local: PreviewState<Self>;
+    /// Shared state. Fallible updates clone it only on the first write.
+    type Shared: Clone;
 
+    /// Initialize the shared simulation, once per reset.
+    fn create_shared(&self) -> Self::Shared;
+    /// Initialize an independent connection.
+    fn connect(&self, viewer: forma_runtime::Viewer) -> Self::Local;
+    /// Number of simulated player slots.
+    fn player_count(&self) -> usize {
+        1
+    }
+    /// Application title.
+    fn title(&self) -> &str;
+    /// Selectable views in stable index order.
+    fn entries(&self) -> Vec<PreviewEntry>;
+    /// Absolute simulation time of the next shared task.
+    fn shared_deadline(&self, _shared: &Self::Shared) -> Option<Duration> {
+        None
+    }
+    /// Advance shared tasks once, with the accumulated time since their last step.
+    fn advance_shared(&self, _shared: &mut Self::Shared, _delta: Duration) {}
+    /// Release external resources on reset.
+    fn on_reset(&self) {}
+}
+
+/// Read-only inputs supplied by the host for a specific mount.
+pub struct PreviewContext<'a, S> {
+    /// Identity assigned by the session.
+    pub window: forma_runtime::WindowId,
+    /// Time since the simulation began, excluding pauses.
+    pub now: Duration,
+    /// Time through which this connection's business state has advanced.
+    pub advanced_at: Duration,
+    pub(crate) shared: &'a S,
+    pub(crate) observed: Option<&'a std::cell::Cell<bool>>,
+}
+
+impl<'a, S> PreviewContext<'a, S> {
+    /// Read the current model. Hidden deadlines that read it are recalculated
+    /// when the shared state changes.
+    pub fn shared(&self) -> &'a S {
+        if let Some(observed) = self.observed {
+            observed.set(true);
+        }
+        self.shared
+    }
+
+    /// True when the scheduler only needs the background business deadline.
+    pub fn background(&self) -> bool {
+        self.observed.is_some()
+    }
+}
+
+/// A local action can read shared data without copying it. A rejected action
+/// discards writes to both the local state and the shared model.
+pub struct PreviewUpdate<'a, S: Clone> {
+    /// Identity of the window receiving the action.
+    pub window: forma_runtime::WindowId,
+    /// Time since the simulation began, excluding pauses.
+    pub now: Duration,
+    pub(crate) shared: std::borrow::Cow<'a, S>,
+    pub(crate) remount: bool,
+}
+
+impl<S: Clone> PreviewUpdate<'_, S> {
+    /// Read the latest shared state, including this update's own writes.
+    pub fn shared(&self) -> &S {
+        &self.shared
+    }
+    /// Request a writable snapshot.
+    pub fn shared_mut(&mut self) -> &mut S {
+        self.shared.to_mut()
+    }
+    /// Replace the current surface after successful navigation. Explicit
+    /// sidebar opens and dialog dismissal already do this automatically.
+    pub fn remount(&mut self) {
+        self.remount = true;
+    }
+}
+
+/// Per-connection behavior. Keep large local data behind copy-on-write handles
+/// so a fallible input transaction can take a cheap checkpoint.
+pub trait PreviewState<A: PreviewApp>: Clone {
+    /// Attach the current model and identity before activation or a due task.
+    fn resume(&mut self, _ctx: PreviewContext<'_, A::Shared>) {}
+    /// Release borrowed snapshots and persist any shared panel state.
+    fn suspend(&mut self, _ctx: &mut PreviewUpdate<'_, A::Shared>) {}
     /// Checkpoint render-local state before a session attempts to encode a frame.
     fn begin_frame(&self) {}
     /// Commit render-local state on success or restore the checkpoint on failure.
     /// Accepted model changes survive either outcome.
     fn end_frame(&self, _published: bool) {}
 
-    /// Time until the next background message.
-    fn next_timer(&self) -> Option<Duration> {
-        None
+    /// Return timing without building inspector data or drawing the application.
+    fn timing(&self, _ctx: PreviewContext<'_, A::Shared>) -> PreviewTiming {
+        PreviewTiming::default()
     }
     /// Available languages for simulated Minecraft clients.
     fn catalog(&self) -> Option<&'static forma_i18n::Catalog> {
@@ -146,28 +262,12 @@ pub trait PreviewApp: Clone + 'static {
     }
     /// Change the simulated client setting without reconnecting the player.
     fn set_client_locale(&mut self, _tag: &str) {}
-    /// Number of simulated players available in the workbench.
-    fn player_count(&self) -> usize {
-        1
-    }
-    /// Identity of this presentation.
-    fn viewer(&self) -> Option<forma_runtime::Viewer> {
-        None
-    }
-    /// Initialize a fresh login.
-    fn connect(&mut self, _viewer: forma_runtime::Viewer) {}
-    /// Adopt shared model and panel changes while keeping local interaction state.
-    fn sync_shared(&mut self, _other: &Self) {}
-    /// Borrow the application title shown by the workbench.
-    fn title(&self) -> &str;
-    /// List the selectable views in stable index order.
-    fn entries(&self) -> Vec<PreviewEntry>;
-    /// Return the index of the selected view in [`Self::entries`].
+    /// Return the index of the selected view in [`PreviewApp::entries`].
     fn active_entry(&self) -> usize;
-    /// Hosts can preserve accepted input across purely visual frames.
-    fn interaction_revision(&self) -> Option<(forma_runtime::MountId, u64)> {
-        None
-    }
+    /// Change this revision when an input would mean something different on the same
+    /// target. Keep it stable for visual updates such as hover or animation.
+    /// Return `0` for fixed bindings. The host also compares the rendered target map.
+    fn interaction_revision(&self) -> u64;
     /// Local mount state, when the application uses the shared program runtime.
     fn session(&self) -> Option<&forma_runtime::Session> {
         None
@@ -181,7 +281,10 @@ pub trait PreviewApp: Clone + 'static {
     /// # Errors
     ///
     /// Applications presenting live native dialogs must implement dismissal.
-    fn exit_native_dialog(&mut self) -> Result<(), String> {
+    fn exit_native_dialog(
+        &mut self,
+        _ctx: &mut PreviewUpdate<'_, A::Shared>,
+    ) -> Result<(), String> {
         Err("native dialog dismissal is unavailable".into())
     }
     /// Select the entry at the given zero-based index.
@@ -189,18 +292,19 @@ pub trait PreviewApp: Clone + 'static {
     /// # Errors
     ///
     /// Return an error if the entry is unavailable or cannot be initialized.
-    fn open(&mut self, index: usize) -> Result<(), String>;
+    fn open(&mut self, ctx: &mut PreviewUpdate<'_, A::Shared>, index: usize) -> Result<(), String>;
 
-    /// Draw this state and report damage relative to the optional previous app and surface.
+    /// Draw this state and report damage relative to the previous surface on this mount.
     ///
     /// # Errors
     ///
     /// Return an [`EngineError`] when layout, resource lookup or rendering fails.
     fn render(
         &self,
-        previous: Option<(&Self, &PreviewSurface<Self::Action>)>,
+        ctx: PreviewContext<'_, A::Shared>,
+        previous: Option<&PreviewSurface<A::Action>>,
         index: &GlyphIndex,
-    ) -> Result<(PreviewSurface<Self::Action>, Damage), EngineError>;
+    ) -> Result<(PreviewSurface<A::Action>, Damage), EngineError>;
 
     /// Handle an action and the logical input that triggered it.
     ///
@@ -209,27 +313,52 @@ pub trait PreviewApp: Clone + 'static {
     /// # Errors
     ///
     /// Return an error to discard the staged update and keep the current frame.
-    fn input(&mut self, action: Self::Action, input: Input) -> Result<(), String>;
+    fn input(
+        &mut self,
+        ctx: &mut PreviewUpdate<'_, A::Shared>,
+        action: A::Action,
+        input: Input,
+    ) -> Result<(), String>;
+
+    /// Process the inner and outer actions generated by one wheel event.
+    /// A remount ends delivery, including for custom preview applications.
+    ///
+    /// # Errors
+    ///
+    /// A rejected action discards all staged changes for this event.
+    fn scroll_batch(
+        &mut self,
+        ctx: &mut PreviewUpdate<'_, A::Shared>,
+        actions: Vec<(A::Action, forma_model::ScrollInput)>,
+    ) -> Result<(), String> {
+        for (action, scroll) in actions {
+            self.input(ctx, action, Input::Scroll(scroll))?;
+            if ctx.remount {
+                break;
+            }
+        }
+        Ok(())
+    }
 
     /// Receive submitted values or `None` on cancellation. The default does nothing.
     ///
     /// # Errors
     ///
     /// Return an error to reject the staged form update.
-    fn submit_form(&mut self, _values: Option<FormValues>) -> Result<(), String> {
+    fn submit_form(
+        &mut self,
+        _ctx: &mut PreviewUpdate<'_, A::Shared>,
+        _values: Option<FormValues>,
+    ) -> Result<(), String> {
         Ok(())
     }
 
-    /// Advance the simulation by a duration. The default keeps time fixed.
-    fn advance(&mut self, _delta: Duration) {}
+    /// Advance the visible connection, or a hidden connection with due local work.
+    /// Hidden steps receive the accumulated elapsed time. Do not draw here.
+    fn advance_local(&mut self, _ctx: &mut PreviewUpdate<'_, A::Shared>, _delta: Duration) {}
 
-    /// Advance a background player's local timers without repeating shared work.
-    fn advance_background(&mut self, delta: Duration) {
-        self.advance(delta);
-    }
-
-    /// Apply the user's animation preference. The default ignores changes.
-    fn set_reduced_motion(&mut self, _reduced: bool) {}
+    /// Apply host settings independently of application and player preferences.
+    fn set_environment(&mut self, _environment: PreviewEnvironment) {}
 
     /// Return time used for local effects, defaulting to zero.
     fn elapsed(&self) -> Duration {
@@ -242,12 +371,19 @@ pub trait PreviewApp: Clone + 'static {
         None
     }
 
+    /// Select scene effects when publishing a screen snapshot.
+    fn post_effects(&self) -> forma_runtime::PostEffects {
+        Default::default()
+    }
+
     /// Describe the current view for the inspector. The default supplies no extra data.
-    fn meta(&self) -> PreviewMeta {
+    fn meta(&self, _ctx: PreviewContext<'_, A::Shared>) -> PreviewMeta {
         PreviewMeta::default()
     }
 
     /// Return width, height and RGBA bytes, or `None` for an unavailable download.
+    /// The host calls this on a clone taken when the download was advertised.
+    /// Keep export data owned or copy-on-write so later updates cannot change it.
     ///
     /// # Errors
     ///
@@ -257,10 +393,7 @@ pub trait PreviewApp: Clone + 'static {
     }
 
     /// Describe a binding for the inspector, or return `None` to omit details.
-    fn debug_action(&self, _action: &Self::Action) -> Option<serde_json::Value> {
+    fn debug_action(&self, _action: &A::Action) -> Option<serde_json::Value> {
         None
     }
-
-    /// Invoked when the session resets to its initial state; override to clear shared interior state.
-    fn on_reset(&mut self) {}
 }

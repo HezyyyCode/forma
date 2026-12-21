@@ -26,7 +26,9 @@ Inside an example or a [preview project](first-project.md), run `cargo run -- pr
 
 ## Inspect a frame
 
-In **Views**, select a screen. Click a control or press **Tab** to enter the screen, use the arrow keys to move focus and press **Space** to activate a control.
+In **Views**, select a screen. Click a control or press **Tab** to enter the screen, use the arrow keys to move focus and press **Space** to activate a control. Use **Left** and **Right** to adjust a focused slider. Its current value and limits appear in the inspector.
+
+The canvas exposes one spatial toolbar. Switches and checkboxes report their checked state. Toggle buttons and radio choices report a pressed state from `checked`, while page tabs use `selected`. A selected menu command reports itself as the current item. These states remain independent of transient press feedback.
 
 | Question | Where to look |
 | --- | --- |
@@ -35,7 +37,9 @@ In **Views**, select a screen. Click a control or press **Tab** to enter the scr
 | Where will a key press go? | Enable **Show logical focus**. Press **Esc** to leave inspection and try the key. |
 | What changed during an animation? | Under **Activity**, choose **Pause clock**, then **Step 50 ms**. Enable **Show damaged regions** or open **Frame JSON** for details. |
 
-**Workbench theme** and **High contrast** affect the surrounding tools. The program controls the canvas theme. **Reduce motion** settles transitions, selects the first sprite frame and uses static drawing materials. Application timers continue to run.
+**Workbench theme** and **High contrast** affect the surrounding tools. The program controls the canvas theme. **Reduce motion** settles transitions, selects the first sprite frame and uses static drawing materials. Application timers continue to run. Custom views see the resolved motion setting during composition, including resource discovery. Screen effect selection runs when a screen snapshot is published.
+
+Use **Backdrop** to check transparency against different backgrounds. The workbench places the selected backdrop behind the canvas. It adds no pixels to the program's drawing, resource pack or Component JSON. With [screen effects](post-effects.md) enabled, WebGL2 processes this layer separately from the HUD. **Depth test** adds moving scenery with synthetic depth. Pause and step to inspect a frame. Static backdrops supply far depth. The [Liquid Glass menu](../examples/liquid-glass/README.md) shows how a transparent screen looks over each backdrop.
 
 ### Inspect the surface type
 
@@ -57,6 +61,8 @@ Try **Icon editor** in the Demo. Move from a button onto the drawing grid, then 
 
 Run `cargo run -p forma-themes -- preview`. Select **Change theme** for one player, hover over the button and switch players. Each player keeps an independent theme choice in the shared model. The day preset loads a texture used only during hover.
 
+Live tabs share one simulation. Opening another tab joins the current page. Player changes, pause and manual steps are visible in every tab. Background, zoom, viewport and raster inspection remain local. The server stops the clock while all tabs are hidden. Offline files run an independent simulation in each tab.
+
 A program starts with two player slots. Each slot opens on demand and has its own connection, screen history, input focus, form drafts and timers. The model is shared. A world panel follows its declared `ScrollScope`.
 
 | Action | Effect |
@@ -64,6 +70,8 @@ A program starts with two player slots. Each slot opens on demand and has its ow
 | **Reconnect** | Replace the connection and keep the player ID. |
 | **Disconnect** | Drop the current connection and select another player. |
 | **Reset** | Restart the whole session with the initial model. |
+
+If drawing fails, **Retry** renders the accepted state again without repeating your last action. The current player's previous frame stays visible with input disabled. When you change connections the player clears the previous screen, scene and audio immediately.
 
 Run `cargo run -p forma-localization -- preview` to test client languages. The language selector changes the simulated Minecraft setting for one login. An in-app choice can override it until the player selects **Follow client**. A presented native form keeps the language and field bindings it opened with.
 
@@ -105,7 +113,7 @@ For your own project, `export-html` needs three additions.
 
 ### Output locations
 
-Every example writes directly into **`dist/<name>/` at the repository root**. Running a command inside an example or from the workspace root gives the same paths. The examples use `dist/quickstart/`, `dist/themes/`, `dist/localization/` and `dist/demo/`. Cargo's `target/` holds build artifacts, caches and test data. Setting `CARGO_TARGET_DIR` moves those files independently.
+Every example writes directly into **`dist/<name>/` at the repository root**. Running a command inside an example or from the workspace root gives the same paths. See the [examples](../examples/README.md) for the available names. Cargo's `target/` holds build artifacts, caches and test data. Setting `CARGO_TARGET_DIR` moves those files independently.
 
 | Command | Result in the output directory |
 | --- | --- |
@@ -132,7 +140,9 @@ To build one example, append its directory name, such as `cargo xtask dist demo`
 | File | Use |
 | --- | --- |
 | `forma.zip` | Enable the resource pack in Minecraft. |
-| `libforma_demo.so` (Linux) | [Install the standalone Demo plugin](../examples/demo/README.md#install-on-pumpkin). Only the Demo builds a server plugin. |
+| `libforma_demo.so` (Linux) | [Install the Demo plugin](../examples/demo/README.md#install-on-pumpkin). |
+| `libforma_material.so` (Linux) | Open the [Material menu](../examples/material/README.md) with `/materialmenu`. |
+| `libforma_liquid_glass.so` (Linux) | Open the [Liquid Glass menu](../examples/liquid-glass/README.md) with `/glassmenu`. |
 | `index.html` | Open the interactive preview in a browser. |
 
 To test the exported resources in native Rust sessions, run `cargo xtask parity`. This writes HTML under `target/parity/<name>/` and leaves `dist/` untouched.

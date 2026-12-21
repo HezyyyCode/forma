@@ -265,6 +265,7 @@ ready-to-unlock = 可以解锁
 recruitment = 招募成员
 red = 红色
 redo = 重做
+motion-locked = 工作台已限制动效
 reduce-motion = 减少动态效果
 reduced-motion-is-on-step-forward-to = 已开启减少动态效果，点击前进一步可移动目标。
 refresh = 刷新

@@ -26,6 +26,59 @@ struct Part {
     variants: Box<[(Alternative, u8)]>,
 }
 impl Part {
+    fn timing_for(&self, mask: usize) -> Motion {
+        if mask & 4 != 0 {
+            self.timing.duration_ms(self.timing.duration_ms.min(50))
+        } else {
+            self.timing
+        }
+    }
+
+    // Collapse interrupted transitions to a bounded mixture of semantic states.
+    // Each sample resolves against the current palette and geometry.
+    fn blend(&self, weights: [f64; 8], target: usize) -> Option<(Fragment, u8)> {
+        let mut sample: Option<(Fragment, f64)> = None;
+        let mut total = 0.;
+        for (mask, weight) in weights.into_iter().enumerate() {
+            if weight <= 0. {
+                continue;
+            }
+            let (mut next, alpha) = self.paint(self.slots[mask]);
+            let mut alpha = f64::from(alpha);
+            total += weight;
+            if let Some((prev, opacity)) = sample {
+                if !compatible(&prev, &next) {
+                    return None;
+                }
+                let p = weight / total;
+                if prev.recipe != next.recipe {
+                    let mut stamps = next.recipe.0.clone();
+                    for (a, b) in prev.recipe.0.iter().zip(&mut stamps) {
+                        b.color = Rgb(a.color).mix(Rgb(b.color), p).0;
+                    }
+                    next.recipe = Arc::new(forma_font_compiler::GlyphRecipe(stamps));
+                    next.vectors = None;
+                }
+                alpha = opacity.mix(alpha, p);
+            }
+            sample = Some((next, alpha));
+        }
+        let (fragment, alpha) = sample?;
+        compatible(&fragment, self.geometry(target))
+            .then_some((fragment, alpha.round().clamp(0., 255.) as u8))
+    }
+
+    // A tint changes only RGB. Geometry checks never need to copy its stamps.
+    fn geometry(&self, mask: usize) -> &Fragment {
+        match self.slots[mask]
+            .checked_sub(1)
+            .map(|i| &self.variants[usize::from(i)].0)
+        {
+            Some(Alternative::Paint(fragment)) => fragment,
+            _ => &self.base,
+        }
+    }
+
     fn paint(&self, slot: u8) -> (Fragment, u8) {
         let mut alt = self.base.clone();
         let mut alpha = 255;
@@ -51,11 +104,50 @@ impl Part {
 pub(super) struct States {
     owners: Option<Arc<BTreeMap<SmolStr, Vec<Part>>>>,
     active: Option<Box<Active>>,
+    repainted: BTreeMap<usize, Arc<Part>>,
     opacity: BTreeMap<usize, u8>,
     tips: Option<Arc<BTreeMap<SmolStr, Tip>>>,
     playback: Option<Box<Playback>>,
 }
 impl States {
+    // Keep the compiled owner map shared. Only layers whose base colors
+    // actually changed need a replacement in this frame.
+    pub(super) fn repaint(
+        &mut self,
+        index: usize,
+        state: &StatePaint,
+        base: Fragment,
+        variants: Vec<(Alternative, u8)>,
+    ) -> Result<Fragment, EngineError> {
+        let original = self
+            .owners
+            .as_ref()
+            .and_then(|owners| owners.get(state.owner.as_str()))
+            .and_then(|parts| parts.iter().find(|p| p.index == index))
+            .ok_or(EngineError::InvalidState("missing surface feedback"))?;
+        let part = Arc::new(Part {
+            key: original.key.clone(),
+            timing: state.transition,
+            sprites: Box::default(),
+            base,
+            index,
+            slots: state.slots,
+            variants: variants.into_boxed_slice(),
+        });
+        let paint = if let Some(play) = self.playback.as_deref()
+            && let Some(fade) = play.fades.get(&index)
+        {
+            part.blend(fade.weights(play.sampled).0, fade.target)
+                .unwrap_or_else(|| part.paint(part.slots[fade.target]))
+                .0
+        } else {
+            let active = self.active.as_deref().map_or(0, |a| mask(a, &state.owner));
+            part.paint(part.slots[active]).0
+        };
+        self.repainted.insert(index, part);
+        Ok(paint)
+    }
+
     pub(super) fn insert(
         &mut self,
         state: &StatePaint,
@@ -104,9 +196,9 @@ struct Resume {
     sheets: BTreeMap<usize, Duration>,
     tip: Option<(SmolStr, Duration)>,
 }
-fn mask(active: &Active, key: &SmolStr) -> usize {
+fn mask(active: &Active, key: &str) -> usize {
     active.iter().enumerate().fold(0, |v, (bit, k)| {
-        v | usize::from(k.as_ref() == Some(key)) << bit
+        v | usize::from(k.as_deref() == Some(key)) << bit
     })
 }
 #[derive(Clone, Debug, Default)]
@@ -128,6 +220,7 @@ impl Sheet {
                 animation: Some(src),
                 ..
             } = &item.op
+                && src.animation().is_some()
             {
                 images.push((i, Arc::clone(src)));
             }
@@ -168,49 +261,40 @@ impl Sheet {
 }
 #[derive(Clone, Debug)]
 struct Fade {
-    from: Arc<forma_font_compiler::GlyphRecipe>,
-    to: Fragment,
-    alpha: [u8; 2],
+    owner: SmolStr,
+    part: SmolStr,
+    from: [f64; 8],
+    target: usize,
     start: Duration,
     timing: Motion,
 }
+
 impl Fade {
-    fn sample(&self, now: Duration) -> (Fragment, u8, bool) {
+    fn weights(&self, now: Duration) -> ([f64; 8], bool) {
         let t = now.saturating_sub(self.start).as_secs_f64() * 1000.
             / f64::from(self.timing.duration_ms);
-        if t >= 1. {
-            return (self.to.clone(), self.alpha[1], true);
-        }
-        let p = self.timing.easing.apply(t);
-        let mut result = self.to.clone();
-        if self.from != result.recipe {
-            let mut stamps = result.recipe.0.clone();
-            for (a, b) in self.from.0.iter().zip(&mut stamps) {
-                b.color = Rgb(a.color).mix(Rgb(b.color), p).0;
-            }
-            result.recipe = Arc::new(forma_font_compiler::GlyphRecipe(stamps));
-            result.vectors = None;
-        }
-        (
-            result,
-            f64::from(self.alpha[0])
-                .mix(f64::from(self.alpha[1]), p)
-                .round()
-                .clamp(0., 255.) as u8,
-            false,
-        )
+        let p = if t >= 1. {
+            1.
+        } else {
+            self.timing.easing.apply(t).clamp(0., 1.)
+        };
+        let mut weights = self.from.map(|weight| weight * (1. - p));
+        weights[self.target] += p;
+        (weights, t >= 1.)
     }
 }
+
 fn compatible(a: &Fragment, b: &Fragment) -> bool {
-    a.recipe.0.len() == b.recipe.0.len()
-        && a.recipe.0.iter().zip(&b.recipe.0).all(|(a, b)| {
-            a.left == b.left
-                && a.top == b.top
-                && a.kind == b.kind
-                && a.font == b.font
-                && a.style == b.style
-                && a.advance == b.advance
-        })
+    Arc::ptr_eq(&a.recipe, &b.recipe)
+        || a.recipe.0.len() == b.recipe.0.len()
+            && a.recipe.0.iter().zip(&b.recipe.0).all(|(a, b)| {
+                a.left == b.left
+                    && a.top == b.top
+                    && a.kind == b.kind
+                    && a.font == b.font
+                    && a.style == b.style
+                    && a.advance == b.advance
+            })
 }
 #[derive(Clone, Debug, Default)]
 struct Playback {
@@ -305,39 +389,42 @@ impl RenderPlan {
         };
         if let Some(play) = old.playback.as_deref() {
             resume.tip.clone_from(&play.tip);
-            if (!play.fades.is_empty() || !play.sheets.is_empty())
-                && let (Some(before), Some(after)) = (&old.owners, &self.states.owners)
-            {
-                for (key, parts) in before.iter() {
-                    let Some(current) = after.get(key) else {
-                        continue;
-                    };
-                    for a in parts {
-                        let fade = play.fades.get(&a.index);
-                        let sheet = play.sheets.get(&a.index);
-                        if fade.is_none() && sheet.is_none() {
-                            continue;
-                        }
-                        let Some(b) = current.iter().find(|p| p.key == a.key) else {
+            if let Some(after) = &self.states.owners {
+                for fade in play.fades.values() {
+                    if let Some(part) = after
+                        .get(&fade.owner)
+                        .and_then(|parts| parts.iter().find(|part| part.key == fade.part))
+                        && part.timing_for(fade.target) == fade.timing
+                    {
+                        resume.fades.insert(part.index, Arc::clone(fade));
+                    }
+                }
+                if !play.sheets.is_empty()
+                    && let Some(before) = &old.owners
+                {
+                    for owner in resume.active.iter().flatten() {
+                        let (Some(old), Some(new)) = (before.get(owner), after.get(owner)) else {
                             continue;
                         };
-                        if let Some(fade) = fade
-                            && fade.timing == b.timing
-                        {
-                            resume.fades.insert(b.index, Arc::clone(fade));
-                        }
-                        if let Some((old_sheet, start)) = sheet
-                            && b.sprites
-                                .iter()
-                                .any(|(_, new)| new.images == old_sheet.images)
-                        {
-                            resume.sheets.insert(b.index, *start);
+                        for part in old {
+                            if let Some((sheet, start)) = play.sheets.get(&part.index)
+                                && let Some(current) = new.iter().find(|p| p.key == part.key)
+                                && current
+                                    .sprites
+                                    .iter()
+                                    .any(|(_, s)| s.images == sheet.images)
+                            {
+                                resume.sheets.insert(current.index, *start);
+                            }
                         }
                     }
                 }
             }
         }
-        if patch.1.is_some() || !resume.fades.is_empty() {
+        if patch.1.is_some()
+            || !resume.fades.is_empty()
+            || resume.active.iter().any(Option::is_some)
+        {
             let update = patch.1.get_or_insert_with(|| {
                 Box::new(Update {
                     active: Active::default(),
@@ -350,18 +437,26 @@ impl RenderPlan {
         }
     }
 
-    fn set_part(&mut self, i: usize, part: Fragment, alpha: u8) -> Result<(), EngineError> {
+    fn set_part(&mut self, i: usize, part: Fragment, alpha: u8) -> Result<bool, EngineError> {
         let layer = part
             .layer
             .ok_or(EngineError::InvalidState("missing state layer"))?;
-        self.stamps = self.stamps - self.fragments[i].stamps() + part.stamps();
-        self.fragments[i] = part;
+        // A newly started or retargeted fade can change the clock without
+        // changing a pixel. Keep the fragment page and the compiled stream shared.
+        let repaint = self.fragments[i] != part;
+        if repaint {
+            self.stamps = self.stamps - self.fragments[i].stamps() + part.stamps();
+            self.fragments[i] = part;
+        }
+        if self.states.opacity.get(&layer).copied().unwrap_or(255) == alpha {
+            return Ok(repaint);
+        }
         if alpha == 255 {
             self.states.opacity.remove(&layer);
         } else {
             self.states.opacity.insert(layer, alpha);
         }
-        Ok(())
+        Ok(true)
     }
     pub(super) fn apply_states(
         &mut self,
@@ -378,11 +473,9 @@ impl RenderPlan {
         let mut play = self.states.playback.take().map(|p| *p).unwrap_or_default();
         let changed = self.retarget_controls(&mut play, &next, now, resume.as_deref_mut())?;
         let previous_tip = resume.and_then(|r| r.tip);
-        let mut delay = self.update_tip(&mut play, tip, previous_tip, now, patch)?;
-        let playing = !play.fades.is_empty() || !play.sheets.is_empty();
-        if playing {
-            delay = delay.min(self.sample_feedback(index, &mut play, now)?);
-        }
+        let tip_delay = self.update_tip(&mut play, tip, previous_tip, now, patch)?;
+        let (feedback_delay, painted) = self.sample_feedback(index, &mut play, now)?;
+        let delay = tip_delay.min(feedback_delay);
         play.sampled = now;
         play.next = (delay != Duration::MAX).then_some(delay);
         if play.next.is_some() || play.tip.is_some() {
@@ -394,7 +487,7 @@ impl RenderPlan {
             self.stamps,
             forma_font_compiler::MAX_RECIPE_STAMPS,
         )?;
-        Ok(changed || playing)
+        Ok(changed || painted)
     }
 
     fn retarget_controls(
@@ -406,98 +499,90 @@ impl RenderPlan {
     ) -> Result<bool, EngineError> {
         let owners = self.states.owners.clone();
         let old_active = self.states.active.take();
-        let old = old_active.as_deref().unwrap_or(&[None, None, None]);
+        let previous = resume.as_deref().map(|r| r.active.clone());
+        let old = previous
+            .as_ref()
+            .or(old_active.as_deref())
+            .unwrap_or(&[None, None, None]);
         let mut changed = false;
-        for (i, key) in old.iter().chain(next).enumerate() {
+        for (index, key) in old.iter().chain(next).enumerate() {
             let Some(key) = key else { continue };
             if old
                 .iter()
                 .chain(next)
-                .take(i)
+                .take(index)
                 .any(|other| other.as_ref() == Some(key))
             {
                 continue;
             }
             let (before, after) = (mask(old, key), mask(next, key));
-            if before == after {
+            if before == after && resume.is_none() {
                 continue;
             }
             let Some(parts) = owners.as_ref().and_then(|o| o.get(key)) else {
                 continue;
             };
             for part in parts {
-                if part.slots[before] == part.slots[after] {
+                let painted = self.states.repainted.get(&part.index).cloned();
+                let part = painted.as_deref().unwrap_or(part);
+                if part.slots[before] == part.slots[after] && resume.is_none() {
                     continue;
                 }
-                let (alt, alpha) = part.paint(part.slots[after]);
                 let i = part.index;
-                let layer = alt
-                    .layer
-                    .ok_or(EngineError::InvalidState("missing state layer"))?;
-                let previous = self.states.opacity.get(&layer).copied().unwrap_or(255);
-                let restored = resume
-                    .as_deref_mut()
-                    .filter(|r| mask(&r.active, key) == after);
-                play.fades.remove(&i);
+                let prior = play
+                    .fades
+                    .remove(&i)
+                    .or_else(|| resume.as_deref_mut()?.fades.remove(&i));
                 play.sheets.remove(&i);
                 if let Some((_, sheet)) = part
                     .sprites
                     .iter()
                     .find(|(slot, _)| *slot == part.slots[after])
                 {
-                    let start = restored
+                    let start = resume
+                        .as_deref()
+                        .filter(|_| before == after)
                         .and_then(|r| r.sheets.get(&i).copied())
                         .unwrap_or(now);
                     play.sheets.insert(i, (Arc::clone(sheet), start));
-                    self.set_part(i, alt, alpha)?;
-                } else if let Some(r) = restored {
-                    if let Some(mut fade) = r.fades.remove(&i)
-                        && fade.to.recipe == alt.recipe
-                        && fade.alpha[1] == alpha
-                    {
-                        Arc::make_mut(&mut fade).to = alt;
-                        play.fades.insert(i, fade);
-                    } else {
-                        self.set_part(i, alt, alpha)?;
-                    }
+                    let (alt, alpha) = part.paint(part.slots[after]);
+                    changed |= self.set_part(i, alt, alpha)?;
+                } else if let Some(fade) = prior.as_ref().filter(|f| f.target == after) {
+                    play.fades.insert(i, Arc::clone(fade));
                 } else if part.timing.duration_ms > 0
-                    && compatible(&self.fragments[i], &alt)
-                    && (previous != alpha || self.fragments[i].recipe != alt.recipe)
+                    && part.slots[before] != part.slots[after]
+                    && compatible(part.geometry(before), part.geometry(after))
                 {
+                    let from = prior.map_or_else(
+                        || {
+                            let mut weights = [0.; 8];
+                            weights[before] = 1.;
+                            weights
+                        },
+                        |fade| fade.weights(now).0,
+                    );
                     play.fades.insert(
                         i,
                         Arc::new(Fade {
-                            from: Arc::clone(&self.fragments[i].recipe),
-                            to: alt,
-                            alpha: [previous, alpha],
+                            owner: key.clone(),
+                            part: part.key.clone(),
+                            from,
+                            target: after,
                             start: now,
-                            timing: if after & 4 != 0 {
-                                part.timing.duration_ms(part.timing.duration_ms.min(50))
-                            } else {
-                                part.timing
-                            },
+                            timing: part.timing_for(after),
                         }),
                     );
                 } else {
-                    self.set_part(i, alt, alpha)?;
+                    let (alt, alpha) = part.paint(part.slots[after]);
+                    changed |= self.set_part(i, alt, alpha)?;
                 }
-                changed = true;
             }
         }
         if let Some(r) = resume {
-            // A fade back to rest has no active owner.
-            for (i, mut fade) in std::mem::take(&mut r.fades) {
-                if fade.alpha[1] == 255
-                    && fade.to.recipe == self.fragments[i].recipe
-                    && !play.sheets.contains_key(&i)
-                    && !play.fades.contains_key(&i)
-                {
-                    Arc::make_mut(&mut fade).to = self.fragments[i].clone();
-                    play.fades.insert(i, fade);
-                }
-            }
+            // An interrupted release can still be running after all input left.
+            play.fades.append(&mut r.fades);
         }
-        if old == next {
+        if old_active.as_deref() == Some(next) {
             self.states.active = old_active;
         } else if next.iter().any(Option::is_some) {
             self.states.active = Some(Box::new(next.clone()));
@@ -560,12 +645,24 @@ impl RenderPlan {
         index: &GlyphIndex,
         play: &mut Playback,
         now: Duration,
-    ) -> Result<Duration, EngineError> {
+    ) -> Result<(Duration, bool), EngineError> {
         let mut delay = Duration::MAX;
+        let mut painted = false;
         let mut done = Vec::new();
         for (i, fade) in &play.fades {
-            let (part, alpha, finished) = fade.sample(now);
-            self.set_part(*i, part, alpha)?;
+            let part = self
+                .states
+                .owners
+                .as_ref()
+                .and_then(|owners| owners.get(&fade.owner))
+                .and_then(|parts| parts.iter().find(|p| p.index == *i))
+                .ok_or(EngineError::InvalidState("missing feedback part"))?;
+            let part = self.states.repainted.get(i).map_or(part, Arc::as_ref);
+            let (weights, finished) = fade.weights(now);
+            let sample = part.blend(weights, fade.target);
+            let finished = finished || sample.is_none();
+            let (fragment, alpha) = sample.unwrap_or_else(|| part.paint(part.slots[fade.target]));
+            painted |= self.set_part(*i, fragment, alpha)?;
             if finished {
                 done.push(*i);
             } else {
@@ -583,14 +680,14 @@ impl RenderPlan {
                     .ok_or(EngineError::InvalidState("missing sprite layer"))?;
                 let (part, d) = sheet.sample(now.saturating_sub(*start), &mut recorder, layer)?;
                 delay = delay.min(d);
-                self.set_part(
+                painted |= self.set_part(
                     i,
                     part,
                     self.states.opacity.get(&layer).copied().unwrap_or(255),
                 )?;
             }
         }
-        Ok(delay)
+        Ok((delay, painted))
     }
 
     // Apply opacity only to a drawing snapshot. Even alpha zero must not move the input target.

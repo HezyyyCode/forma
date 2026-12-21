@@ -30,6 +30,7 @@
 mod app;
 mod bundle;
 mod error;
+pub use forma_post::wire as post;
 mod protocol;
 mod raster;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -41,15 +42,16 @@ mod wasm;
 mod workbench;
 
 pub use app::{
-    PreviewApp, PreviewDownload, PreviewEntry, PreviewMeta, PreviewNotes, PreviewSurface,
+    PreviewApp, PreviewContext, PreviewDownload, PreviewEntry, PreviewEnvironment, PreviewMeta,
+    PreviewNotes, PreviewState, PreviewSurface, PreviewTiming, PreviewUpdate,
 };
 pub use bundle::PreviewBundle;
 pub use error::PreviewError;
-pub use protocol::WorldHover;
+pub use protocol::{RequestError, WorldHover};
 pub use raster::{PreviewViewport, RasterOptions, Rasterizer, WORLD_ALPHA_CUTOFF};
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub use server::{RunningServer, ServerConfig, serve, spawn};
-pub use session::PreviewSession;
+pub use session::{PreviewRasterOptions, PreviewSession};
 pub use workbench::{ActionContext, Coverage, Workbench, WorkbenchAction};
 
 /// Shared browser workbench and its single-document packaging.

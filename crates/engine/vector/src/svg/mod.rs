@@ -58,8 +58,14 @@ pub fn parse_svg(input: &str) -> Result<VectorGraphic, EngineError> {
 
     let mut graphic =
         VectorGraphic::with_view_box(view_box[0], view_box[1], view_box[2], view_box[3]);
-    let state = StyleState::default();
+    let state = inherit_style(&StyleState::default(), svg, &defs)?;
     emit_children(svg, &state, &defs, &mut graphic.commands)?;
+    if state.transform != Affine2::IDENTITY && !graphic.commands.is_empty() {
+        graphic.commands = vec![VectorCommand::Transform {
+            transform: state.transform,
+            commands: graphic.commands,
+        }];
+    }
     Ok(graphic)
 }
 

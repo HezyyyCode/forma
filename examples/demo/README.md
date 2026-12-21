@@ -111,7 +111,7 @@ The `forma-demo:open` and `forma-demo:score.edit` permissions are granted by def
 
 The [match controls](src/matchday/mod.rs) use the same score model for a screen, a world panel and a HUD. The menu opens a personal simulation. Use `/forma demo match` on Pumpkin to update the shared score.
 
-The [dashboard](src/demo/pages/home.rs) leaves the Minecraft world visible around and between cards. The browser workbench supplies the neutral background shown in the [dashboard image](../../docs/demo.png). The [pack builder](src/art/illustrations.rs) prepares transparent illustrations and reusable map tiles. Only the labels move on entry. The map glints use client-side material effects, so they require no server timer.
+The [dashboard](src/demo/pages/home.rs) leaves the Minecraft world visible around and between cards. The browser workbench supplies the neutral background shown in the [dashboard image](../../docs/screenshots/demo.png). The [pack builder](src/art/illustrations.rs) prepares transparent illustrations and reusable map tiles. Only the labels move on entry. The map glints use client-side material effects, so they require no server timer.
 
 | Path | Purpose |
 | --- | --- |

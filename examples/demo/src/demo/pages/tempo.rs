@@ -54,7 +54,7 @@ impl Demo {
 impl Ui {
     fn tempo_stage(&self, demo: &Demo, exit: &str) -> Widget {
         let track = self.theme.color(Color::Control);
-        let (label, action) = if demo.reduced_motion {
+        let (label, action) = if demo.reduced_motion() {
             (self.locale.text(msg::step_forward()), Action::Step)
         } else if demo.live.paused {
             (self.locale.text(msg::resume()), Action::Pause)
@@ -128,7 +128,7 @@ impl Ui {
             .child(at(
                 self.accent(
                     "beat-state",
-                    if demo.reduced_motion {
+                    if demo.reduced_motion() {
                         self.locale.text(msg::manual())
                     } else if demo.live.paused {
                         self.locale.text(msg::paused())

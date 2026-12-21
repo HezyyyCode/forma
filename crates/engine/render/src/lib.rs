@@ -45,7 +45,7 @@ pub use native_dialog::{
     Hotspot, NATIVE_DIALOG_HEIGHT, NATIVE_DIALOG_MAX_HEIGHT, NATIVE_DIALOG_MAX_WIDTH,
     NATIVE_DIALOG_TEXT_PADDING, NATIVE_DIALOG_WIDTH, NativeDialogFrame, NativeDialogSpec,
 };
-pub use plan::{Damage, FramePatch, ScrollHint, ScrollUpdate};
+pub use plan::{Damage, FramePatch, ScrollHint, ScrollRoute, ScrollUpdate};
 pub use world_panel::{WorldPanelFrame, WorldPlane, WorldPlaneId};
 
 /// A band's 800 rows include up to 255 rows of glyph overhang above the canvas.

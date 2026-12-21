@@ -1,20 +1,35 @@
-//! A session owns the last published application and at most one staged change.
+//! The simulation commits actions once. Publication can be retried independently.
 
+mod background;
 mod frame;
 mod input;
 mod pixels;
+#[cfg(all(
+    test,
+    feature = "build",
+    feature = "server",
+    not(target_arch = "wasm32")
+))]
+mod tests;
 
+pub use pixels::PreviewRasterOptions;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub(crate) use pixels::PixelRequest;
+pub(crate) use pixels::{PixelRequest, PixelSource};
 
-use crate::{PreviewApp, PreviewBundle, PreviewEntry, PreviewSurface};
+use crate::{
+    PreviewApp, PreviewBundle, PreviewContext, PreviewEntry, PreviewState, PreviewSurface,
+    PreviewUpdate,
+};
 use forma_assets::Atlas;
+use forma_runtime::{ConnectionId, MountId, PlayerId, Viewer, WindowId};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionInfo<Title> {
+    pub post: Arc<crate::post::Resources>,
     pub players: usize,
     pub title: Title,
     pub entries: Vec<PreviewEntry>,
@@ -23,23 +38,17 @@ pub(crate) struct SessionInfo<Title> {
 /// Local input changes commit together with the candidate application.
 enum Change {
     Feedback,
+    Environment,
     Refresh,
     Activate(usize),
     Remount,
 }
 
-struct Pending<A> {
-    app: A,
-    change: Change,
-}
-
-impl<A> Pending<A> {
-    fn refresh(app: A) -> Self {
-        Self {
-            app,
-            change: Change::Refresh,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayerChange {
+    Switch,
+    Reconnect,
+    Disconnect,
 }
 
 struct Capture {
@@ -48,35 +57,183 @@ struct Capture {
     drag: forma_runtime::input::DragCapture,
     start: [i32; 2],
 }
-struct Parked<A: PreviewApp> {
-    app: A,
-    frozen: Option<PreviewSurface<A::Action>>,
+
+impl Capture {
+    fn matches(&self, generation: u32, index: usize, start: [i32; 2]) -> bool {
+        self.generation == generation && self.index == index && self.start == start
+    }
+}
+
+struct PublishedDownloads<L> {
+    items: Vec<crate::PreviewDownload>,
+    local: L,
+}
+
+/// A frame is sampled at publication time, even when a later application update fails.
+struct PublishedFrame<A: PreviewApp> {
+    surface: PreviewSurface<A::Action>,
+    window: WindowId,
+    interaction_revision: u64,
+    downloads: Option<Box<PublishedDownloads<A::Local>>>,
+    elapsed: Duration,
+    locale: forma_i18n::Localizer,
+    world_hover: Option<crate::WorldHover>,
+}
+
+impl<A: PreviewApp> PublishedFrame<A> {
+    fn snapshot(&self) -> bool {
+        matches!(&self.surface, PreviewSurface::NativeForm(_))
+            || matches!(&self.surface, PreviewSurface::NativeDialog(f) if f.exit().is_none())
+    }
+}
+
+struct Connection<A: PreviewApp> {
+    local: A::Local,
+    viewer: Viewer,
+    mount: MountId,
+    advanced: Duration,
+    deadline: Option<Duration>,
+    frame: Option<Box<PublishedFrame<A>>>,
     pointer: Option<[i32; 2]>,
     hover: Option<String>,
 }
+impl<A: PreviewApp> Connection<A> {
+    fn new(app: &A, viewer: Viewer, environment: crate::PreviewEnvironment, now: Duration) -> Self {
+        let mut local = app.connect(viewer);
+        local.set_environment(environment);
+        Self {
+            local,
+            viewer,
+            mount: MountId(1),
+            advanced: now,
+            deadline: None,
+            frame: None,
+            pointer: None,
+            hover: None,
+        }
+    }
+
+    fn window(&self) -> WindowId {
+        self.viewer.window(self.mount)
+    }
+    fn context<'a>(&self, shared: &'a A::Shared) -> PreviewContext<'a, A::Shared> {
+        PreviewContext {
+            window: self.window(),
+            now: self.advanced,
+            advanced_at: self.advanced,
+            shared,
+            observed: None,
+        }
+    }
+    fn resume(&mut self, shared: &A::Shared, now: Duration) {
+        self.local.resume(PreviewContext {
+            now,
+            ..self.context(shared)
+        });
+    }
+    fn remount(&mut self, shared: &A::Shared) {
+        self.mount.0 += 1;
+        self.pointer = None;
+        self.hover = None;
+        self.resume(shared, self.advanced);
+    }
+    fn advance(&mut self, now: Duration, shared: &mut A::Shared) -> bool {
+        let delta = now.saturating_sub(self.advanced);
+        self.advanced = now;
+        self.apply(shared, |local, ctx| local.advance_local(ctx, delta))
+    }
+
+    fn suspend(&mut self, shared: &mut A::Shared) -> bool {
+        self.apply(shared, PreviewState::suspend)
+    }
+
+    // Infallible clock and lifecycle steps can mutate the local state in place.
+    // The result tells the scheduler whether a shared write occurred.
+    fn apply(
+        &mut self,
+        shared: &mut A::Shared,
+        update: impl FnOnce(&mut A::Local, &mut PreviewUpdate<'_, A::Shared>),
+    ) -> bool {
+        let mut ctx = PreviewUpdate {
+            window: self.window(),
+            now: self.advanced,
+            shared: Cow::Borrowed(shared),
+            remount: false,
+        };
+        update(&mut self.local, &mut ctx);
+        let remount = ctx.remount;
+        let changed = if let Cow::Owned(next) = ctx.shared {
+            *shared = next;
+            true
+        } else {
+            false
+        };
+        if remount {
+            self.remount(shared);
+        }
+        changed
+    }
+
+    fn surface(&self) -> Option<&PreviewSurface<A::Action>> {
+        self.frame.as_ref().map(|f| &f.surface)
+    }
+    fn surface_mut(&mut self) -> Option<&mut PreviewSurface<A::Action>> {
+        self.frame.as_mut().map(|f| &mut f.surface)
+    }
+    fn park(&mut self, hover: Option<crate::WorldHover>) {
+        if let Some(PreviewSurface::WorldPanel(frame)) = self.surface() {
+            self.hover = hover
+                .and_then(crate::WorldHover::control)
+                .and_then(|id| frame.target(id))
+                .map(|hit| hit.area.key.to_string());
+        }
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|f| !f.snapshot() || f.window != self.window())
+        {
+            self.frame = None;
+        } else if let Some(frame) = &mut self.frame {
+            frame.downloads = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Initial,
+    Restoring,
+    Ready,
+    Retry,
+}
+
 /// Interactive preview session managing state transitions, damage tracking, and pixel output.
 pub struct PreviewSession<A: PreviewApp> {
     visual_time: Duration,
+    shared_advanced: Duration,
+    background: background::Background<A>,
     capture: Option<Capture>,
     pressed: Option<usize>,
-    parked: std::collections::BTreeMap<usize, Parked<A>>,
     player: usize,
     connection: u64,
-    default_app: A,
+    environment: crate::PreviewEnvironment,
     app: A,
-    pending: Option<Pending<A>>,
-    failed: bool,
+    shared: A::Shared,
+    active: Connection<A>,
+    pending: Option<Change>,
+    // Only a failed mixed wheel publication needs to retain its motion source.
+    retry_scroll: Option<Box<PreviewSurface<A::Action>>>,
+    publication: Publication,
     bundle: Arc<PreviewBundle>,
-    scene: Option<PreviewSurface<A::Action>>,
     revision: forma_runtime::Revision,
     encoder: crate::snapshot::Encoder,
+    next_delay: Option<Duration>,
     focus: Option<usize>,
     memory: forma_runtime::FocusMemory,
-    pointer: Option<[i32; 2]>,
     world_hover: Option<crate::WorldHover>,
-    restore_hover: Option<String>,
-    world_alpha_cutoff: bool,
-    carrier_grid: bool,
+    pub(crate) paused: bool,
+    pub(crate) gesture_owner: Option<u64>,
+    pub(crate) wheel_chain: Option<crate::protocol::WheelChain>,
 }
 
 impl<A: PreviewApp + Default> PreviewSession<A> {
@@ -107,35 +264,41 @@ impl<A: PreviewApp + Default> PreviewSession<A> {
 }
 
 impl<A: PreviewApp> PreviewSession<A> {
-    /// Pair an application with its resources and keep an initial snapshot for reset.
-    pub fn with_app(mut app: A, bundle: PreviewBundle) -> Self {
-        let default_app = app.clone();
-        if let Some(viewer) = app.viewer() {
-            app.connect(viewer);
-        }
+    /// Pair an immutable configuration with its resources.
+    pub fn with_app(app: A, bundle: PreviewBundle) -> Self {
+        let environment = crate::PreviewEnvironment::default();
+        let shared = app.create_shared();
+        let viewer = Viewer {
+            player: PlayerId(1),
+            connection: ConnectionId(1),
+        };
+        let mut active = Connection::new(&app, viewer, environment, Duration::ZERO);
+        active.resume(&shared, Duration::ZERO);
         Self {
             visual_time: Duration::ZERO,
+            shared_advanced: Duration::ZERO,
+            background: background::Background::new(),
             capture: None,
             pressed: None,
-            parked: Default::default(),
             player: 0,
             connection: 1,
-            default_app,
-
+            environment,
             app,
+            shared,
+            active,
             pending: None,
-            failed: false,
+            retry_scroll: None,
+            publication: Publication::Initial,
             bundle: Arc::new(bundle),
-            scene: None,
             revision: forma_runtime::Revision::default(),
             encoder: crate::snapshot::Encoder::default(),
+            next_delay: None,
             focus: None,
             memory: forma_runtime::FocusMemory::default(),
-            pointer: None,
             world_hover: None,
-            restore_hover: None,
-            world_alpha_cutoff: true,
-            carrier_grid: false,
+            paused: false,
+            gesture_owner: None,
+            wheel_chain: None,
         }
     }
 
@@ -146,9 +309,9 @@ impl<A: PreviewApp> PreviewSession<A> {
     /// Switch a live or offline workbench to another independent connection.
     ///
     /// # Errors
-    /// Rejects unknown players and outstanding staged frames.
+    /// Rejects unknown players, outstanding staged frames or a failed drag cancellation.
     pub fn switch_player(&mut self, slot: usize) -> Result<(), String> {
-        self.select_player(slot, false)
+        self.select_player(slot, PlayerChange::Switch)
     }
     /// End a connection and discard its local navigation and timers. If this
     /// is the active player, move to another slot first.
@@ -156,97 +319,170 @@ impl<A: PreviewApp> PreviewSession<A> {
     /// # Errors
     /// Rejects unknown slots, pending updates and disconnecting the only slot.
     pub fn disconnect(&mut self, slot: usize) -> Result<(), String> {
-        if self.pending.is_some() || slot >= self.app.player_count() {
+        if self.has_pending_action() || slot >= self.app.player_count() {
             return Err("invalid player disconnect".into());
         }
         if slot == self.player {
             let next = self
-                .parked
-                .keys()
-                .next()
-                .copied()
+                .background
+                .first_slot()
                 .or_else(|| (0..self.app.player_count()).find(|&s| s != slot))
                 .ok_or("no other player slot")?;
-            self.switch_player(next)?;
+            return self.select_player(next, PlayerChange::Disconnect);
         }
-        self.parked.remove(&slot);
+        self.background.remove(slot);
         Ok(())
     }
 
     /// Discard a player's local state and start a new connection.
     ///
     /// # Errors
-    /// Rejects unknown players and outstanding staged frames.
+    /// Rejects unknown players, outstanding staged frames or a failed drag cancellation.
     pub fn reconnect(&mut self, slot: usize) -> Result<(), String> {
-        self.select_player(slot, true)
+        self.select_player(slot, PlayerChange::Reconnect)
     }
-    fn select_player(&mut self, slot: usize, reconnect: bool) -> Result<(), String> {
-        if self.pending.is_some() || slot >= self.app.player_count() {
+    fn has_pending_action(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p, Change::Environment))
+    }
+    fn select_player(&mut self, slot: usize, change: PlayerChange) -> Result<(), String> {
+        if self.has_pending_action() || slot >= self.app.player_count() {
             return Err("invalid player switch".into());
         }
-        if slot == self.player && !reconnect {
+        if slot == self.player && change == PlayerChange::Switch {
             return Ok(());
         }
-        if reconnect {
-            self.parked.remove(&slot);
+        let park = slot != self.player && change != PlayerChange::Disconnect;
+        if park {
+            self.cancel_drag()?;
         }
-        let mut next = self.parked.remove(&slot).unwrap_or_else(|| {
-            self.connection += 1;
-            let mut app = self.default_app.clone();
-            app.connect(forma_runtime::Viewer {
-                player: forma_runtime::PlayerId(slot as u128 + 1),
-                connection: forma_runtime::ConnectionId(self.connection),
-            });
-            Parked {
-                app,
-                frozen: None,
-                pointer: None,
-                hover: None,
-            }
-        });
-        next.app.sync_shared(&self.app);
-        let old = std::mem::replace(&mut self.app, next.app);
-        let hover = match &self.scene {
-            Some(PreviewSurface::WorldPanel(frame)) => self
-                .world_hover
-                .and_then(crate::WorldHover::control)
-                .and_then(|id| frame.target(id))
-                .map(|hit| hit.area.key.to_string()),
-            _ => self.restore_hover.take(),
-        };
-        let frozen = self.scene.take().filter(|s| {
-            matches!(s, PreviewSurface::NativeForm(_))
-                || matches!(s,PreviewSurface::NativeDialog(f) if f.exit().is_none())
-        });
-        if slot != self.player {
-            self.parked.insert(
-                self.player,
-                Parked {
-                    app: old,
-                    frozen,
-                    pointer: self.pointer,
-                    hover,
-                },
-            );
+        self.pending = None;
+        let shared_was_idle = self.app.shared_deadline(&self.shared).is_none();
+        let mut changed = self.active.suspend(&mut self.shared);
+        let saved = self
+            .background
+            .remove(slot)
+            .filter(|_| change != PlayerChange::Reconnect);
+        let mut next = saved.unwrap_or_else(|| self.connect(slot));
+        next.resume(&self.shared, self.visual_time);
+        let mut old = std::mem::replace(&mut self.active, next);
+        if park {
+            old.park(self.world_hover);
+            self.background
+                .insert(self.player, old, &self.shared, self.visual_time);
         }
-        self.capture = None;
-        self.pressed = None;
-        self.scene = next.frozen;
-        self.pointer = next.pointer;
-        self.restore_hover = next.hover;
-        self.world_hover = None;
         self.player = slot;
-        self.focus = None;
-        self.memory = Default::default();
-        self.revision
-            .bump_interaction()
-            .map_err(|e| e.to_string())?;
-        self.failed = true;
+        self.clear_input();
+        self.publication = Publication::Restoring;
+        if self.active.advanced < self.visual_time {
+            changed |= self.active.advance(self.visual_time, &mut self.shared);
+        }
+        if changed {
+            if shared_was_idle {
+                self.shared_advanced = self.visual_time;
+            }
+            self.background
+                .shared_changed(&self.shared, self.visual_time);
+        }
         Ok(())
     }
-    /// Borrow the last accepted application, excluding staged changes.
+
+    fn clear_input(&mut self) {
+        self.retry_scroll = None;
+        self.wheel_chain = None;
+        self.gesture_owner = None;
+        self.capture = None;
+        self.pressed = None;
+        self.world_hover = None;
+        self.focus = None;
+        self.memory = Default::default();
+    }
+
+    fn connect(&mut self, slot: usize) -> Connection<A> {
+        self.connection += 1;
+        let viewer = Viewer {
+            player: PlayerId(slot as u128 + 1),
+            connection: ConnectionId(self.connection),
+        };
+        Connection::new(&self.app, viewer, self.environment, self.visual_time)
+    }
+
+    /// Application configuration.
     pub fn app(&self) -> &A {
         &self.app
+    }
+    /// Active player's accepted local state.
+    pub fn local(&self) -> &A::Local {
+        &self.active.local
+    }
+    /// The sole shared model for all connected players.
+    pub fn shared(&self) -> &A::Shared {
+        &self.shared
+    }
+    /// Identity assigned at login.
+    pub fn viewer(&self) -> Viewer {
+        self.active.viewer
+    }
+    /// Current window, including any accepted navigation awaiting publication.
+    pub fn window(&self) -> WindowId {
+        self.active.window()
+    }
+    pub(crate) fn wheel_target(&self, point: [i32; 2]) -> Option<&str> {
+        let region = match self.active.surface()? {
+            PreviewSurface::Screen(frame) => frame.scroll_region_at(point)?,
+            PreviewSurface::WorldPanel(frame) => frame.scroll_region_at(point)?,
+            _ => return None,
+        };
+        Some(&region.key)
+    }
+
+    /// Interaction state, when the application uses the program runtime.
+    pub fn session(&self) -> Option<&forma_runtime::Session> {
+        self.local().session()
+    }
+    /// Current foreground deadlines and motion preference.
+    pub fn timing(&self) -> crate::PreviewTiming {
+        self.local().timing(self.active.context(&self.shared))
+    }
+
+    /// Time remaining until the shared clock next needs to advance.
+    pub fn shared_due(&self) -> Option<Duration> {
+        self.app
+            .shared_deadline(&self.shared)
+            .map(|due| due.saturating_sub(self.visual_time))
+    }
+
+    fn update(
+        &mut self,
+        change: Change,
+        apply: impl FnOnce(&mut A::Local, &mut PreviewUpdate<'_, A::Shared>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut local = self.active.local.clone();
+        let mut ctx = PreviewUpdate {
+            window: self.window(),
+            now: self.visual_time,
+            shared: Cow::Borrowed(&self.shared),
+            remount: false,
+        };
+        apply(&mut local, &mut ctx)?;
+        self.active.local = local;
+        let remount = ctx.remount || matches!(change, Change::Remount);
+        if let Cow::Owned(shared) = ctx.shared {
+            if self.app.shared_deadline(&self.shared).is_none() {
+                self.shared_advanced = self.visual_time;
+            }
+            self.shared = shared;
+            self.background
+                .shared_changed(&self.shared, self.visual_time);
+        }
+        self.pending = Some(if remount {
+            self.active.remount(&self.shared);
+            Change::Remount
+        } else {
+            change
+        });
+        Ok(())
     }
 
     /// Serialize the application title and selectable entries as JSON.
@@ -261,30 +497,20 @@ impl<A: PreviewApp> PreviewSession<A> {
     // The wire encoder borrows the title. A local workbench owns it for its lifetime.
     pub(crate) fn describe<'a, Title: From<&'a str>>(&'a self) -> SessionInfo<Title> {
         SessionInfo {
+            post: Arc::clone(&self.bundle.post),
             players: self.app.player_count(),
             title: self.app.title().into(),
             entries: self.app.entries(),
         }
     }
 
-    /// Toggle the vector carrier grid for subsequent pixel requests.
-    pub fn set_carrier_grid(&mut self, enabled: bool) {
-        self.carrier_grid = enabled;
-    }
-
-    /// Stage a fresh mount of a sidebar entry for the next [`Self::render`].
+    /// Open a fresh sidebar mount and mark it for publication.
     ///
     /// # Errors
     ///
     /// Propagates the application's error if the entry cannot be opened.
     pub fn open(&mut self, index: usize) -> Result<(), String> {
-        let mut next = self.app.clone();
-        next.open(index)?;
-        self.pending = Some(Pending {
-            app: next,
-            change: Change::Remount,
-        });
-        Ok(())
+        self.update(Change::Remount, |local, ctx| local.open(ctx, index))
     }
 
     /// Stage a clock advance in milliseconds for the next [`Self::render`].
@@ -293,104 +519,211 @@ impl<A: PreviewApp> PreviewSession<A> {
     ///
     /// Rejects a second advance while a frame is pending.
     pub fn advance(&mut self, millis: u32) -> Result<(), String> {
-        if self.pending.is_some() {
+        if self.has_pending_action() {
             return Err("pending frame".into());
         }
-        let mut next = self.app.clone();
-        let delta = Duration::from_millis(millis.into());
-        self.visual_time = self.visual_time.saturating_add(delta);
-        next.advance(delta);
-        for player in self.parked.values_mut() {
-            player.app.sync_shared(&next);
-            let before = player.app.interaction_revision();
-            player.app.advance_background(delta);
-            if before.map(|r| r.0) != player.app.interaction_revision().map(|r| r.0) {
-                player.frozen = None;
-            }
-            next.sync_shared(&player.app);
+        self.step(millis);
+        Ok(())
+    }
+
+    // Input can arrive partway through a long sleep. Charge visible time to
+    // the old tasks before the action establishes new deadlines. Between
+    // deadlines an unchanged input map needs no intermediate publication.
+    #[cfg(any(
+        all(feature = "server", not(target_arch = "wasm32")),
+        all(feature = "wasm", target_arch = "wasm32")
+    ))]
+    pub(crate) fn sample_input_time(&mut self, millis: u32) -> Result<Option<String>, String> {
+        let Some(delay) = self.next_delay else {
+            return Ok(None);
+        };
+        if millis == 0 || self.paused || !self.ready() {
+            return Ok(None);
         }
-        let feedback = self.scene.as_ref().is_some_and(|s| match s {
+        let elapsed = Duration::from_millis(millis.into());
+        let changed = self.step(millis);
+        if elapsed >= delay || changed {
+            return self.render().map(Some);
+        }
+        self.pending = None;
+        self.next_delay = Some(delay.saturating_sub(elapsed));
+        Ok(None)
+    }
+
+    // Returns whether an input queued against the previous map needs revalidation.
+    fn step(&mut self, millis: u32) -> bool {
+        let before = self.timing();
+        let previous = self.active.local.interaction_revision();
+        self.visual_time = self
+            .visual_time
+            .saturating_add(Duration::from_millis(millis.into()));
+        let now = self.visual_time;
+        let window = self.window();
+        let shared_was_idle = self.app.shared_deadline(&self.shared).is_none();
+        let mut shared_changed = self.active.advance(now, &mut self.shared);
+        let elapsed = now.saturating_sub(self.shared_advanced);
+        if !shared_was_idle
+            && self
+                .app
+                .shared_deadline(&self.shared)
+                .is_some_and(|d| d <= now)
+        {
+            self.app.advance_shared(&mut self.shared, elapsed);
+            self.shared_advanced = now;
+            shared_changed = true;
+        }
+        if shared_changed {
+            self.background.shared_changed(&self.shared, now);
+        }
+        let background_due = self.background.next_due().is_some_and(|d| d <= now);
+        if background_due {
+            shared_changed |= self.background.advance(now, &mut self.shared);
+        }
+        if shared_changed {
+            if shared_was_idle {
+                self.shared_advanced = now;
+            }
+            self.active.resume(&self.shared, self.visual_time);
+        }
+        let bindings_changed = previous != self.active.local.interaction_revision();
+        let feedback = self.active.surface().is_some_and(|s| match s {
             PreviewSurface::Screen(frame) => frame.next_interaction_change().is_some(),
             PreviewSurface::WorldPanel(frame) => frame.next_interaction_change().is_some(),
             _ => false,
         });
-        let mut pending = Pending::refresh(next);
-        if feedback
-            && self.app.interaction_revision().is_some()
-            && self.app.interaction_revision() == pending.app.interaction_revision()
-            && self.app.meta().next_update.is_none()
-            && pending.app.meta().next_update.is_none()
+        self.pending = Some(if self.window() != window {
+            Change::Remount
+        } else if self.pending.is_none()
+            && !shared_changed
+            && (feedback || background_due)
+            && !bindings_changed
+            && before.next_update(now).is_none()
+            && self.timing().next_update(now).is_none()
         {
-            pending.change = Change::Feedback;
-        }
-        self.pending = Some(pending);
-        Ok(())
+            Change::Feedback
+        } else {
+            Change::Refresh
+        });
+        shared_changed || self.window() != window || bindings_changed
     }
 
     /// Change the local client's language without resetting the mounted state.
     ///
     /// # Errors
-    /// Rejects malformed requests and changing an open native form snapshot.
+    /// Rejects malformed requests. Native snapshots retain their opening language.
     pub fn set_client_locale(&mut self, tag: &str) -> Result<(), String> {
         if tag.len() > 128 || !tag.is_ascii() {
             return Err("invalid language tag".into());
         }
-        if matches!(self.scene, Some(crate::PreviewSurface::NativeForm(_))) {
-            return Err("close the form before changing language".into());
+        if matches!(
+            self.pending,
+            None | Some(Change::Feedback | Change::Environment)
+        ) {
+            self.pending = Some(Change::Refresh);
         }
-        let next = self
-            .pending
-            .get_or_insert_with(|| Pending::refresh(self.app.clone()));
-        if matches!(next.change, Change::Feedback) {
-            next.change = Change::Refresh;
-        }
-        next.app.set_client_locale(tag);
+        self.active.local.set_client_locale(tag);
         Ok(())
     }
     /// Stage the reduced-motion preference for the next render.
     pub fn reduce_motion(&mut self, reduced: bool) {
-        let next = self
-            .pending
-            .get_or_insert_with(|| Pending::refresh(self.app.clone()));
-        if matches!(next.change, Change::Feedback) {
-            next.change = Change::Refresh;
+        if self.environment.reduced_motion == reduced {
+            return;
         }
-        next.app.set_reduced_motion(reduced);
+        self.environment.reduced_motion = reduced;
+        self.background
+            .set_environment(self.environment, &self.shared, self.visual_time);
+        self.active.local.set_environment(self.environment);
+        match self.pending {
+            None => self.pending = Some(Change::Environment),
+            Some(Change::Feedback) => self.pending = Some(Change::Refresh),
+            _ => {}
+        }
     }
 
-    /// Toggle the world transparency threshold and return whether the setting changed.
-    pub fn set_world_alpha_cutoff(&mut self, enabled: bool) -> bool {
-        let changed = self.world_alpha_cutoff != enabled;
-        self.world_alpha_cutoff = enabled;
-        changed
-    }
-
-    /// Request an image by download ID from the published application.
+    /// Read only an advertised download from the current, fully published window.
     ///
     /// # Errors
     ///
-    /// Propagates application export errors. An unavailable image returns `Ok(None)`.
-    pub fn export_rgba(&self, download_id: &str) -> Result<Option<(u16, u16, Vec<u8>)>, String> {
-        self.app.export_rgba(download_id)
+    /// Rejects stale or uncommitted state and propagates application export errors.
+    pub fn export_rgba(
+        &self,
+        download_id: &str,
+        window: WindowId,
+        visual_revision: u64,
+    ) -> Result<Option<(u16, u16, Vec<u8>)>, String> {
+        if !self.is_current(window, visual_revision) {
+            return Err("stale download".into());
+        }
+        let Some(downloads) = self
+            .published()
+            .and_then(|frame| frame.downloads.as_deref())
+        else {
+            return Ok(None);
+        };
+        if !downloads.items.iter().any(|d| d.id == download_id) {
+            return Ok(None);
+        }
+        downloads.local.export_rgba(download_id)
+    }
+
+    pub(crate) fn is_current(&self, window: WindowId, visual_revision: u64) -> bool {
+        self.publication == Publication::Ready
+            && self.pending.is_none()
+            && window == self.window()
+            && visual_revision == self.revision.visual
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.publication == Publication::Ready && self.pending.is_none()
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.revision.interaction
+    }
+
+    pub(crate) fn captured_drag(&self, generation: u32, index: usize, start: [i32; 2]) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|capture| capture.matches(generation, index, start))
+    }
+
+    pub(crate) fn track_gesture(&mut self, client: u64) {
+        self.gesture_owner = (self.pressed.is_some() || self.capture.is_some()).then_some(client);
+    }
+
+    #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+    pub(crate) fn wake_in(&self) -> Option<Duration> {
+        self.ready()
+            .then_some(self.next_delay)
+            .flatten()
+            .filter(|_| !self.paused)
+    }
+
+    pub(crate) fn recover(&mut self, client: u64) -> Result<String, String> {
+        if self.gesture_owner.is_none_or(|owner| owner == client) {
+            self.cancel_drag()?;
+            self.gesture_owner = None;
+            self.pressed = None;
+            self.capture = None;
+            self.active.pointer = None;
+            self.active.hover = None;
+            self.world_hover = None;
+        }
+        self.render()
     }
 
     /// Stage the original application state and invoke [`PreviewApp::on_reset`].
     pub fn reset(&mut self) {
-        self.parked.clear();
-        self.restore_hover = None;
-        self.capture = None;
-        self.pressed = None;
+        self.background = background::Background::new();
+        self.clear_input();
         self.player = 0;
-        let mut next = self.default_app.clone();
-        next.on_reset();
-        if let Some(mut viewer) = next.viewer() {
-            self.connection += 1;
-            viewer.connection = forma_runtime::ConnectionId(self.connection);
-            next.connect(viewer);
-        }
-        self.pending = Some(Pending {
-            app: next,
-            change: Change::Remount,
-        });
+        self.visual_time = Duration::ZERO;
+        self.shared_advanced = Duration::ZERO;
+        self.app.on_reset();
+        self.shared = self.app.create_shared();
+        self.active = self.connect(0);
+        self.active.resume(&self.shared, self.visual_time);
+        self.publication = Publication::Initial;
+        self.pending = Some(Change::Remount);
     }
 }

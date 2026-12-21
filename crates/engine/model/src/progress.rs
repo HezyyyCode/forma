@@ -124,9 +124,81 @@ impl Progress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValueBinding {
     /// A missing primitive assigns the fraction to the relative width.
-    pub paint: Option<ValuePaint>,
+    pub paint: Option<ValueTarget>,
     /// Source measurement.
     pub progress: Progress,
+}
+
+/// Coordinate space for a value primitive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueTarget {
+    /// Preserve the declared local rectangle.
+    Fixed(ValuePaint),
+    /// Measure against the allocated content box on each layout.
+    Content {
+        /// RGB ink.
+        color: u32,
+        /// Mapping from normalized fraction to geometry.
+        shape: ValueShape,
+    },
+}
+
+impl ValueTarget {
+    /// Resolve a local drawing rectangle once the allocation is known.
+    pub fn resolve(self, width: i32, height: i32) -> ValuePaint {
+        let (color, mut shape) = match self {
+            Self::Fixed(paint) => return paint,
+            Self::Content { color, shape } => (color, shape),
+        };
+        let mut bounds = Rect::new(0, 0, width, height);
+        if let ValueShape::Ring(stroke) = &mut shape {
+            let size = width.min(height).max(0);
+            bounds = Rect::new((width - size) / 2, (height - size) / 2, size, size);
+            *stroke = (*stroke).min((size / 2).max(1) as u16);
+        }
+        ValuePaint {
+            bounds,
+            color,
+            shape,
+        }
+    }
+
+    /// Record a sample. Content-relative geometry stays unresolved until replay,
+    /// so full renders and retained redraws use the same measured box.
+    pub fn record(self, fraction: f64) -> crate::DisplayList {
+        crate::DisplayList::record(|p| match self {
+            Self::Fixed(paint) => p.value(paint, fraction),
+            Self::Content { shape, color } => p.paint(
+                Rect::default(),
+                crate::Paint::Value(ValueSample {
+                    color,
+                    shape,
+                    fraction_bits: fraction.clamp(0., 1.).to_bits(),
+                }),
+            ),
+        })
+    }
+}
+
+/// A deferred content-relative value recorded in a display list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ValueSample {
+    color: u32,
+    shape: ValueShape,
+    // Keep the exact sample for pixel rounding, including half-pixel boundaries.
+    fraction_bits: u64,
+}
+
+impl ValueSample {
+    /// Expand the sample to ordinary fixed-coordinate vector commands.
+    pub fn resolve(self, width: i32, height: i32) -> crate::DisplayList {
+        let paint = ValueTarget::Content {
+            shape: self.shape,
+            color: self.color,
+        }
+        .resolve(width, height);
+        crate::DisplayList::record(|p| p.value(paint, f64::from_bits(self.fraction_bits)))
+    }
 }
 
 /// A fixed drawing area with a single continuous input.

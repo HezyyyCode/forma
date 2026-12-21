@@ -204,8 +204,8 @@ impl Ui {
             let active = usize::from(ink.selected) == i;
             let mut swatch = stack(format!("color-{i}"), [])
                 .named(ink.choices[i])
-                .state(selected(active))
-                .role(Role::Tab)
+                .state(radio_state(active))
+                .role(Role::Radio)
                 .on_click(Action::Set(1, i as u8))
                 .draw(|p| {
                     let edge = if active {

@@ -26,7 +26,7 @@ fn update(filter: &mut Filter, msg: Msg) {
 
 fn view(filter: &Filter) -> View<'_, Msg> {
     let popup = filter.open.then(|| menu(["All", "Online"].map(|value| {
-        button(value).key(value).selected(filter.choice == value).on_press(Msg::Pick(value))
+        menu_item(value).key(value).selected(filter.choice == value).on_press(Msg::Pick(value))
     })));
     select(button(filter.choice).key("trigger").on_press(Msg::Toggle), popup)
         .key("filter")
@@ -48,6 +48,8 @@ assert!(!store.model().open);
 
 The two samples prepare the open menu and the **Online** caption. For a personal filter in a shared model, key the filter state by player.
 
+Use `MenuStyle` for the container and `MenuItemStyle` for commands. A `menu_item` accepts any composed label. Mark a destructive command with `.tone(Tone::Danger)` or the current option with `.selected(true)`. A menu can also contain ordinary buttons, switches or custom rows.
+
 ## Choose where a popup appears
 
 `select` anchors its menu below the trigger by default. Use `popover` for a different anchor and `context_menu` when the application already knows a canvas position.
@@ -58,7 +60,7 @@ use forma::model::Side;
 
 fn actions(at: Option<[i16; 2]>) -> View<'static, &'static str> {
     let trigger = button("Player").key("player").on_press("toggle");
-    let invite = button("Invite").on_press("invite");
+    let invite = menu_item("Invite").on_press("invite");
     let popup = match at {
         Some(point) => context_menu(point, [invite]),
         None => popover(&NodeId::new("page").child("player"), Side::End, menu([invite])),

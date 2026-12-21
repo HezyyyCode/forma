@@ -264,6 +264,47 @@ impl<'tree> Pass<'_, 'tree, '_> {
         Ok(())
     }
 
+    fn range_axis(&self, view: &Node, bounds: Rect) -> Option<Arc<forma_scene::RangeAxis>> {
+        if view.role != Role::Slider {
+            return None;
+        }
+        let content = view.style.content_rect(bounds);
+        let left = content.left - bounds.left;
+        let rtl = view
+            .style
+            .direction
+            .is_some_and(forma_model::LayoutDirection::is_rtl);
+        let mut axis = forma_scene::RangeAxis {
+            range: view.range?,
+            rtl,
+            origin: left,
+            travel: (content.width - 1).max(0),
+            thumb: None,
+        };
+        match view.range_track.as_deref() {
+            Some(forma_model::RangeTrack::Insets(leading, trailing)) => {
+                axis.origin += i32::from(if rtl { *trailing } else { *leading });
+                axis.travel = (axis.travel - i32::from(*leading) - i32::from(*trailing)).max(0);
+            }
+            Some(forma_model::RangeTrack::Thumb { key, width }) => {
+                // An entirely clipped thumb has no projected box. Preserve its
+                // travel so the visible part of the track still accepts input.
+                let measured = self.keys.get(key.as_str()).copied().flatten().map(|index| {
+                    let mut thumb = self.result.layout.boxes[index].bounds;
+                    thumb.left -= bounds.left;
+                    thumb.top -= bounds.top;
+                    thumb
+                });
+                let width = measured.map_or_else(|| i32::from(*width), |thumb| thumb.width);
+                axis.origin += width / 2;
+                axis.travel = (content.width - width).max(0);
+                axis.thumb = measured;
+            }
+            None => {}
+        }
+        Some(Arc::new(axis))
+    }
+
     pub(super) fn collect_inputs(&mut self) -> Result<(), EngineError> {
         self.result.semantics.reserve(self.inputs.len());
         let mut regions =
@@ -300,12 +341,12 @@ impl<'tree> Pass<'_, 'tree, '_> {
                 key: key.clone(),
                 label,
                 description: view.description.as_ref().map(SmolStr::new),
+                range: view.range,
                 role: view.role,
                 state: forma_model::Control {
                     availability: input.availability,
                     ..view.state
                 },
-                interaction: forma_model::InteractionState::default(),
                 target: None,
             });
             let layer = input.layer;
@@ -341,6 +382,7 @@ impl<'tree> Pass<'_, 'tree, '_> {
             {
                 next_id += usize::from(input.blocks);
                 regions.push(HitSource {
+                    range_axis: self.range_axis(view, area.bounds),
                     focus: input.focus,
                     group: input.group,
                     id: input.blocks.then_some(id),
@@ -518,6 +560,7 @@ fn resolve(
             .geometry
             .map_or(area.bounds, |geometry| geometry.bounds);
         targets.push(Hit {
+            range_axis: region.range_axis.clone(),
             size: [local.width, local.height],
             geometry: area.geometry.cloned(),
             focus: region.focus,

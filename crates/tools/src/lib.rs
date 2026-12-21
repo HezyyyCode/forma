@@ -35,10 +35,11 @@
 mod cargo;
 mod export;
 mod package;
+
 mod project;
 
 pub use export::PreviewExport;
-pub use forma_assets::NativeFonts;
+pub use forma_assets::{NativeFonts, PackAssets};
 pub use forma_native_fonts as native_fonts;
 pub use forma_preview as preview;
 pub use forma_preview::{ActionContext, Workbench};

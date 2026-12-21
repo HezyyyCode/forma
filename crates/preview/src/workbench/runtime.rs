@@ -1,7 +1,13 @@
 //! Dispatch actions, sample motion and render the active entry.
 use super::drawing::{Draw, Drawing};
-use super::{ActionContext, EntryKind, Workbench, WorkbenchAction, WorkbenchEntry};
-use crate::{PreviewApp, PreviewEntry, PreviewMeta, PreviewSurface};
+use super::{
+    ActionContext, EntryKind, Workbench, WorkbenchAction, WorkbenchEntry, WorkbenchLocal,
+    WorkbenchShared,
+};
+use crate::{
+    PreviewApp, PreviewContext, PreviewEntry, PreviewMeta, PreviewState, PreviewSurface,
+    PreviewUpdate,
+};
 use forma_assets::GlyphIndex;
 use forma_model::{EngineError, FormValues, Input, Node};
 use forma_render::{
@@ -11,8 +17,11 @@ use forma_render::{
 use forma_runtime::Session;
 use std::{sync::Arc, time::Duration};
 
-impl Workbench {
-    fn apply_context(&mut self, ctx: ActionContext) -> Result<(), String> {
+type Update<'a> = PreviewUpdate<'a, WorkbenchShared>;
+type Context<'a> = PreviewContext<'a, WorkbenchShared>;
+
+impl WorkbenchLocal {
+    fn apply_context(&mut self, ctx: ActionContext, update: &mut Update<'_>) -> Result<(), String> {
         match ctx.navigation {
             None => {
                 self.state.session = ctx.state.session;
@@ -33,7 +42,7 @@ impl Workbench {
                 if !self.registry.entries[next].kind.is_page() {
                     return Err(format!("'{id}' is not a foreground page"));
                 }
-                self.enter(next, ctx.state.session)?;
+                self.enter(next, ctx.state.session, update)?;
             }
             Some(super::Navigation::Back | super::Navigation::ClosePage)
                 if !self.registry.entries[self.active].kind.is_page() =>
@@ -43,14 +52,19 @@ impl Workbench {
             Some(super::Navigation::Back) => {
                 let previous = self.history.pop();
                 self.remount(previous);
+                update.remount();
             }
             Some(super::Navigation::ClosePage) => {
                 self.history.close();
                 self.remount(None);
+                update.remount();
             }
         }
         self.state.preference = ctx.state.preference;
-        self.state.set_store(ctx.state.store);
+        if !Arc::ptr_eq(&self.state.store, &ctx.state.store) {
+            update.shared_mut().store = Arc::clone(&ctx.state.store);
+            self.state.set_store(ctx.state.store);
+        }
         self.revision = self.revision.saturating_add(1);
         if let Some(status) = ctx.status {
             self.status = Some(status);
@@ -58,7 +72,12 @@ impl Workbench {
         Ok(())
     }
 
-    fn enter(&mut self, entry: usize, previous: Arc<Session>) -> Result<(), String> {
+    fn enter(
+        &mut self,
+        entry: usize,
+        previous: Arc<Session>,
+        update: &mut Update<'_>,
+    ) -> Result<(), String> {
         if entry >= self.registry.entries.len() {
             return Err(format!("unknown entry {entry}"));
         }
@@ -77,10 +96,22 @@ impl Workbench {
         } else {
             self.history.close();
             if !self.closed && leaving_world {
-                Arc::make_mut(&mut self.panels).insert(self.active, previous);
+                let panels = if self.shared_panels.contains(&self.active) {
+                    &mut update.shared_mut().panels
+                } else {
+                    &mut self.panels
+                };
+                Arc::make_mut(panels).insert(self.active, previous);
             }
         }
-        let next = if world {
+        let next = if self.shared_panels.contains(&entry) {
+            update
+                .shared()
+                .panels
+                .get(&entry)
+                .cloned()
+                .unwrap_or_default()
+        } else if world {
             Arc::make_mut(&mut self.panels)
                 .remove(&entry)
                 .unwrap_or_default()
@@ -88,6 +119,7 @@ impl Workbench {
             Arc::default()
         };
         self.remount(Some((entry, next)));
+        update.remount();
         Ok(())
     }
 
@@ -99,16 +131,17 @@ impl Workbench {
 
         self.closed = next.is_none();
         (self.active, self.state.session) = next.unwrap_or_else(|| (self.active, Arc::default()));
-        self.mount.0 = self.mount.0.saturating_add(1);
-        self.state.mount = self.mount;
+        self.state.resolved.take();
         self.motion = super::Motion::default();
     }
 
     fn appearance(&self) -> Option<forma_model::Theme> {
         self.registry
+            .entries
+            .get(self.active)?
             .appearance
             .as_ref()
-            .and_then(|select| select(&self.state, self.active))
+            .and_then(|select| select(&self.state))
     }
     fn effective_cursor(&self, theme: Option<&forma_model::Theme>) -> forma_model::CursorStyle {
         let Some(theme) = theme else {
@@ -121,7 +154,12 @@ impl Workbench {
         cursor
     }
     fn motion_policy(&self) -> MotionPolicy {
-        if self.reduced_motion || self.appearance().is_some_and(|theme| theme.motion.reduced) {
+        if self
+            .appearance()
+            .map_or(self.state.environment.reduced_motion, |theme| {
+                theme.motion.reduced
+            })
+        {
             return MotionPolicy::Reduced;
         }
         match self
@@ -130,12 +168,7 @@ impl Workbench {
             .get(self.active)
             .map(|entry| &entry.kind)
         {
-            Some(EntryKind::WorldPanel(..)) => self
-                .registry
-                .policies
-                .get(&self.active)
-                .copied()
-                .unwrap_or(MotionPolicy::Economy),
+            Some(EntryKind::WorldPanel(..)) => self.registry.entries[self.active].world_motion,
             Some(EntryKind::NativeDialog(..)) => MotionPolicy::NativeDialog,
             _ => MotionPolicy::Tick,
         }
@@ -163,9 +196,6 @@ impl Workbench {
             .unwrap_or_default();
         let policy = self.motion_policy();
         let reduced = policy == MotionPolicy::Reduced;
-        if reduced {
-            view.reduce_motion();
-        }
         let plan = forma_render::motion::MotionPlan::new(view, scope);
         let next_tracks = prev_tracks.retarget_in(view, self.elapsed, reduced, scope)?;
         let change = next_tracks.next_change(self.elapsed);
@@ -224,9 +254,111 @@ impl Workbench {
     }
 }
 
+impl WorkbenchLocal {
+    pub(super) fn next_timer(&self) -> Option<Duration> {
+        if self.closed {
+            None
+        } else {
+            self.scheduled
+                .lock()
+                .ok()
+                .and_then(|q| q.next_due())
+                .map(|t| t.saturating_sub(self.elapsed))
+        }
+    }
+}
+
 impl PreviewApp for Workbench {
     type Action = WorkbenchAction;
+    type Shared = WorkbenchShared;
+    type Local = WorkbenchLocal;
 
+    fn create_shared(&self) -> WorkbenchShared {
+        WorkbenchShared {
+            store: Arc::clone(&self.initial.store),
+            panels: Default::default(),
+            tick_times: self
+                .registry
+                .tick_hooks
+                .iter()
+                .map(|(interval, _)| (*interval, Duration::ZERO))
+                .collect(),
+            tick_clock: Duration::ZERO,
+        }
+    }
+
+    fn connect(&self, viewer: forma_runtime::Viewer) -> WorkbenchLocal {
+        let mut state = self.initial.clone();
+        state.set_viewer(viewer);
+        state.session = Arc::default();
+        WorkbenchLocal {
+            initial_store: Arc::clone(&self.initial.store),
+            panel_source: Default::default(),
+            registry: Arc::clone(&self.registry),
+            state,
+            scheduled: Default::default(),
+            closed: false,
+            revision: 0,
+            active: 0,
+            shared_panels: Arc::clone(&self.shared_panels),
+            panels: Default::default(),
+            history: Default::default(),
+            status: None,
+            elapsed: Duration::ZERO,
+            smooth_preview: self.smooth_preview,
+            motion: Default::default(),
+        }
+    }
+
+    fn player_count(&self) -> usize {
+        self.players
+    }
+
+    fn title(&self) -> &str {
+        &self.registry.title
+    }
+
+    fn entries(&self) -> Vec<PreviewEntry> {
+        self.registry
+            .entries
+            .iter()
+            .map(|entry| entry.meta.clone())
+            .collect()
+    }
+
+    fn advance_shared(&self, shared: &mut WorkbenchShared, delta: Duration) {
+        shared.tick_clock = shared.tick_clock.saturating_add(delta);
+        for ((interval, hook), (due, last)) in
+            self.registry.tick_hooks.iter().zip(&mut shared.tick_times)
+        {
+            if shared.tick_clock >= *due {
+                let remainder = shared.tick_clock.as_nanos() % interval.as_nanos();
+                let rem = Duration::new(
+                    (remainder / 1_000_000_000) as u64,
+                    (remainder % 1_000_000_000) as u32,
+                );
+                *due = shared
+                    .tick_clock
+                    .saturating_sub(rem)
+                    .saturating_add(*interval);
+                hook(shared.tick_clock.saturating_sub(*last));
+                *last = shared.tick_clock;
+            }
+        }
+    }
+
+    fn shared_deadline(&self, shared: &WorkbenchShared) -> Option<Duration> {
+        shared.tick_times.iter().map(|(due, _)| *due).min()
+    }
+
+    fn on_reset(&self) {
+        for hook in &self.registry.reset_hooks {
+            hook();
+        }
+    }
+}
+
+impl PreviewState<Workbench> for WorkbenchLocal {
     fn begin_frame(&self) {
         if let Ok(mut state) = self.motion.0.lock() {
             state.checkpoint = Some((Arc::clone(&state.tracks), state.next_motion));
@@ -261,25 +393,6 @@ impl PreviewApp for Workbench {
         }
     }
 
-    fn title(&self) -> &str {
-        &self.registry.title
-    }
-
-    fn entries(&self) -> Vec<PreviewEntry> {
-        self.registry
-            .entries
-            .iter()
-            .map(|entry| entry.meta.clone())
-            .collect()
-    }
-
-    fn next_timer(&self) -> Option<Duration> {
-        self.scheduled
-            .lock()
-            .ok()?
-            .next_due()
-            .map(|due| due.saturating_sub(self.elapsed))
-    }
     fn catalog(&self) -> Option<&'static forma_i18n::Catalog> {
         self.registry.catalog
     }
@@ -292,7 +405,7 @@ impl PreviewApp for Workbench {
             .entries
             .get(self.active)
             .is_some_and(|e| matches!(e.kind, EntryKind::WorldPanel(..)))
-            && !self.registry.personal.contains(&self.active)
+            && !self.registry.entries[self.active].personal
         {
             return c.default_locale();
         }
@@ -309,53 +422,44 @@ impl PreviewApp for Workbench {
             self.revision = self.revision.saturating_add(1)
         }
     }
-    fn player_count(&self) -> usize {
-        self.players
-    }
-    fn viewer(&self) -> Option<forma_runtime::Viewer> {
-        Some(self.state.viewer)
-    }
-    fn connect(&mut self, viewer: forma_runtime::Viewer) {
-        self.state.set_viewer(viewer);
-        self.state.preference = Default::default();
-        self.motion = super::Motion::default();
-        self.scheduled = Default::default();
-        self.state.session = Arc::default();
-    }
-    fn sync_shared(&mut self, other: &Self) {
-        // Motion is a preference of the workbench, shared by all player slots.
-        self.reduced_motion = other.reduced_motion;
-        self.tick_clock = other.tick_clock;
-        self.tick_times.clone_from(&other.tick_times);
-        if !Arc::ptr_eq(&self.state.store, &other.state.store) {
-            self.state.set_store(Arc::clone(&other.state.store));
+    fn resume(&mut self, ctx: Context<'_>) {
+        self.state.mount = ctx.window.mount;
+        if !Arc::ptr_eq(&self.state.store, &ctx.shared().store) {
+            self.state.set_store(Arc::clone(&ctx.shared().store));
             self.revision = self.revision.saturating_add(1);
         }
-        for &id in self.shared_panels.iter() {
-            let session = if other.active == id && !other.closed {
-                Some(&other.state.session)
-            } else {
-                other.panels.get(&id)
-            };
-            if let Some(session) = session {
-                if self.active == id && !self.closed {
-                    self.state.session = Arc::clone(session);
-                } else if !self
-                    .panels
-                    .get(&id)
-                    .is_some_and(|old| Arc::ptr_eq(old, session))
-                {
-                    Arc::make_mut(&mut self.panels).insert(id, Arc::clone(session));
-                }
-            }
+        if !self.closed
+            && self.shared_panels.contains(&self.active)
+            && let Some(panel) = ctx.shared().panels.get(&self.active)
+            && !self.panel_source.ptr_eq(&Arc::downgrade(panel))
+        {
+            self.panel_source = Arc::downgrade(panel);
+            self.state.session = Arc::clone(panel);
         }
     }
+
+    fn suspend(&mut self, ctx: &mut Update<'_>) {
+        if !self.closed
+            && self.shared_panels.contains(&self.active)
+            && !ctx
+                .shared()
+                .panels
+                .get(&self.active)
+                .is_some_and(|panel| Arc::ptr_eq(panel, &self.state.session))
+        {
+            Arc::make_mut(&mut ctx.shared_mut().panels)
+                .insert(self.active, Arc::clone(&self.state.session));
+        }
+        // The application already owns this initial snapshot. Drop any later revision.
+        self.state.set_store(Arc::clone(&self.initial_store));
+    }
+
     fn active_entry(&self) -> usize {
         self.active
     }
 
-    fn open(&mut self, index: usize) -> Result<(), String> {
-        self.enter(index, Arc::clone(&self.state.session))
+    fn open(&mut self, update: &mut Update<'_>, index: usize) -> Result<(), String> {
+        self.enter(index, Arc::clone(&self.state.session), update)
     }
 
     fn session(&self) -> Option<&Session> {
@@ -364,24 +468,28 @@ impl PreviewApp for Workbench {
     fn session_mut(&mut self) -> Option<&mut Session> {
         Some(Arc::make_mut(&mut self.state.session))
     }
-    fn exit_native_dialog(&mut self) -> Result<(), String> {
+    fn exit_native_dialog(&mut self, _update: &mut Update<'_>) -> Result<(), String> {
         self.history.close();
         self.remount(None);
         Ok(())
     }
 
-    fn interaction_revision(&self) -> Option<(forma_runtime::MountId, u64)> {
-        Some((self.mount, self.revision))
+    fn interaction_revision(&self) -> u64 {
+        self.revision
     }
 
     fn render(
         &self,
-        previous: Option<(&Self, &PreviewSurface<Self::Action>)>,
+        _ctx: Context<'_>,
+        previous: Option<&PreviewSurface<WorkbenchAction>>,
         index: &GlyphIndex,
-    ) -> Result<(PreviewSurface<Self::Action>, Damage), EngineError> {
+    ) -> Result<(PreviewSurface<WorkbenchAction>, Damage), EngineError> {
         if self.closed {
-            let frame =
-                CanvasFrame::render(&self.engine(index.text()), index, Node::new("closed"))?;
+            let frame = CanvasFrame::render(
+                &self.registry.engine(index.text()),
+                index,
+                Node::new("closed"),
+            )?;
             return Ok((PreviewSurface::Screen(frame), Damage::Full));
         }
         let entry = self
@@ -389,14 +497,7 @@ impl PreviewApp for Workbench {
             .entries
             .get(self.active)
             .ok_or(EngineError::InvalidState("preview has no entries"))?;
-        if let Some((old, surface)) = previous
-            && old.mount == self.mount
-            && (matches!(surface, PreviewSurface::NativeForm(_))
-                || matches!(surface,PreviewSurface::NativeDialog(frame) if frame.exit().is_none()))
-        {
-            return Ok((surface.clone(), Damage::None));
-        }
-        let engine = self.engine(index.text());
+        let engine = self.registry.engine(index.text());
         match &entry.kind {
             EntryKind::Screen(view_fn) | EntryKind::Hud(view_fn) => {
                 let Drawing {
@@ -414,12 +515,7 @@ impl PreviewApp for Workbench {
                     }
                 });
                 let same_entry = match previous {
-                    Some((
-                        prev_app,
-                        PreviewSurface::Screen(prev_frame) | PreviewSurface::Hud(prev_frame),
-                    )) if prev_app.mount == self.mount && prev_app.active == self.active => {
-                        Some(prev_frame)
-                    }
+                    Some(PreviewSurface::Screen(frame) | PreviewSurface::Hud(frame)) => Some(frame),
                     _ => None,
                 };
                 let mut frame = match same_entry {
@@ -430,8 +526,10 @@ impl PreviewApp for Workbench {
                 frame.cursor_style = self.effective_cursor(theme.as_ref());
                 if let Some(theme) = theme {
                     frame.motion = theme.motion.into();
+                } else if frame.motion.reduced != self.state.environment.reduced_motion {
+                    Arc::make_mut(&mut frame.motion).reduced =
+                        self.state.environment.reduced_motion;
                 }
-                std::sync::Arc::make_mut(&mut frame.motion).reduced |= self.reduced_motion;
                 frame.bind_layout(index, &mut next_tracks, self.elapsed)?;
                 let damage = same_entry.map_or(Damage::Full, |prev| frame.damage_since(prev));
                 self.commit_tracks(next_tracks, playing, events);
@@ -500,13 +598,48 @@ impl PreviewApp for Workbench {
         }
     }
 
-    fn input(&mut self, action: Self::Action, input: Input) -> Result<(), String> {
-        let mut ctx = ActionContext::new(input, self.state.clone());
+    fn input(
+        &mut self,
+        update: &mut Update<'_>,
+        action: WorkbenchAction,
+        input: Input,
+    ) -> Result<(), String> {
+        let mut ctx = ActionContext::new(input, self);
         (action.0)(&mut ctx)?;
-        self.apply_context(ctx)
+        self.apply_context(ctx, update)
     }
 
-    fn submit_form(&mut self, values: Option<FormValues>) -> Result<(), String> {
+    fn scroll_batch(
+        &mut self,
+        update: &mut Update<'_>,
+        actions: Vec<(WorkbenchAction, forma_model::ScrollInput)>,
+    ) -> Result<(), String> {
+        let mut ctx = ActionContext::new(Input::Confirm, self);
+        ctx.batch = Some(Vec::with_capacity(actions.len()));
+        for (action, scroll) in actions {
+            ctx.input = Input::Scroll(scroll);
+            (action.0)(&mut ctx)?;
+            if ctx.navigating || ctx.navigation.is_some() {
+                break;
+            }
+        }
+        for deliver in ctx.batch.take().into_iter().flatten() {
+            if let Err(error) = deliver(&mut ctx) {
+                ctx.status(error);
+                break;
+            }
+            if ctx.navigation.is_some() {
+                break;
+            }
+        }
+        self.apply_context(ctx, update)
+    }
+
+    fn submit_form(
+        &mut self,
+        update: &mut Update<'_>,
+        values: Option<FormValues>,
+    ) -> Result<(), String> {
         let Some(WorkbenchEntry {
             kind: EntryKind::NativeForm(_, on_submit),
             ..
@@ -515,118 +648,96 @@ impl PreviewApp for Workbench {
             return Err("active entry is not a form".into());
         };
         let handler = Arc::clone(on_submit);
-        let mut ctx = ActionContext::new(Input::form(values.clone()), self.state.clone());
+        let mut ctx = ActionContext::new(Input::form(values.clone()), self);
         handler(&mut ctx, values)?;
-        self.apply_context(ctx)
+        self.apply_context(ctx, update)
     }
 
-    fn advance(&mut self, delta: Duration) {
-        self.advance_background(delta);
-        if self.closed {
-            return;
-        }
-        self.tick_clock = self.tick_clock.saturating_add(delta);
-        for ((interval, hook), (due, last)) in
-            self.registry.tick_hooks.iter().zip(&mut self.tick_times)
-        {
-            if self.tick_clock >= *due {
-                let remainder = self.tick_clock.as_nanos() % interval.as_nanos();
-                let rem = Duration::new(
-                    (remainder / 1_000_000_000) as u64,
-                    (remainder % 1_000_000_000) as u32,
-                );
-                *due = self
-                    .tick_clock
-                    .saturating_sub(rem)
-                    .saturating_add(*interval);
-                hook(self.tick_clock.saturating_sub(*last));
-                *last = self.tick_clock;
-            }
-        }
-    }
-
-    fn advance_background(&mut self, delta: Duration) {
+    fn advance_local(&mut self, update: &mut Update<'_>, delta: Duration) {
         if self.closed {
             return;
         }
         self.elapsed = self.elapsed.saturating_add(delta);
-        let origin = self.mount;
         let due = self
             .scheduled
             .lock()
             .map(|mut q| q.take_due(self.elapsed))
             .unwrap_or_default();
         for callback in due {
-            if self.mount != origin {
+            if update.remount {
                 return;
             }
-            let mut ctx = ActionContext::new(Input::Timer, self.state.clone());
-            if let Err(error) = callback(&mut ctx).and_then(|()| self.apply_context(ctx)) {
+            let mut ctx = ActionContext::new(Input::Timer, self);
+            if let Err(error) = callback(&mut ctx).and_then(|()| self.apply_context(ctx, update)) {
                 self.status = Some(error);
             }
         }
     }
 
-    fn set_reduced_motion(&mut self, reduced: bool) {
-        self.reduced_motion = reduced;
+    fn set_environment(&mut self, environment: crate::PreviewEnvironment) {
+        if self.state.environment != environment {
+            self.state.environment = environment;
+            self.state.resolved.take();
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     fn elapsed(&self) -> Duration {
         self.elapsed
     }
 
-    fn meta(&self) -> PreviewMeta {
+    fn post_effects(&self) -> forma_runtime::PostEffects {
         if self.closed {
-            return PreviewMeta {
-                status: Some("Closed".into()),
-                ..PreviewMeta::default()
+            return Default::default();
+        }
+        self.registry
+            .entries
+            .get(self.active)
+            .and_then(|entry| entry.post_effects.as_ref())
+            .map_or_else(Default::default, |select| select(&self.state))
+    }
+
+    fn timing(&self, ctx: Context<'_>) -> crate::PreviewTiming {
+        let local_deadline = self
+            .next_timer()
+            .map(|delay| ctx.advanced_at.saturating_add(delay));
+        if ctx.background() || self.closed || self.registry.entries.is_empty() {
+            return crate::PreviewTiming {
+                local_deadline,
+                reduced_motion: self.state.environment.reduced_motion,
+                ..Default::default()
             };
         }
-        let motion_interval = self
-            .motion
-            .0
-            .lock()
-            .ok()
-            .and_then(|state| state.next_motion);
-        let tick_interval = self
-            .tick_times
-            .iter()
-            .map(|(due, _)| due.saturating_sub(self.tick_clock))
-            .chain(
-                self.scheduled
-                    .lock()
-                    .ok()
-                    .and_then(|q| q.next_due())
-                    .map(|time| time.saturating_sub(self.elapsed)),
-            )
-            .min();
-        let next_update = match (motion_interval, tick_interval) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
         let policy = self.motion_policy();
-        PreviewMeta {
-            status: self.status.clone(),
-            next_update,
+        crate::PreviewTiming {
+            local_deadline,
+            frame_update: self.motion.0.lock().ok().and_then(|m| m.next_motion),
             frame_interval: self.frame_interval(policy),
             reduced_motion: policy == MotionPolicy::Reduced,
-            ..PreviewMeta::default()
         }
     }
 
-    fn on_reset(&mut self) {
-        self.tick_clock = Duration::ZERO;
-        for ((interval, _), times) in self.registry.tick_hooks.iter().zip(&mut self.tick_times) {
-            *times = (*interval, Duration::ZERO);
+    fn meta(&self, _ctx: Context<'_>) -> PreviewMeta {
+        PreviewMeta {
+            status: if self.closed {
+                Some("Closed".into())
+            } else {
+                self.status.clone()
+            },
+            ..Default::default()
         }
-        for hook in &self.registry.reset_hooks {
-            hook();
+    }
+}
+
+#[cfg(test)]
+impl Workbench {
+    pub(super) fn test_update(&self) -> Update<'static> {
+        PreviewUpdate {
+            now: Duration::ZERO,
+            window: self.initial.viewer.window(forma_runtime::MountId(1)),
+            shared: std::borrow::Cow::Owned(self.create_shared()),
+            remount: false,
         }
-        self.history.close();
-        self.panels = Arc::default();
-        self.state = self.initial.clone();
-        self.status = None;
-        self.remount(Some((0, Arc::default())));
     }
 }
 
@@ -635,15 +746,13 @@ fn business_hooks_ignore_visual_and_background_wakes() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = Arc::clone(&calls);
     let ms = Duration::from_millis;
-    let mut app = Workbench::new("clock").on_tick(ms(120), move |dt| log.lock().unwrap().push(dt));
-    let mut background = app.clone();
+    let app = Workbench::new("clock").on_tick(ms(120), move |dt| log.lock().unwrap().push(dt));
+    let mut shared = app.create_shared();
     for _ in 0..5 {
-        app.advance(ms(50));
-        background.sync_shared(&app);
-        background.advance_background(ms(50));
+        app.advance_shared(&mut shared, ms(50));
     }
     assert_eq!(*calls.lock().unwrap(), [ms(150), ms(100)]);
-    assert_eq!(app.meta().next_update, Some(ms(110)));
+    assert_eq!(app.shared_deadline(&shared), Some(ms(360)));
 }
 
 #[test]
@@ -652,45 +761,96 @@ fn world_scroll_and_animation_use_the_same_reduced_policy() {
         "page",
         "Page",
         forma_model::Profile::new(120, 80),
-        || Node::new("root"),
+        |_| Node::new("root"),
     );
-    app.registry_mut().policies.insert(0, MotionPolicy::Reduced);
-    assert!(app.meta().reduced_motion);
-    app.set_reduced_motion(false);
-    assert!(app.meta().reduced_motion);
-    app.registry_mut().policies.insert(0, MotionPolicy::Tick);
-    assert!(!app.meta().reduced_motion);
-    app.set_reduced_motion(true);
-    assert!(app.meta().reduced_motion);
+    app.registry_mut().entries[0].world_motion = MotionPolicy::Reduced;
+    let reduced = |app: &Workbench, value| {
+        let mut local = app.connect(app.initial.viewer);
+        local.set_environment(crate::PreviewEnvironment {
+            reduced_motion: value,
+        });
+        local.motion_policy() == MotionPolicy::Reduced
+    };
+    assert!(reduced(&app, false));
+    app.registry_mut().entries[0].world_motion = MotionPolicy::Tick;
+    assert!(!reduced(&app, false));
+    assert!(reduced(&app, true));
 }
 
 #[test]
 fn action_navigation_only_targets_pages_but_the_sidebar_can_inspect_any_entry() {
-    let mut app = Workbench::new("navigation")
-        .screen("home", "Home", || Node::new("home"), |_, _: &()| Ok(()))
-        .hud("status", "Status", Default::default(), || {
+    let config = Workbench::new("navigation")
+        .screen("home", "Home", |_| Node::new("home"), |_, _: &()| Ok(()))
+        .hud("status", "Status", Default::default(), |_| {
             Node::new("status")
         })
-        .world_panel("board", "Board", forma_model::Profile::new(120, 80), || {
+        .world_panel("board", "Board", forma_model::Profile::new(120, 80), |_| {
             Node::new("board")
         });
+    let mut app = config.connect(config.initial.viewer);
+    let mut update = config.test_update();
     for (index, id) in [(1, "status"), (2, "board")] {
-        let mut ctx = ActionContext::new(Input::Confirm, app.state.clone());
+        let mut ctx = ActionContext::new(Input::Confirm, &app);
         ctx.open_page(id);
         assert!(
-            app.apply_context(ctx)
+            app.apply_context(ctx, &mut update)
                 .unwrap_err()
                 .contains("not a foreground page")
         );
         assert_eq!(app.active_entry(), 0);
-        app.open(index).unwrap();
+        app.open(&mut update, index).unwrap();
         for nav in [ActionContext::back, ActionContext::close_page] {
-            let mut ctx = ActionContext::new(Input::Confirm, app.state.clone());
+            let mut ctx = ActionContext::new(Input::Confirm, &app);
             nav(&mut ctx);
-            assert!(app.apply_context(ctx).is_err());
+            assert!(app.apply_context(ctx, &mut update).is_err());
             assert_eq!(app.active_entry(), index);
             assert!(!app.closed);
         }
-        app.open(0).unwrap();
+        app.open(&mut update, 0).unwrap();
     }
+}
+
+#[cfg(all(feature = "server", feature = "build", not(target_arch = "wasm32")))]
+#[test]
+fn input_between_ticks_arms_new_work_from_the_input_time() {
+    let ms = Duration::from_millis;
+    let mut session = Workbench::new("clock")
+        .on_tick(ms(1000), |delta| assert_eq!(delta, Duration::from_secs(1)))
+        .screen(
+            "clock",
+            "Clock",
+            |_| Node::new("set").size(20, 20).on_click(()),
+            |ctx, ()| {
+                ctx.scheduled.push((
+                    Duration::from_millis(25),
+                    Box::new(|ctx| {
+                        ctx.status("fired");
+                        Ok(())
+                    }),
+                ));
+                Ok(())
+            },
+        )
+        .into_session()
+        .unwrap();
+    session.render().unwrap();
+    assert_eq!(session.wake_in(), Some(ms(1000)));
+    assert!(session.sample_input_time(500).unwrap().is_none());
+    assert_eq!(session.wake_in(), Some(ms(500)));
+    session
+        .dispatch(session.generation().try_into().unwrap(), 0)
+        .unwrap();
+    session.render().unwrap();
+    assert_eq!(session.wake_in(), Some(ms(25)));
+    assert!(session.sample_input_time(24).unwrap().is_none());
+    assert_eq!(session.wake_in(), Some(ms(1)));
+    let fired = session.sample_input_time(1).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fired).unwrap()["status"],
+        "fired"
+    );
+    assert_eq!(session.wake_in(), Some(ms(475)));
+    session.advance(475).unwrap();
+    session.render().unwrap();
+    assert_eq!(session.wake_in(), Some(ms(1000)));
 }

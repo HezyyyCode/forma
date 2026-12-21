@@ -72,7 +72,10 @@ fn view(model: &Model) -> View<'_, Msg> {
 
 fn session() -> Result<PreviewSession<Workbench>, forma::preview::PreviewError> {
     let app = Program::new(Model::default, update)
-        .theme(Theme::dark().with_interaction_motion(Motion::immediate()))
+        .theme(
+            Theme::dark()
+                .with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate()),
+        )
         .screen("audio", view)
         .native_form(
             "profile",
@@ -80,6 +83,10 @@ fn session() -> Result<PreviewSession<Workbench>, forma::preview::PreviewError> 
             Msg::Submit,
         );
     Workbench::program("Settings", app)?.into_session()
+}
+
+fn envelope(frame: &Value, request: &Value) -> String {
+    serde_json::json!({"client":0,"connection":frame["connection"],"mount":frame["mount"],"request":request}).to_string()
 }
 
 fn node<'a>(snapshot: &'a Value, key: &str) -> Option<&'a Value> {
@@ -267,13 +274,13 @@ fn drag_capture_uses_local_coordinates_and_stale_keys_cannot_dispatch() {
     let mut request = serde_json::json!({
         "kind": "drag", "generation": first, "index": volume, "start": origin, "end": origin
     });
-    assert!(s.request(&request.to_string()).is_err());
+    assert!(s.request(&envelope(&initial, &request)).is_err());
     request["phase"] = "Start".into();
-    s.request(&request.to_string()).unwrap();
+    s.request(&envelope(&initial, &request)).unwrap();
     render(&mut s).unwrap();
     request["phase"] = "End".into();
     request["end"] = serde_json::json!(end);
-    s.request(&request.to_string()).unwrap();
+    s.request(&envelope(&initial, &request)).unwrap();
     let dragged = render(&mut s).unwrap();
     assert_eq!(
         node(&dragged, "page/summary").unwrap()["label"],
@@ -476,10 +483,13 @@ fn input_protocol_rejects_incomplete_forms_without_consuming_the_generation() {
         serde_json::json!({"kind":"submit","generation":id,"values":{}}),
         serde_json::json!({"kind":"cancel","generation":id,"values":{}}),
     ] {
-        assert!(s.request(&request.to_string()).is_err());
+        assert!(s.request(&envelope(&form, &request)).is_err());
     }
-    s.request(&serde_json::json!({"kind":"cancel","generation":id}).to_string())
-        .unwrap();
+    s.request(&envelope(
+        &form,
+        &serde_json::json!({"kind":"cancel","generation":id}),
+    ))
+    .unwrap();
     let next = render(&mut s).unwrap();
     assert_eq!(
         node(&next, "page/summary").unwrap()["label"],
@@ -800,6 +810,110 @@ fn one_wheel_event_moves_a_virtual_list_and_its_retained_parent() {
 }
 
 #[test]
+fn mixed_wheel_keeps_the_retained_parents_new_destination_after_rebuilding_rows() {
+    for (world, behavior) in [
+        (
+            false,
+            ScrollBehavior::Smooth(Motion::new().duration_ms(100)),
+        ),
+        (true, ScrollBehavior::Inertia(Decay::new(10.).unwrap())),
+    ] {
+        let app = Program::new(
+            || VirtualList::new((0..5).map(|i| (i, 20))).unwrap(),
+            |_, _: ()| {},
+        );
+        fn view(rows: &VirtualList<i32>, behavior: ScrollBehavior) -> View<'_, ()> {
+            let inner = virtual_list(rows, |n| text(n.to_string()))
+                .key("rows")
+                .size(100, 60);
+            stack([column([inner, spacer().height(100).grow(0)])
+                .key("outer")
+                .size(100, 80)
+                .scrollable(ScrollAxis::Vertical)
+                .scroll_behavior(behavior)])
+            .key("page")
+        }
+        let app = if world {
+            app.world_panel(
+                "panel",
+                WorldPanelOptions::interactive(Profile::new(200, 100), ScrollScope::PerViewer),
+                move |rows| view(rows, behavior),
+            )
+        } else {
+            app.screen("page", move |rows| view(rows, behavior))
+        };
+        let mut s = Workbench::program("Nested", app)
+            .unwrap()
+            .into_session()
+            .unwrap();
+        let first = render(&mut s).unwrap();
+        let in_flight: Value = serde_json::from_str(
+            &s.scroll(generation(&first).unwrap(), [5, 70], [0, 10])
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        s.scroll(generation(&in_flight).unwrap(), [5, 5], [0, 55])
+            .unwrap()
+            .unwrap();
+        let offset = |s: &PreviewSession<Workbench>| {
+            s.session()
+                .unwrap()
+                .viewports()
+                .get("page/outer")
+                .map_or(0, |p| p.offset[1])
+        };
+        assert_eq!(
+            s.session().unwrap().viewports()["page/outer/rows"].offset[1],
+            40
+        );
+        assert_eq!(offset(&s), 0);
+        s.advance(40).unwrap();
+        render(&mut s).unwrap();
+        assert!((1..25).contains(&offset(&s)));
+        s.advance(1000).unwrap();
+        render(&mut s).unwrap();
+        assert_eq!(offset(&s), 25);
+    }
+}
+
+#[test]
+fn a_mixed_reversal_cancels_a_flight_even_when_the_binding_keeps_the_same_rows() {
+    let app = Program::new(
+        || VirtualList::new((0..5).map(|i| (i, 20))).unwrap(),
+        |_, _: ()| {},
+    )
+    .screen("page", |rows| {
+        let inner = virtual_list(rows, |_| text("Row"))
+            .key("rows")
+            .size(100, 60)
+            .controlled_scroll(ScrollPosition::new([0, 40]), |_| ());
+        let outer = column([inner, spacer().height(100).grow(0)])
+            .key("outer")
+            .size(100, 80)
+            .scrollable(ScrollAxis::Vertical)
+            .scroll_behavior(ScrollBehavior::Smooth(Motion::new().duration_ms(100)));
+        stack([outer]).key("page")
+    });
+    let mut s = Workbench::program("Reverse", app)
+        .unwrap()
+        .into_session()
+        .unwrap();
+    let mut frame = render(&mut s).unwrap();
+    for dy in [10, -50] {
+        frame = serde_json::from_str(
+            &s.scroll(generation(&frame).unwrap(), [5, 5], [0, dy])
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    s.advance(150).unwrap();
+    let final_frame = render(&mut s).unwrap();
+    assert_eq!(final_frame["frame"]["scrollRegions"][0]["up"], false);
+}
+
+#[test]
 fn full_check_visits_every_viewer_of_an_explicit_viewport_sample() {
     use forma::preview::Coverage;
     let rows = VirtualList::new((0..60).map(|n| (n, 20))).unwrap();
@@ -833,6 +947,76 @@ fn full_check_visits_every_viewer_of_an_explicit_viewport_sample() {
 }
 
 #[test]
+fn queued_wheels_follow_only_the_original_client_point_and_viewport() {
+    let app = Program::new(
+        || VirtualList::new((0..30).map(|i| (i, 20))).unwrap(),
+        |_, _: ()| {},
+    )
+    .screen("page", |rows| {
+        stack([virtual_list(rows, |_| text("Row"))
+            .key("rows")
+            .size(100, 60)])
+        .key("page")
+    });
+    let mut s = Workbench::program("Queue", app)
+        .unwrap()
+        .into_session()
+        .unwrap();
+    let original = render(&mut s).unwrap();
+    let request = |client, x, dy| {
+        serde_json::json!({
+        "client": client, "connection": original["connection"], "mount": original["mount"],
+        "request": {"kind":"hover","generation":generation(&original), "point":[x,5], "scroll":[0,dy]},
+    }).to_string()
+    };
+    let first = s.request(&request(1, 5, 40)).unwrap().unwrap();
+    assert_ne!(
+        generation(&original),
+        generation(&serde_json::from_str(&first).unwrap())
+    );
+    assert!(s.request(&request(2, 5, 20)).is_err());
+    assert!(s.request(&request(1, 6, 20)).is_err());
+    for dy in [40, -20] {
+        s.request(&request(1, 5, dy)).unwrap().unwrap();
+    }
+    assert_eq!(s.session().unwrap().viewports()["page/rows"].offset[1], 60);
+    render(&mut s).unwrap();
+    assert!(s.request(&request(1, 5, 40)).is_err());
+}
+
+#[test]
+fn queued_wheel_cannot_jump_from_a_scrolled_out_child_to_its_parent() {
+    let app = Program::new(
+        || VirtualList::new((0..5).map(|i| (i, 20))).unwrap(),
+        |_, _: ()| {},
+    )
+    .screen("page", |rows| {
+        let inner = virtual_list(rows, |i| text(i.to_string()))
+            .key("rows")
+            .size(100, 60);
+        let outer = column([inner, spacer().height(200).grow(0)])
+            .key("outer")
+            .size(100, 80)
+            .scrollable(ScrollAxis::Vertical);
+        stack([outer]).key("page")
+    });
+    let mut s = Workbench::program("Queue", app)
+        .unwrap()
+        .into_session()
+        .unwrap();
+    let frame = render(&mut s).unwrap();
+    let input = envelope(
+        &frame,
+        &serde_json::json!({
+            "kind":"hover","generation":generation(&frame),"point":[5,5],"scroll":[0,100],
+        }),
+    );
+    s.request(&input).unwrap().unwrap();
+    assert!(s.request(&input).is_err());
+    assert_eq!(s.session().unwrap().viewports()["page/outer"].offset[1], 60);
+}
+
+#[test]
 fn an_unconsumed_wheel_request_never_changes_hover() {
     let program = Program::new(|| (), |_, _: ()| {}).screen("page", |_| {
         list((0..6).map(|i| button("Open").key(i).size(80, 24).on_press(())))
@@ -846,7 +1030,7 @@ fn an_unconsumed_wheel_request_never_changes_hover() {
         .unwrap();
     let current = render(&mut s).unwrap();
     let wheel = serde_json::json!({"kind":"hover","generation":generation(&current),"point":[5,5],"scroll":[0,-24]});
-    assert_eq!(s.request(&wheel.to_string()).unwrap(), "null");
+    assert!(s.request(&envelope(&current, &wheel)).unwrap().is_none());
 }
 
 #[test]
@@ -881,7 +1065,6 @@ fn a_controlled_list_scrolls_back_from_its_clamped_end() {
 
 #[test]
 fn commands_are_ordered_and_restore_the_actual_top_row() {
-    use forma::preview::PreviewApp;
     let app = Program::new(
         || VirtualList::new((0..50).map(|i| (i, 20))).unwrap(),
         |rows, op: u8| {
@@ -936,7 +1119,7 @@ fn commands_are_ordered_and_restore_the_actual_top_row() {
             )
             .unwrap();
         frame = render(&mut session).unwrap();
-        let state = session.app().session().unwrap();
+        let state = session.session().unwrap();
         let pos = &state.viewports()["page/rows"];
         assert_eq!(pos.offset[1], y);
         assert_eq!(pos.anchor.as_ref().unwrap().key, key);
@@ -947,7 +1130,6 @@ fn commands_are_ordered_and_restore_the_actual_top_row() {
 
 #[test]
 fn viewer_switch_preserves_local_state_and_consumes_send_only_timers_once() {
-    use forma::preview::PreviewApp;
     use std::cell::Cell;
     enum Action {
         Start,
@@ -985,7 +1167,7 @@ fn viewer_switch_preserves_local_state_and_consumes_send_only_timers_once() {
     let id = index(&a, "root/go").unwrap();
     s.dispatch(start, id).unwrap();
     render(&mut s).unwrap();
-    let first = s.app().session().unwrap().id();
+    let first = s.session().unwrap().id();
     s.reduce_motion(true);
     render(&mut s).unwrap();
     s.switch_player(1).unwrap();
@@ -993,27 +1175,26 @@ fn viewer_switch_preserves_local_state_and_consumes_send_only_timers_once() {
     assert_eq!(b["reducedMotion"], true);
     assert!(s.dispatch(start, id).is_err());
     assert_eq!(b["nextMs"], 20);
-    assert_ne!(s.app().session().unwrap().id(), first);
+    assert_ne!(s.session().unwrap().id(), first);
     s.advance(25).unwrap();
     let b = render(&mut s).unwrap();
     assert_eq!(node(&b, "root/who").unwrap()["label"], "2-1");
     s.switch_player(0).unwrap();
-    assert_eq!(s.app().session().unwrap().id(), first);
+    assert_eq!(s.session().unwrap().id(), first);
     render(&mut s).unwrap();
     s.advance(25).unwrap();
     let a = render(&mut s).unwrap();
     assert_eq!(node(&a, "root/who").unwrap()["label"], "1-1");
-    let before = s.app().viewer().unwrap();
+    let before = s.viewer();
     s.reconnect(0).unwrap();
     assert_eq!(render(&mut s).unwrap()["reducedMotion"], true);
-    let after = s.app().viewer().unwrap();
+    let after = s.viewer();
     assert_eq!(before.player, after.player);
     assert_ne!(before.connection, after.connection);
 }
 
 #[test]
 fn scrollbar_and_paging_move_a_text_only_document() {
-    use forma::preview::PreviewApp;
     let app = Program::new(
         || VirtualList::new((0..60).map(|i| (i, 20))).unwrap(),
         |_, ()| {},
@@ -1039,9 +1220,7 @@ fn scrollbar_and_paging_move_a_text_only_document() {
     s.press(generation(&initial).unwrap(), id, [102, 44], false)
         .unwrap();
     let page = render(&mut s).unwrap();
-    let y = |s: &PreviewSession<Workbench>| {
-        s.app().session().unwrap().viewports()["page/rows"].offset[1]
-    };
+    let y = |s: &PreviewSession<Workbench>| s.session().unwrap().viewports()["page/rows"].offset[1];
     assert_eq!(y(&s), 60);
     let g = generation(&page).unwrap();
     for (phase, point) in [
@@ -1068,7 +1247,6 @@ fn scrollbar_and_paging_move_a_text_only_document() {
 
 #[test]
 fn world_scroll_scope_survives_player_switch_and_reconnect() {
-    use forma::preview::PreviewApp;
     for scope in [ScrollScope::Shared, ScrollScope::PerViewer] {
         let program = Program::new(
             || VirtualList::new((0..20).map(|i| (i, 20))).unwrap(),
@@ -1085,10 +1263,11 @@ fn world_scroll_scope_survives_player_switch_and_reconnect() {
         );
         let mut s = Workbench::program("Panel", program)
             .unwrap()
+            .on_tick(std::time::Duration::from_millis(16), |_| {})
             .into_session()
             .unwrap();
         let initial = render(&mut s).unwrap();
-        let first = s.app().viewer().unwrap();
+        let first = s.viewer();
         let generation_before_scroll = generation(&initial).unwrap();
         assert_eq!(initial["frame"]["scrollRegions"][0]["down"], true);
         assert!(
@@ -1110,9 +1289,8 @@ fn world_scroll_scope_survives_player_switch_and_reconnect() {
         );
         s.advance(16).unwrap();
         assert_eq!(generation(&render(&mut s).unwrap()), generation(&moved));
-        let offset = |s: &PreviewSession<Workbench>| {
-            s.app().session().unwrap().viewports()["list"].offset[1]
-        };
+        let offset =
+            |s: &PreviewSession<Workbench>| s.session().unwrap().viewports()["list"].offset[1];
         assert_eq!(offset(&s), 120);
         s.switch_player(1).unwrap();
         render(&mut s).unwrap();
@@ -1121,18 +1299,26 @@ fn world_scroll_scope_survives_player_switch_and_reconnect() {
         s.switch_player(0).unwrap();
         render(&mut s).unwrap();
         assert_eq!(offset(&s), 120);
+        // A shared wake must leave the latest active scroll position intact.
+        let current = render(&mut s).unwrap();
+        s.scroll(generation(&current).unwrap(), [5, 5], [0, 60])
+            .unwrap()
+            .unwrap();
+        s.advance(16).unwrap();
+        render(&mut s).unwrap();
+        assert_eq!(offset(&s), 180);
+        let expected = if scope == ScrollScope::Shared { 180 } else { 0 };
         s.disconnect(0).unwrap();
         render(&mut s).unwrap();
         s.switch_player(0).unwrap();
         render(&mut s).unwrap();
-        assert_ne!(s.app().viewer().unwrap().connection, first.connection);
+        assert_ne!(s.viewer().connection, first.connection);
         assert_eq!(offset(&s), expected);
     }
 }
 
 #[test]
 fn nested_node_alignment_and_follow_use_the_published_position() {
-    use forma::preview::PreviewApp;
     let program = Program::new(
         || 4u16,
         |count, op: u8| {
@@ -1186,7 +1372,7 @@ fn nested_node_alignment_and_follow_use_the_published_position() {
         )
         .unwrap();
         render(&mut s).unwrap();
-        let session = s.app().session().unwrap();
+        let session = s.session().unwrap();
         assert!(
             session.diagnostics().is_empty(),
             "{:?}",
@@ -1237,4 +1423,327 @@ fn quantity_controls_prepare_digits_before_the_first_increment() {
             .count()
             >= 2
     );
+}
+
+#[test]
+fn raw_motion_is_independent_of_program_registration_and_survives_remounts() {
+    use forma::model::{Effect, Node, Oscillator, Rect, Wave};
+    for mixed in [false, true] {
+        let base = if mixed {
+            let program: Program<(), ()> = Program::new(|| (), |_, _| ()).screen("start", |_| {
+                View::compose(|ctx| Ok(ctx.node().size(12, 12)))
+            });
+            Workbench::program("mixed", program).unwrap()
+        } else {
+            Workbench::new("raw")
+        };
+        let app = base.screen(
+            "raw",
+            "Raw",
+            |env| {
+                Node::<()>::new(if env.reduced_motion {
+                    "still"
+                } else {
+                    "material"
+                })
+                .size(8, 8)
+                .draw(|p| {
+                    let effect = Effect::opacity(Oscillator {
+                        wave: Wave::Square,
+                        ticks: 40.try_into().unwrap(),
+                        phase: 0,
+                        range: [128, 255],
+                    })
+                    .with_color(Oscillator {
+                        wave: Wave::Triangle,
+                        ticks: 20.try_into().unwrap(),
+                        phase: 128,
+                        range: [[255, 0, 0], [0, 0, 255]],
+                    });
+                    p.effect(effect, |p| p.fill(Rect::new(0, 0, 8, 8), 0xffffff));
+                })
+            },
+            |_, _| Ok(()),
+        );
+        let mut s = app.into_session().unwrap();
+        s.reduce_motion(true);
+        s.open(usize::from(mixed)).unwrap();
+        s.render().unwrap();
+
+        assert!(s.timing().reduced_motion);
+        let first = s.pixels(2, 2, 1, 1).unwrap();
+        s.advance(500).unwrap();
+        s.render().unwrap();
+        assert_eq!(first, s.pixels(2, 2, 1, 1).unwrap());
+        s.reduce_motion(false);
+        assert!(s.open(usize::MAX).is_err());
+        s.render().unwrap();
+        assert!(!s.timing().reduced_motion);
+        let moving = s.pixels(2, 2, 1, 1).unwrap();
+        s.advance(500).unwrap();
+        s.render().unwrap();
+        assert_ne!(moving, s.pixels(2, 2, 1, 1).unwrap());
+        s.open(usize::from(mixed)).unwrap();
+        s.reduce_motion(true);
+        s.render().unwrap();
+        assert_eq!(first, s.pixels(2, 2, 1, 1).unwrap());
+        s.reset();
+        s.render().unwrap();
+        assert!(s.timing().reduced_motion);
+    }
+}
+
+#[test]
+fn viewport_samples_may_target_only_one_motion_layout() {
+    let build = |key: &'static str| {
+        let program = Program::new(|| (), |_, ()| {})
+            .screen("page", |_| {
+                View::compose(|ctx| {
+                    let root = ctx.node().size(80, 40);
+                    Ok(if ctx.theme.motion.reduced {
+                        root
+                    } else {
+                        root.scrollable(forma::model::ScrollAxis::Vertical)
+                    })
+                })
+                .key("rows")
+            })
+            .sample_viewport("page", (), NodeId::new(key), ScrollTarget::End);
+        Workbench::program("Viewport", program)
+            .unwrap()
+            .build_atlas()
+    };
+    build("rows").unwrap();
+    assert!(
+        build("missing")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unknown sampled viewport")
+    );
+}
+
+#[test]
+fn a_rejected_wheel_never_commits_child_effects_and_navigation_ends_the_batch() {
+    use forma::model::Node;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    #[derive(Clone)]
+    enum Action {
+        Child,
+        Parent,
+        Timer,
+    }
+    for navigate in [false, true] {
+        let external = Arc::new(AtomicUsize::new(0));
+        let log = Arc::clone(&external);
+        let app = Program::new(
+            || (),
+            move |_, msg: Action| -> Effects<Action, ()> {
+                match msg {
+                    Action::Child if navigate => Command::OpenPage("next".into()).into(),
+                    Action::Child => {
+                        Effects::from(Command::After(Duration::from_millis(10), Action::Timer))
+                            .then(Command::External(()))
+                    }
+                    Action::Parent => Command::OpenPage("missing".into()).into(),
+                    Action::Timer => panic!("rejected timer delivered"),
+                }
+            },
+        )
+        .screen("list", |_| {
+            let mut inner = Node::column("inner")
+                .size(100, 40)
+                .scrollable(ScrollAxis::Vertical)
+                .child(Node::new("content").size(100, 60));
+            inner.scroll_mut().action = Some(Action::Child);
+            let mut outer = Node::column("outer")
+                .size(100, 60)
+                .scrollable(ScrollAxis::Vertical)
+                .child(inner)
+                .child(Node::new("tail").size(100, 100));
+            outer.scroll_mut().action = Some(Action::Parent);
+            View::from_node(Node::stack("root").child(outer))
+        })
+        .screen("next", |_| text("Next"));
+        let mut s = Workbench::program_with("Scroll", app, move |_, ()| {
+            log.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap()
+        .into_session()
+        .unwrap();
+        let first = render(&mut s).unwrap();
+        let result = s.scroll(generation(&first).unwrap(), [10, 10], [0, 39]);
+        if navigate {
+            assert!(result.unwrap().is_some());
+            assert_eq!(render(&mut s).unwrap()["entry"], 1);
+        } else {
+            assert!(result.unwrap_err().contains("missing"));
+            assert_eq!(s.timing().local_deadline, None);
+            s.advance(10).unwrap();
+            assert_eq!(render(&mut s).unwrap()["entry"], 0);
+        }
+        assert_eq!(external.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn failed_external_keeps_accepted_model_and_earlier_timer_but_stops_navigation() {
+    #[derive(Clone)]
+    enum Action {
+        Save,
+        Fired,
+    }
+    let app = Program::new(
+        || 0,
+        |model, msg| match msg {
+            Action::Save => {
+                *model = 1;
+                Effects::from(Command::After(Duration::from_millis(7), Action::Fired))
+                    .then(Command::External(()))
+                    .then(Command::OpenPage("next".into()))
+            }
+            Action::Fired => {
+                *model += 1;
+                Effects::none()
+            }
+        },
+    )
+    .sample(1)
+    .sample(2)
+    .screen("save", |n| {
+        button(n.to_string()).key("save").on_press(Action::Save)
+    })
+    .screen("next", |_| text("Next"));
+    let mut s = Workbench::program_with("Save", app, |ctx, ()| {
+        ctx.open_page("next");
+        Err("disk unavailable".into())
+    })
+    .unwrap()
+    .into_session()
+    .unwrap();
+    let first = render(&mut s).unwrap();
+    s.dispatch(generation(&first).unwrap(), index(&first, "save").unwrap())
+        .unwrap();
+    let saved = render(&mut s).unwrap();
+    assert_eq!(saved["entry"], 0);
+    assert_eq!(saved["status"], "disk unavailable");
+    assert_eq!(node(&saved, "save").unwrap()["label"], "1");
+    s.advance(7).unwrap();
+    assert_eq!(
+        node(&render(&mut s).unwrap(), "save").unwrap()["label"],
+        "2"
+    );
+}
+
+#[test]
+fn live_dialog_acknowledges_replay_after_publishing() {
+    let app = Program::new(
+        || (),
+        |_, (): ()| -> Effects<()> {
+            Command::Animation(
+                AnimationId(NodeId::new("page").child("mark")),
+                AnimationCommand::Replay,
+            )
+            .into()
+        },
+    )
+    .native_dialog(
+        "notice",
+        NativeDialogMode::Live {
+            exit: NodeId::new("page").child("exit"),
+        },
+        |_| {
+            stack([
+                button("Exit")
+                    .size(64, 24)
+                    .at(0, 0)
+                    .key("exit")
+                    .on_press(()),
+                button("Start")
+                    .size(76, 24)
+                    .at(72, 0)
+                    .key("start")
+                    .on_press(()),
+                text("Anim")
+                    .key("mark")
+                    .at(10, 29)
+                    .animate(Animation::fade_in().duration_ms(180)),
+            ])
+            .key("page")
+        },
+    );
+    let mut s = Workbench::program("Live", app)
+        .unwrap()
+        .into_session()
+        .unwrap();
+    for _ in 0..3 {
+        let frame = render(&mut s).unwrap();
+        s.dispatch(
+            generation(&frame).unwrap(),
+            index(&frame, "page/start").unwrap(),
+        )
+        .unwrap();
+        assert!(s.session().unwrap().has_pending_requests());
+        render(&mut s).unwrap();
+        assert!(!s.session().unwrap().has_pending_requests());
+    }
+}
+
+#[test]
+fn host_preconditions_are_checked_before_delivering_external_commands() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let log = Arc::clone(&calls);
+    let app = Program::new(
+        || (),
+        |(), open| {
+            Effects::from(Command::External(())).then(if open {
+                Command::OpenPage("self".into())
+            } else {
+                Command::After(Duration::MAX, true)
+            })
+        },
+    )
+    .screen("self", |()| {
+        column([
+            button("Push").key("push").on_press(true),
+            button("Delay").key("delay").on_press(false),
+        ])
+        .key("page")
+    });
+    let mut s = Workbench::program_with("Preflight", app, move |_, ()| {
+        log.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap()
+    .into_session()
+    .unwrap();
+    s.advance(1).unwrap();
+    let mut frame = render(&mut s).unwrap();
+    let dispatch = |s: &mut PreviewSession<Workbench>, frame: &Value, key| {
+        s.dispatch(generation(frame).unwrap(), index(frame, key).unwrap())
+    };
+    assert!(
+        dispatch(&mut s, &frame, "page/delay")
+            .unwrap_err()
+            .contains("deadline")
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    for _ in 0..=128 {
+        dispatch(&mut s, &frame, "page/push").unwrap();
+        frame = render(&mut s).unwrap();
+    }
+    assert!(
+        dispatch(&mut s, &frame, "page/push")
+            .unwrap_err()
+            .contains("navigation depth")
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 129);
 }

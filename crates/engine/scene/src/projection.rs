@@ -175,18 +175,22 @@ impl ScrollRegion {
         self.flight.as_ref().map_or(self.offset, |f| f.to)
     }
 
+    /// Document coordinates for the next wheel input. A materialized window
+    /// cannot move through the rest of its document without a binding.
+    pub fn wheel_extent(&self) -> Option<forma_model::ScrollExtent> {
+        (self.document.is_none() || self.action.is_some()).then(|| self.extent(self.destination()))
+    }
+
     /// Return the portion of a requested movement this region can consume.
     pub fn consumed(&self, delta: [i32; 2]) -> [i32; 2] {
-        if self.document.is_some() && self.action.is_none() {
-            return [0, 0];
-        }
-        self.extent(self.destination()).consumed(delta)
+        self.wheel_extent()
+            .map_or([0, 0], |extent| extent.consumed(delta))
     }
 
     /// Combine the effective document position and the pixels this viewport consumes.
     pub fn scroll_input(&self, delta: [i32; 2]) -> forma_model::ScrollInput {
         forma_model::ScrollInput {
-            offset: self.extent(self.offset).offset,
+            offset: self.extent(self.destination()).offset,
             delta: self.consumed(delta),
         }
     }
@@ -274,6 +278,10 @@ pub struct SceneNode {
     pub layer: forma_model::Layer,
     /// Optional style retained for editable drawing.
     pub style: Option<Arc<forma_model::Style>>,
+    /// Whether the retained surface includes foreground content.
+    pub has_content: bool,
+    /// Resolved state paint for an editable surface.
+    pub skin: Option<Arc<forma_model::Skin>>,
     /// Optional text label associated with the layer.
     pub label: Option<smol_str::SmolStr>,
     /// Reference layer, preferred side and gap for anchored placement.

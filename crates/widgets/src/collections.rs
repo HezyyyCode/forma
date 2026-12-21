@@ -68,9 +68,23 @@ pub fn tree<'a, M: 'static>(branches: impl IntoIterator<Item = View<'a, M>> + 'a
 
 /// A focused group of selectable actions.
 pub fn menu<'a, M: 'static>(items: impl IntoIterator<Item = View<'a, M>> + 'a) -> View<'a, M> {
-    super::card(list(items).style_with(|t, s| s.gap = forma_model::Gap::all(t.metrics.spaces[1])))
-        .role(Role::Menu)
-        .style(|s| s.z_layer = Some(ZLayer::Floating))
+    column(items)
+        .try_modify_with(|ctx, node| {
+            let style = ctx.style::<crate::styles::MenuStyle>();
+            let mut node = node
+                .role(Role::Menu)
+                .padding(
+                    style
+                        .padding
+                        .unwrap_or_else(|| forma_model::Insets::all(ctx.theme.metrics.spaces[1])),
+                )
+                .rounded(style.radius.unwrap_or(ctx.theme.decoration.radii[2]))
+                .gap(style.gap.unwrap_or(ctx.theme.metrics.spaces[1]))
+                .bg_rgb(ctx.theme.color(forma_model::Color::Surface));
+            node.style.z_layer = Some(ZLayer::Floating);
+            Ok(style.body.apply(ctx, node))
+        })
+        .optional_focus_group()
 }
 
 /// Anchor floating content to a resolved node identity.

@@ -11,6 +11,7 @@ use leptos::{ev, prelude::*};
 pub(super) fn Workbench(ui: Ui, live: bool) -> impl IntoView {
     let expanded = RwSignal::new(false);
     let layers = layer_index(ui);
+    let blocked = move || !ui.delivery.get().ready();
     Effect::new(move |_| {
         let index = ui.entry.get();
         ui.info.with_value(|info| {
@@ -45,8 +46,8 @@ pub(super) fn Workbench(ui: Ui, live: bool) -> impl IntoView {
             <span id="app-title">{ui.info.with_value(|info| info.title.clone())}</span>
             <span id="connection">{if live { "Live" } else { "Offline WASM" }}</span>
             {(ui.info.with_value(|info| info.players) > 1).then(|| view! {
-                <select aria-label="Preview player" id="player"
-                    prop:value=move || ui.snapshot.with(|s| s.player.unwrap_or(0).to_string())
+                <select aria-label="Preview player" id="player" disabled=blocked
+                    prop:value=move || ui.snapshot.with(|s| s.player.to_string())
                     on:change=move |event| {
                         if let Ok(slot) = event_target_value(&event).parse() {
                             ui.input(Request::Player { slot, reconnect: false });
@@ -56,20 +57,24 @@ pub(super) fn Workbench(ui: Ui, live: bool) -> impl IntoView {
                         <option value=slot>{format!("Player {}", slot + 1)}</option>
                     }).collect_view()}
                 </select>
-                <button on:click=move |_| {
-                    let slot = ui.snapshot.with_untracked(|s| s.player.unwrap_or(0));
+                <button disabled=blocked on:click=move |_| {
+                    let slot = ui.snapshot.with_untracked(|s| s.player);
                     ui.input(Request::Player { slot, reconnect: true });
                 }>"Reconnect"</button>
-                <button on:click=move |_| ui.input(Request::Disconnect {})>"Disconnect"</button>
+                <button disabled=blocked on:click=move |_| ui.input(Request::Disconnect {})>"Disconnect"</button>
             })}
-            <button id="reset" title="Restore the initial model and clear activity"
+            <button id="reset" disabled=blocked title="Restore the initial model and clear activity"
                 on:click=move |_| ui.input(Request::Reset {})>"Reset"</button>
             <button id="expand" aria-pressed=move || expanded.get().to_string()
                 on:click=move |_| expanded.update(|v| *v = !*v)>
                 {move || if expanded.get() { "Restore" } else { "Expand" }}
             </button>
+            {move || ui.delivery.get().failed().then(|| view! {
+                <span role="alert">{move || ui.error.get()}</span>
+                <button id="retry" on:click=move |_| ui.send(super::Command::Retry { recover: true })>"Retry render"</button>
+            })}
         </header>
-        <main>
+        <main inert=blocked style:visibility=move || ui.delivery.get().isolated().then_some("hidden")>
             <nav aria-label="Project"><Directory ui=ui/><Layers ui=ui layers=layers/></nav>
             <section class="stage" aria-labelledby="title"><Stage ui=ui/><Activity ui=ui/></section>
             <Inspector ui=ui layers=layers/>
@@ -158,7 +163,7 @@ fn Stage(ui: Ui) -> impl IntoView {
             <label class="select-wrap" for="viewport" hidden=move ||ui.snapshot.with(|s|!s.presentation.uses_canvas())>"Viewport"
                 <select id="viewport" prop:value=move ||ui.viewport.get().label()
                     on:change=move |e|if let Some(v)=crate::PreviewViewport::parse(&event_target_value(&e)){
-                        save("viewport",v.label());ui.viewport.set(v);ui.point.set(None);ui.send(super::Command::Repaint);
+                        ui.requested_viewport.set_value(v);ui.send(super::Command::Repaint);
                     }>
                     {crate::PreviewViewport::ALL.into_iter().map(|v|view!{<option value=v.label()>{v.label()}</option>}).collect_view()}
                 </select>
@@ -179,10 +184,11 @@ fn Stage(ui: Ui) -> impl IntoView {
                 <option value="checker">"Checkerboard"</option><option value="sky">"Day sky"</option>
                 <option value="sunset">"Sunset"</option><option value="night">"Night"</option>
                 <option value="stone">"Dark stone"</option>
+                <option value="depth">"Depth test"</option>
             </select>
         </div>
         <div class="viewport" data-backdrop=move || backdrop.get()>
-            <article style=size><Canvas ui=ui/></article>
+            <article style=size><super::post::Scene ui=ui backdrop=backdrop/><Canvas ui=ui/></article>
         </div>
         <div class="readout">
             <p id="hint">{move || if ui.picking.get() { "Select a layer on the canvas · Esc to resume" }
@@ -227,7 +233,7 @@ fn Activity(ui: Ui) -> impl IntoView {
                 <small id="timing">{move || ui.snapshot.with(|s| format!("#{} / {} · {} · {:.1} ms",
                     s.generation, s.visual_revision, s.damage_name(), ui.timing.get()))}</small>
                 <button id="pause" aria-pressed=move || ui.paused.get().to_string()
-                    on:click=move |_| ui.paused.update(|p| *p = !*p)>
+                    on:click=move |_| ui.input(Request::Pause { paused: !ui.paused.get_untracked() })>
                     {move || if ui.paused.get() {"Resume"} else {"Pause clock"}}
                 </button>
                 <button id="step" disabled=move || !ui.paused.get()

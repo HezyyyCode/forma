@@ -28,6 +28,8 @@ Use `ScrollScope::Shared` for one position visible to everyone, or `PerViewer` f
 
 Use a bounded container with `.scrollable(ScrollAxis::Vertical)`, `Horizontal` or `Both` for content that fits in memory. Layout measures the children and clamps the offset. A nested viewport passes remaining scroll distance to its parent. Use stable keys for every viewport that should retain its position.
 
+Use `.scroll_behavior(ScrollBehavior::Smooth(Motion::new().duration_ms(160)))` on a retained viewport for an animated transition. Additional input extends the destination while the current offset determines what the user sees and can click. A virtual list can rebuild its rows while the surrounding viewport continues moving. Reduced motion applies the destination immediately.
+
 ## Link a scrollbar to its viewport
 
 The scrollbar and the viewport are siblings. Pass the viewport’s full path to the track. A `scroll_indicator` displays the position. A `scroll_bar` also accepts input. Put the controls outside the scrolled body so they stay in view.

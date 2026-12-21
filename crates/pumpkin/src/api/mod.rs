@@ -7,6 +7,8 @@ mod phase;
 mod prepare;
 mod service;
 mod spec;
+mod wheel;
+pub(crate) use wheel::{Dispatch, WheelUpdate};
 
 use crate::{
     Connection, Error, HudId, Key, Package, PageId, Runtime, State, WorldPanelId, lock,
@@ -239,6 +241,9 @@ impl Client {
         };
         let result = submit();
         if result.is_err() {
+            if let Err(error) = lock(&slot).close(rt) {
+                crate::report(&self.context, "opening cleanup", &error);
+            }
             rt.retire_route(key);
             self.forget(key);
         }

@@ -119,7 +119,10 @@ fn paint_states_compose_and_restore_without_moving_or_rebinding() {
     let fonts = crate::support::fonts();
     let engine = Engine::new(&fonts);
     let view = control()
-        .resolve(&Theme::dark().with_interaction_motion(Motion::immediate()))
+        .resolve(
+            &Theme::dark()
+                .with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate()),
+        )
         .unwrap();
     CanvasFrame::compile(&engine, &mut atlas, view).unwrap();
     atlas.seal();
@@ -127,7 +130,10 @@ fn paint_states_compose_and_restore_without_moving_or_rebinding() {
         &engine,
         atlas.index(),
         control()
-            .resolve(&Theme::dark().with_interaction_motion(Motion::immediate()))
+            .resolve(
+                &Theme::dark()
+                    .with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate()),
+            )
             .unwrap(),
     )
     .unwrap();
@@ -195,7 +201,8 @@ fn world_feedback_is_private_even_without_a_tooltip() {
     let engine = Engine::new(&fonts);
     let view = control()
         .resolve_for(
-            &Theme::dark().with_interaction_motion(Motion::immediate()),
+            &Theme::dark()
+                .with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate()),
             &Viewports::new(),
             Capabilities::WORLD_PANEL,
         )
@@ -369,7 +376,8 @@ fn missing_preset_has_a_diagnostic_and_falls_back_with_player_overrides() {
 #[test]
 fn feedback_tracks_the_control_key_across_relayout_and_ignores_disabled_controls() {
     let app = |pad, enabled| stack([control().enabled(enabled).at(pad, 0)]).key("root");
-    let theme = Theme::dark().with_interaction_motion(Motion::immediate());
+    let theme =
+        Theme::dark().with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate());
     let mut atlas = Atlas::default();
     let fonts = crate::support::fonts();
     let engine = Engine::new(&fonts);
@@ -398,7 +406,7 @@ fn feedback_tracks_the_control_key_across_relayout_and_ignores_disabled_controls
     assert!(
         next.semantics
             .iter()
-            .any(|s| s.interaction.hovered && s.interaction.focused)
+            .any(|s| next.interaction(&s.key).hovered && next.interaction(&s.key).focused)
     );
     let disabled = next
         .reconcile(
@@ -450,9 +458,34 @@ fn slider_thumb_handles_both_limits_and_zero_length_ranges() {
     });
     for (value, end) in [(0, 100), (100, 100), (0, 0)] {
         let view = slider(0..=end, value, |v| v).resolve(&theme).unwrap();
-        assert_eq!(view.tree().skin.is_some(), end != 0);
+        assert_eq!(view.tree().children[0].skin.is_some(), end != 0);
         CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), view).unwrap();
     }
+}
+
+#[test]
+fn feedback_can_mix_the_sampled_background_or_replace_it_explicitly() {
+    let theme = Theme::dark().with_color(Color::Text, 0xffffff);
+    let style = ButtonStyle::default()
+        .hovered(PaintPatch::default().mix_background(Color::Text, 50))
+        .pressed(PaintPatch::default().background(0x123456));
+    let button = button("Save")
+        .on_press(())
+        .resolve(&theme.with_style(style))
+        .unwrap();
+    let skin = button.tree().skin.as_ref().unwrap();
+    let mut style = button.tree().style.clone();
+    style.appearance.background = Some(Background::rgba(0x113355, 120));
+    skin.patch(2).apply(&mut style, &mut None, &[]);
+    assert_eq!(
+        style.appearance.background,
+        Some(Background::rgba(0x8899aa, 120))
+    );
+    skin.patch(2 | 4).apply(&mut style, &mut None, &[]);
+    assert_eq!(
+        style.appearance.background,
+        Some(Background::solid(0x123456))
+    );
 }
 
 #[test]
@@ -507,12 +540,18 @@ fn state_edit_changes_both_semantics_and_next_message() {
     let root = column([
         switch(text("a").key("track"), false, |v| v).checked(true),
         checkbox("b", false, |v| v).checked(true),
-        toggle_button("c", false, |v| v).selected(true),
+        toggle_button("c", false, |v| v).checked(true),
     ])
     .resolve(&Theme::dark())
     .unwrap();
-    for child in &root.tree().children {
-        assert!(child.state.selected || child.state.checked);
+    for (child, role) in
+        root.tree()
+            .children
+            .iter()
+            .zip([Role::Switch, Role::Checkbox, Role::Toggle])
+    {
+        assert_eq!(child.role, role);
+        assert!(child.state.checked);
         assert_eq!(
             root.bindings()
                 .get(child.action.unwrap())
@@ -534,8 +573,10 @@ fn timed_feedback_is_interruptible_and_idle_at_rest() {
     use std::time::Duration;
     let time = Duration::from_millis;
     let mut atlas = Atlas::default();
-    let theme = Theme::dark()
-        .with_interaction_motion(Motion::new().easing(Easing::Linear).duration_ms(100));
+    let theme = Theme::dark().with_motion_for(
+        forma::model::MotionRole::Interaction,
+        Motion::new().easing(Easing::Linear).duration_ms(100),
+    );
     let view = control().resolve(&theme).unwrap();
     let frame =
         CanvasFrame::compile(&Engine::new(&crate::support::fonts()), &mut atlas, view).unwrap();
@@ -587,7 +628,7 @@ fn tooltip_clip_starts_on_show_and_is_private_to_the_world_viewer() {
         .at(6, 40)
         .tooltip(text("hint").animate(Animation::fade_in().duration_ms(100)))])
     .resolve_for(
-        &Theme::dark().with_interaction_motion(Motion::immediate()),
+        &Theme::dark().with_motion_for(forma::model::MotionRole::Interaction, Motion::immediate()),
         &Viewports::new(),
         Capabilities::WORLD_PANEL,
     )
@@ -726,15 +767,22 @@ fn progress_uses_the_same_measured_fill_with_and_without_motion() {
                 .width(301)])
             .key("page")
             .resolve(&theme.clone().with_motion(MotionSettings {
-                values: timing,
+                value: timing,
                 ..theme.motion
             }))
             .unwrap();
-            let ink = &root.tree().children[0].children[0].draws;
-            sizes.push(if width == 0 {
-                assert!(matches!(&ink[0].paint, forma::model::Paint::Image(spec) if matches!(spec.source(),forma_model::ImageSource::Vector(graphic) if graphic.commands.is_empty())));
-                0
-            } else {ink[0].bounds.width});
+            let scene = Engine::default()
+                .project(root.tree(), Profile::new(400, 60))
+                .unwrap();
+            let fill = scene
+                .display_list
+                .iter()
+                .find(|p| scene.layout.boxes[p.node].key == "page/meter/@:fill");
+            sizes.push(match fill {
+                None => 0,
+                Some(p) if matches!(&p.op, forma::scene::DrawOp::Vector { graphic, .. } if graphic.commands.is_empty()) => 0,
+                Some(p) => p.bounds.width,
+            });
             let frame =
                 CanvasFrame::compile(&Engine::default(), &mut Atlas::default(), root).unwrap();
             let fill = frame
@@ -771,31 +819,98 @@ fn themed_rounding_and_explicit_shapes_control_picking() {
 }
 
 #[test]
+fn switch_reverses_from_its_sampled_pose_without_fading_the_thumb() {
+    use forma::motion::Tracks;
+    use std::time::Duration;
+
+    let ms = Duration::from_millis;
+    for theme in [
+        Theme::dark(),
+        Theme::light(),
+        Theme::dark().accessible(&Accessibility {
+            high_contrast: true,
+            ..Default::default()
+        }),
+    ] {
+        let build = |on| switch("Music", on, |v| v).resolve(&theme).unwrap();
+        let off = build(false);
+        let on = build(true);
+        let opening = Tracks::default()
+            .retarget(off.tree(), ms(0), false)
+            .unwrap()
+            .retarget(on.tree(), ms(0), false)
+            .unwrap();
+        let closing = opening.retarget(off.tree(), ms(83), false).unwrap();
+        let sample = |tracks: &Tracks, checked, time| {
+            let mut view = build(checked);
+            tracks.sample(view.tree_mut(), ms(time)).unwrap();
+            let track = &view.tree().children[0];
+            let thumb = &track.children[0];
+            assert_eq!(
+                thumb.style.appearance.background,
+                Some(Background::solid(theme.color(Color::OnAccent)))
+            );
+            assert_ne!(
+                thumb.style.appearance.background,
+                track.style.appearance.background
+            );
+            let x = thumb.layer.unwrap().transform.map([0., 0.])[0];
+            (x, track.style.appearance.background.clone())
+        };
+        let mid = sample(&opening, true, 83);
+        assert!(mid.0.fract() != 0.);
+        assert_ne!(mid.1, sample(&opening, true, 0).1);
+        assert_ne!(mid.1, sample(&opening, true, 200).1);
+        assert_eq!(mid, sample(&closing, false, 83));
+        assert!(sample(&closing, false, 133).0 < mid.0);
+        assert_eq!(sample(&closing, false, 283), sample(&opening, true, 0));
+    }
+}
+
+#[test]
 fn progress_moves_smoothly_to_and_from_zero() {
     use forma::motion::Tracks;
     use std::time::Duration;
     let theme = Theme::dark().with_motion(MotionSettings {
-        values: Motion::new().duration_ms(100).easing(Easing::Linear),
+        value: Motion::new().duration_ms(100).easing(Easing::Linear),
         ..Default::default()
     });
-    let build = |value| {
-        progress_bar::<()>(Progress::ratio(value, 100))
-            .resolve(&theme)
-            .unwrap()
-    };
-    for (a, b) in [(0, 100), (100, 0)] {
-        let old = build(a);
-        let mut new = build(b);
-        let tracks = Tracks::default()
-            .retarget(old.tree(), Duration::ZERO, false)
-            .unwrap()
-            .retarget(new.tree(), Duration::ZERO, false)
-            .unwrap();
-        assert!(tracks.patch(Duration::from_millis(50)).unwrap().is_none());
-        tracks
-            .sample(new.tree_mut(), Duration::from_millis(50))
-            .unwrap();
-        assert_eq!(new.tree().children[0].style.width, Size::BasisPoints(5000));
+    for styled in [false, true] {
+        let build = |value| {
+            let bar = progress_bar::<()>(Progress::ratio(value, 100))
+                .key("bar")
+                .width(Size::Percent(100));
+            let bar = if styled {
+                bar.customize::<ProgressBarStyle>(|style| {
+                    style.fill =
+                        PartStyle::default().base(PaintPatch::default().background(Color::Accent));
+                })
+            } else {
+                bar
+            };
+            stack([bar]).resolve(&theme).unwrap()
+        };
+        for (a, b) in [(0, 100), (100, 0)] {
+            let old = build(a);
+            let mut new = build(b);
+            let tracks = Tracks::default()
+                .retarget(old.tree(), Duration::ZERO, false)
+                .unwrap()
+                .retarget(new.tree(), Duration::ZERO, false)
+                .unwrap();
+            let now = Duration::from_millis(50);
+            assert_eq!(tracks.patch(now).unwrap().is_none(), styled);
+            tracks.sample(new.tree_mut(), now).unwrap();
+            let scene = Engine::default()
+                .project(new.tree(), Profile::new(140, 24))
+                .unwrap();
+            let fill = scene
+                .display_list
+                .iter()
+                .find(|p| scene.layout.boxes[p.node].key.ends_with("bar/@:fill"))
+                .unwrap();
+            assert_eq!(fill.bounds.width, 70);
+        }
     }
 }
 
@@ -812,7 +927,10 @@ fn feedback_ticks_reuse_the_view_and_stop_when_the_transition_finishes() {
         let calls = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&calls);
         let program = Program::new(|| (), |_, ()| ())
-            .theme(Theme::dark().with_interaction_motion(Motion::new().duration_ms(100)))
+            .theme(Theme::dark().with_motion_for(
+                forma::model::MotionRole::Interaction,
+                Motion::new().duration_ms(100),
+            ))
             .screen("page", move |_| {
                 count.fetch_add(1, Ordering::Relaxed);
                 control()

@@ -204,7 +204,8 @@ impl<'a, M: 'static> View<'a, M> {
         M: Clone + Send + Sync,
     {
         let key = node.key.clone();
-        Self::compose(move |ctx| {
+        let control = node.state;
+        let mut view = Self::compose(move |ctx| {
             let mut node = node;
             let root = node.key.clone();
             node.rewrite_keys(&|key| {
@@ -214,13 +215,11 @@ impl<'a, M: 'static> View<'a, M> {
                     ctx.id.keyed(key).into_string()
                 };
             });
-            let mut node = node.map_actions(Binding::constant);
-            if ctx.control.availability != Availability::Ready {
-                node.state.availability = ctx.control.availability;
-            }
-            Ok(node)
+            Ok(node.map_actions(Binding::constant).state(ctx.control))
         })
-        .key(key)
+        .key(key);
+        view.control = control;
+        view
     }
 
     /// Define a component that needs the inherited theme or scope.
@@ -438,6 +437,11 @@ impl<'a, M: 'static> View<'a, M> {
             },
         };
         let mut node = (self.resolve)(&ctx)?;
+        // Custom roots may be built without Context::node. They must still
+        // respect the availability of the enclosing control or container.
+        if !ctx.control.interactive() {
+            node.state.availability = ctx.control.availability;
+        }
         if matches!(node.style.overflow, crate::Overflow::Scroll(_))
             && node
                 .scroll
@@ -562,8 +566,11 @@ impl<'a, M: 'static> View<'a, M> {
                         Input::Reveal { scroll, .. } => (scroll, ScrollSource::Reveal),
                         _ => return Response::Ignored,
                     };
-                    let mut current = position.clone();
-                    current.offset = scroll.offset;
+                    let current = if scroll.offset == position.offset {
+                        position.clone()
+                    } else {
+                        ScrollPosition::new(scroll.offset)
+                    };
                     let delta = scroll.delta;
                     let (proposed, focus) = match document.as_ref().map(|d| d.dispatch(event)) {
                         Some(Response::Scroll {
@@ -677,12 +684,23 @@ impl<'a, M: 'static> View<'a, M> {
         }
     }
     /// Post-process this component after theme defaults have been applied.
-    pub fn modify(mut self, edit: impl FnOnce(Node<Binding<M>>) -> Node<Binding<M>> + 'a) -> Self {
+    pub fn modify(self, edit: impl FnOnce(Node<Binding<M>>) -> Node<Binding<M>> + 'a) -> Self {
+        self.try_modify_with(move |_, node| Ok(edit(node)))
+    }
+    /// Adapt the existing root in its own resolution scope. The edit can inspect
+    /// capabilities, control state and direction without introducing a parent.
+    /// Errors propagate when the view is resolved.
+    pub fn try_modify_with(
+        mut self,
+        edit: impl FnOnce(&Context<'_>, Node<Binding<M>>) -> Result<Node<Binding<M>>, EngineError> + 'a,
+    ) -> Self {
         let resolve = self.resolve;
-        self.resolve = Box::new(move |ctx| Ok(edit(resolve(ctx)?)));
+        self.resolve = Box::new(move |ctx| edit(ctx, resolve(ctx)?));
         self
     }
-    /// Replace content at a minimum allocated width while keeping this slot's identity.
+    /// Replace the entire view at a minimum allocated width, keeping this slot's identity.
+    /// Each alternative owns its content and bindings. For shared behavior, place
+    /// the responsive content inside a single interactive parent.
     pub fn at_width(mut self, width: u16, alternative: Self) -> Self {
         let base = self.resolve;
         self.resolve = Box::new(move |ctx| {
@@ -758,5 +776,53 @@ impl<M> Node<M> {
         if let Some(tip) = &mut self.tooltip {
             tip.inherit_direction(direction)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Tone;
+
+    #[test]
+    fn owned_root_state_supplies_defaults_and_accepts_view_overrides() {
+        let state = Control {
+            availability: Availability::Disabled,
+            checked: true,
+            tone: Tone::Warning,
+            ..Control::default()
+        };
+        let node = Node::<()>::new("art").state(state);
+        let imported = View::from_node(node.clone())
+            .resolve(&Theme::dark())
+            .unwrap();
+        assert_eq!(imported.tree().state, state);
+        let edited = View::from_node(node)
+            .enabled(true)
+            .checked(false)
+            .selected(true)
+            .resolve(&Theme::dark())
+            .unwrap();
+        assert_eq!(
+            edited.tree().state,
+            Control {
+                selected: true,
+                tone: Tone::Warning,
+                ..Control::default()
+            }
+        );
+    }
+
+    #[test]
+    fn custom_root_cannot_bypass_ancestor_availability() {
+        let artwork = View::<()>::compose(|_| Ok(Node::new("art"))).enabled(true);
+        let view = View::compose(|ctx| Ok(ctx.node().child(ctx.child(0, artwork)?)))
+            .loading(true)
+            .resolve(&Theme::dark())
+            .unwrap();
+        assert_eq!(
+            view.tree().children[0].state.availability,
+            Availability::Loading
+        );
     }
 }

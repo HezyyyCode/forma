@@ -1,6 +1,6 @@
 use super::Pass;
 use forma_model::{
-    Align, Background, Corners, EngineError, Fill, ImageSource, Paint, Path, Rect, Rgba, Stroke,
+    Align, Background, Corners, EngineError, Fill, FillRule, ImageSource, Paint, Path, Rect, Rgba,
     Style, Typography, VectorGraphic,
 };
 use forma_scene::{DrawOp, Primitive};
@@ -41,6 +41,23 @@ fn fill_corners_op(bounds: Rect, rgba: Rgba, corners: Corners) -> DrawOp {
             .filter(|radius| *radius > 0 && rgba.alpha() == 255)
             .map(|radius| (radius, rgba.rgb_bits())),
     }
+}
+
+fn inside_border(bounds: Rect, corners: Corners, width: u16) -> (Rect, Corners) {
+    let w = i32::from(width);
+    let inner = Rect::new(
+        bounds.left.saturating_add(w),
+        bounds.top.saturating_add(w),
+        bounds.width - 2 * w,
+        bounds.height - 2 * w,
+    );
+    let radii = Corners::new(
+        corners.top_left.saturating_sub(width),
+        corners.top_right.saturating_sub(width),
+        corners.bottom_right.saturating_sub(width),
+        corners.bottom_left.saturating_sub(width),
+    );
+    (inner, radii)
 }
 
 fn opaque_rounded_fill(graphic: &VectorGraphic, bounds: Rect) -> Option<(u16, u32)> {
@@ -104,18 +121,41 @@ impl Pass<'_, '_, '_> {
             );
         }
 
+        let appearance = &style.appearance;
+        let border = appearance
+            .border
+            .filter(|b| b.width > 0 && !b.color.is_transparent());
+        // Opaque fills with the same projection can share the high-density
+        // corner glyphs used by borderless controls.
+        if let (Some(Background::Solid(fill)), Some(edge)) = (&appearance.background, border)
+            && fill.alpha() == 255
+            && edge.color.alpha() == 255
+            && appearance.background_viewport == forma_model::ViewportFit::Contain
+            && appearance.corners.uniform_radius().is_some_and(|r| r > 0)
+        {
+            let (inner, radii) = inside_border(bounds, appearance.corners, edge.width);
+            for (rect, color, corners) in [
+                (bounds, edge.color, appearance.corners),
+                (inner, *fill, radii),
+            ] {
+                let op = fill_corners_op(rect, color, corners);
+                push_primitive(&mut self.result.display_list, node, rect, clip, op);
+            }
+            return Ok(());
+        }
+
         let start = self.result.display_list.len();
         let preload = self.result.preload.len();
-        if let Some(background) = &style.appearance.background {
+        if let Some(background) = &appearance.background {
             match background {
                 Background::Solid(rgba) if !rgba.is_transparent() => {
-                    let op = fill_corners_op(bounds, *rgba, style.appearance.corners);
+                    let op = fill_corners_op(bounds, *rgba, appearance.corners);
                     push_primitive(&mut self.result.display_list, node, bounds, clip, op);
                 }
                 Background::Solid(_) => {}
                 Background::Gradient(gradient) => {
                     let local = Rect::new(0, 0, bounds.width, bounds.height);
-                    let path = Arc::new(Path::rounded_rect(local, style.appearance.corners));
+                    let path = Arc::new(Path::rounded_rect(local, appearance.corners));
                     let graphic = VectorGraphic::new(bounds.width as f32, bounds.height as f32)
                         .push(forma_model::VectorCommand::Fill {
                             path,
@@ -140,13 +180,10 @@ impl Pass<'_, '_, '_> {
             .iter_mut()
             .chain(&mut self.result.preload[preload..])
         {
-            item.options.fit = style.appearance.background_viewport;
+            item.options.fit = appearance.background_viewport;
         }
-        if let Some(border) = style.appearance.border
-            && border.width > 0
-            && !border.color.is_transparent()
-        {
-            if style.appearance.corners == Corners::ZERO && border.color.alpha() == 255 {
+        if let Some(border) = border {
+            if appearance.corners == Corners::ZERO && border.color.alpha() == 255 {
                 let w = i32::from(border.width)
                     .min(bounds.width / 2)
                     .min(bounds.height / 2);
@@ -176,22 +213,17 @@ impl Pass<'_, '_, '_> {
                     }
                 }
             } else {
-                let inset = f32::from(border.width) * 0.5;
-                let bw = bounds.width as f32;
-                let bh = bounds.height as f32;
-                let path = Arc::new(Path::rounded_rect(
-                    Rect::new(
-                        inset.floor() as i32,
-                        inset.floor() as i32,
-                        (bw - f32::from(border.width)).max(1.0).round() as i32,
-                        (bh - f32::from(border.width)).max(1.0).round() as i32,
-                    ),
-                    style.appearance.corners,
-                ));
-                let graphic = VectorGraphic::new(bw, bh).push(forma_model::VectorCommand::Stroke {
-                    path,
-                    stroke: Stroke::argb(f32::from(border.width), border.color.0),
-                });
+                // Fill the ring between two pixel-aligned contours. Rounding
+                // the center of an odd-width stroke clips its top and left.
+                let outer = Rect::new(0, 0, bounds.width, bounds.height);
+                let (inner, radii) = inside_border(outer, appearance.corners, border.width);
+                let mut path = Path::rounded_rect(outer, appearance.corners);
+                path.0.extend(Path::rounded_rect(inner, radii).0);
+                let mut graphic = VectorGraphic::new(bounds.width as f32, bounds.height as f32);
+                graphic.fill(
+                    Arc::new(path),
+                    Fill::argb(border.color.0).rule(FillRule::EvenOdd),
+                );
                 push_primitive(
                     &mut self.result.display_list,
                     node,
@@ -217,6 +249,19 @@ impl Pass<'_, '_, '_> {
         clip: Rect,
     ) -> Result<(), EngineError> {
         let op = match paint {
+            Paint::Value(sample) => {
+                for draw in sample.resolve(bounds.width, bounds.height).0 {
+                    let rect = Rect {
+                        left: bounds.left + draw.bounds.left,
+                        top: bounds.top + draw.bounds.top,
+                        ..draw.bounds
+                    };
+                    if let Some(visible) = rect.intersect(clip) {
+                        self.paint(node, typography, justify, &draw.paint, rect, visible)?;
+                    }
+                }
+                return Ok(());
+            }
             Paint::Group(..) => {
                 return Err(EngineError::Unsupported {
                     surface: "drawing patch",
@@ -340,7 +385,8 @@ pub(crate) fn project_image(
                     .region()
                     .ok_or(EngineError::InvalidState("invalid frame"))?,
                 sampling: p.sampling(),
-                animation: p.animation().map(|_| Arc::new(p.clone())),
+                animation: (p.animation().is_some() || p.follows_travel())
+                    .then(|| Arc::new(p.clone())),
                 tint: spec.tint_rgb(),
             },
         );

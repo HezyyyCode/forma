@@ -25,7 +25,6 @@ enum Effect<Action> {
     None,
     Exit,
     Click(Action, Input),
-    Scroll(Vec<(Action, forma_model::ScrollInput)>),
 }
 
 fn sync_hand(player: &Player) {
@@ -57,12 +56,48 @@ pub(crate) fn wheel_delta(previous: i16, selected: i16) -> Option<i32> {
 }
 
 impl<Action: Clone> ActiveScreen<Action> {
+    fn wheel(
+        &mut self,
+        rt: &Runtime,
+        page: crate::PageId,
+        point: [i32; 2],
+        delta: [i32; 2],
+    ) -> Result<Effect<Action>, Error> {
+        let Some(route) = self.frame.scroll_route(point, delta) else {
+            return Ok(Effect::None);
+        };
+        let key = crate::Key::Page(page);
+        let queued = rt.route(key)?.upgrade().ok_or(Error::Expired)?.queue_wheel(
+            &self.player,
+            key,
+            self.revision.interaction,
+            route,
+            point,
+            delta,
+        );
+        if queued || !route.can_scroll {
+            return Ok(Effect::None);
+        }
+        let update = self.frame.scrolled_at(
+            &rt.index,
+            point,
+            delta,
+            (!self.frame.motion.reduced).then(crate::visual_time),
+        )?;
+        if let Some(next) = update.frame {
+            self.commit(Arc::new(next), super::Update::Patch)?;
+        }
+        Ok(Effect::None)
+    }
+
     fn receive(
         &mut self,
         event: &mut PacketReceivedEvent,
         packet: PacketId,
-        index: &crate::GlyphIndex,
+        rt: &Runtime,
+        page: crate::PageId,
     ) -> Result<Effect<Action>, Error> {
+        let index = &rt.index;
         let player = &event.player;
         let mut bytes = &event.payload[..];
         let version = &CURRENT_MC_VERSION;
@@ -186,16 +221,7 @@ impl<Action: Clone> ActiveScreen<Action> {
                             ) {
                                 return Ok(Effect::Click(action.clone(), event));
                             }
-                            let update = self.frame.scrolled_at(
-                                index,
-                                point,
-                                delta,
-                                (!self.frame.motion.reduced).then(crate::visual_time),
-                            )?;
-                            if let Some(next) = update.frame {
-                                self.commit(Arc::new(next), super::Update::Patch)?;
-                            }
-                            Effect::Scroll(update.actions)
+                            self.wheel(rt, page, point, delta)?
                         }
                     });
                 }
@@ -256,18 +282,7 @@ impl<Action: Clone> ActiveScreen<Action> {
                                     [0, delta]
                                 };
                                 self.controls.use_shift();
-                                let update = self.frame.scrolled_at(
-                                    index,
-                                    point,
-                                    motion,
-                                    (!self.frame.motion.reduced).then(crate::visual_time),
-                                )?;
-                                if update.frame.is_some() || !update.actions.is_empty() {
-                                    if let Some(next) = update.frame {
-                                        self.commit(Arc::new(next), super::Update::Patch)?;
-                                    }
-                                    return Ok(Effect::Scroll(update.actions));
-                                }
+                                return self.wheel(rt, page, point, motion);
                             }
                         }
                     }
@@ -326,7 +341,7 @@ impl Runtime {
             let PageState::Screen(screen) = &mut frame.state else {
                 return Err(Error::Expired);
             };
-            let effect = screen.receive(event, packet, &self.index)?;
+            let effect = screen.receive(event, packet, self, frame.id)?;
             if packet == play::CLIENT_TICK_END
                 && let Some(deadline) = screen.controls.prediction_deadline()
             {
@@ -334,21 +349,19 @@ impl Runtime {
             }
             Ok((frame.id, screen.revision, effect))
         })?;
-        let dispatch = |action, input| {
+        let dispatch = |input_event| {
             self.dispatch(Interaction {
                 player: Arc::downgrade(&event.player),
                 key: crate::Key::Page(id),
                 generation: revision.interaction,
-                input,
-                action,
+                event: input_event,
             })
         };
         match effect {
             Effect::Exit => self.close(&event.player, id),
-            Effect::Click(action, input) => dispatch(action, input),
-            Effect::Scroll(actions) => actions
-                .into_iter()
-                .try_for_each(|(action, scroll)| dispatch(action, Input::Scroll(scroll))),
+            Effect::Click(action, input) => {
+                dispatch(crate::InteractionEvent::Action { action, input })
+            }
             Effect::None => Ok(()),
         }
     }

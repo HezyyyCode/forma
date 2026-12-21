@@ -158,8 +158,7 @@ impl Client {
             })
             .collect();
         for id in panels {
-            if rt.panels.per_viewer(id) && rt.panels.viewer_locale(id, user).is_some() {
-                rt.panels.invalidate(id, user);
+            if rt.panels.invalidate_locale(id, user) {
                 lock(&self.pending_viewers).insert((id, user));
             }
         }

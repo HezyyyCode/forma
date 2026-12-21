@@ -44,16 +44,26 @@ impl<Route> Navigator<Route> {
         }));
     }
 
-    /// Open a route while retaining the previous route for back navigation.
+    /// Check whether the next push fits before committing an update that navigates.
     ///
     /// # Errors
     ///
     /// Returns [`EngineError::Unavailable`] if the depth would exceed 128.
-    pub fn push(&mut self, route: Route) -> Result<(), EngineError> {
-        let depth = self.0.as_ref().map_or(0, |frame| frame.depth + 1);
-        if depth > 128 {
+    pub fn check_push(&self) -> Result<(), EngineError> {
+        if self.0.as_ref().is_some_and(|frame| frame.depth >= 128) {
             return Err(EngineError::Unavailable("navigation depth"));
         }
+        Ok(())
+    }
+
+    /// Open a route while retaining the previous route for back navigation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same error as [`Self::check_push`] at the depth limit.
+    pub fn push(&mut self, route: Route) -> Result<(), EngineError> {
+        self.check_push()?;
+        let depth = self.0.as_ref().map_or(0, |frame| frame.depth + 1);
         self.0 = Some(Arc::new(Frame {
             route,
             parent: self.0.take(),
@@ -165,11 +175,17 @@ mod tests {
     #[test]
     fn depth_is_bounded_without_losing_the_current_route() {
         let mut navigation = Navigator::default();
-        navigation.open(0);
-        for index in 1..=128 {
+        for index in 0..=128 {
+            navigation.check_push().unwrap();
             navigation.push(index).unwrap();
         }
-        assert!(navigation.push(129).is_err());
+        let failure = navigation.check_push().unwrap_err();
         assert_eq!(navigation.current(), Some(&128));
+        assert_eq!(navigation.push(129).unwrap_err(), failure);
+        assert_eq!(navigation.current(), Some(&128));
+        navigation.pop();
+        navigation.check_push().unwrap();
+        navigation.push(129).unwrap();
+        assert_eq!(navigation.current(), Some(&129));
     }
 }

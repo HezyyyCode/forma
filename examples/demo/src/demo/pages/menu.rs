@@ -322,11 +322,11 @@ impl Ui {
                 (LocalePreference::Fixed(tag), LanguageChoice::Chinese) => tag == "zh-CN",
                 _ => false,
             };
-            let option = self.control(
+            let option = self.radio_option(
                 format!("language-{i}"),
                 caption,
                 Action::ChooseLanguage(choice),
-                selected(active),
+                active,
             );
             panel = panel.child(at(option, 24, 64 + i as i16 * 54, 248, 44));
         }
@@ -392,18 +392,7 @@ impl Ui {
                         272,
                         46,
                     ),
-                    at(
-                        self.switch(
-                            "motion",
-                            self.locale.text(msg::reduce_motion()),
-                            Action::Motion,
-                            demo.reduced_motion,
-                        ),
-                        26,
-                        244,
-                        272,
-                        46,
-                    ),
+                    at(self.motion_switch(demo), 26, 244, 272, 46),
                     at(
                         self.primary("done", self.locale.text(msg::done()), Action::Cancel),
                         26,

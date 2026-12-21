@@ -256,6 +256,18 @@ impl Rgba {
     pub const fn with_alpha(self, alpha: u8) -> Self {
         Self::rgba(self.0, alpha)
     }
+
+    /// Blend the RGB channels toward a color by a percentage, keeping this alpha.
+    #[must_use]
+    pub fn mix_rgb(self, color: u32, percent: u8) -> Self {
+        let weight = u32::from(percent.min(100));
+        let rgb = [0, 8, 16].into_iter().fold(0, |rgb, shift| {
+            let from = (self.0 >> shift) & 255;
+            let to = (color >> shift) & 255;
+            rgb | ((from * (100 - weight) + to * weight) / 100) << shift
+        });
+        Self::rgba(rgb, self.alpha())
+    }
 }
 
 /// Per-corner radii in logical pixels.

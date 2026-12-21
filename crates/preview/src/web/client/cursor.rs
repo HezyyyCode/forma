@@ -74,9 +74,7 @@ fn css(icon: Option<CursorIcon>) -> &'static str {
 struct Simulation {
     icon: CursorIcon,
     style: CursorStyle,
-    entry: usize,
-    mount: Option<u64>,
-    connection: Option<u64>,
+    window: forma_runtime::WindowId,
     round_trip: Option<Duration>,
 }
 
@@ -128,7 +126,10 @@ pub(super) fn CursorLayer(ui: Ui) -> impl IntoView {
                 let owner = hover.get().and_then(|h| h.owner);
                 // A moving hint may still cover the pointer after its previous
                 // geometry was retired without invalidating any bindings.
-                let retry = (s.world_hover != owner).then_some(s.visual_revision);
+                // A passive viewer must not clear a peer's hover or keep
+                // fighting it with its own stationary pointer.
+                let retry =
+                    (owner.is_some() && s.world_hover.is_none()).then_some(s.visual_revision);
                 (s.generation, owner, retry)
             })
         })
@@ -153,15 +154,13 @@ pub(super) fn CursorLayer(ui: Ui) -> impl IntoView {
             let frame = s.frame.as_ref()?;
             let predict = frame.allows_cursor_prediction
                 && hint.owner.is_none()
-                && !ui.pressed.get()
+                && ui.pressed.get().is_none()
                 && !s.reduced_motion
                 && !ui.motion.get();
             Some(Simulation {
                 icon: hint.icon?,
                 style: frame.cursor_style,
-                entry: s.entry,
-                mount: s.mount,
-                connection: s.connection,
+                window: s.window_id(),
                 round_trip: predict.then(|| Duration::from_millis(ui.cursor_rtt_ms.get().into())),
             })
         })

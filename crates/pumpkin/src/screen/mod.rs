@@ -3,6 +3,7 @@ pub(crate) mod compositor;
 use compositor::Compositor;
 mod controls;
 pub(crate) mod draw;
+mod effect;
 mod navigation;
 mod packets;
 pub(crate) use packets::wheel_delta;
@@ -55,6 +56,7 @@ pub(super) struct ActiveScreen<Action> {
     fade: Option<navigation::Fade>,
     compositor: Arc<Compositor>,
     exit_requested: bool,
+    post_effects: effect::ActiveEffects,
 }
 
 enum CursorFeedbackState {
@@ -64,6 +66,14 @@ enum CursorFeedbackState {
 }
 
 impl<Action> ActiveScreen<Action> {
+    pub(crate) fn set_post_effects(
+        &mut self,
+        player: &Player,
+        next: &forma_runtime::PostEffects,
+    ) -> Result<(), Error> {
+        self.post_effects.update(player, next)
+    }
+
     pub(crate) fn configure_controls(
         &mut self,
         enabled: bool,
@@ -79,9 +89,18 @@ impl<Action> ActiveScreen<Action> {
     pub(crate) fn published(
         &mut self,
         player: &Player,
-        session: &mut forma_runtime::Session,
+        session: &mut Arc<forma_runtime::Session>,
+        sample: forma_runtime::SessionSample,
         entering: bool,
     ) {
+        if !session.has_pending_requests()
+            && session.diagnostics().is_empty()
+            && !(entering && session.navigation().is_some())
+            && session.viewports().is_empty()
+            && self.frame.declared_scroll_regions().is_empty()
+        {
+            return;
+        }
         if entering && let Some(nav) = session.navigation() {
             self.controls.restore(&self.frame, nav);
             self.refresh_cursor_feedback(player);
@@ -91,11 +110,7 @@ impl<Action> ActiveScreen<Action> {
             .focus
             .and_then(|id| self.frame.target(id))
             .map(|h| h.area.key.as_str());
-        session.publish(
-            self.frame.declared_scroll_regions(),
-            session.sequence(),
-            key,
-        );
+        Arc::make_mut(session).publish(sample, self.frame.declared_scroll_regions(), key);
     }
     pub(crate) fn remember(&self, session: &mut forma_runtime::Session) {
         for (_, r) in self.frame.scroll_regions() {
@@ -140,6 +155,7 @@ impl<Action> ActiveScreen<Action> {
             camera: Camera::new(player, &compositor.ids)?,
             compositor,
             exit_requested: false,
+            post_effects: effect::ActiveEffects::default(),
         };
         screen.camera.attach(player)?;
         screen.compositor.foreground(
@@ -232,9 +248,10 @@ impl<Action> ActiveScreen<Action> {
         if let Some(player) = self.player.upgrade()
             && !player.client.closed()
         {
+            let effects = self.set_post_effects(&player, &Default::default());
             let detached = self.camera.detach(&player);
             let cleared = self.compositor.foreground(&player, None);
-            detached.and(cleared)?;
+            effects.and(detached).and(cleared)?;
         }
         self.player = Weak::new();
         Ok(())

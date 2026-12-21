@@ -10,7 +10,9 @@ Bind input to messages in the view. Handle each message in `update`, where you c
 | `.on_drag(f)` | A `DragEvent` with its phase, start, current position and control size |
 | `.on_drag_end(f)` | A completed drag with local start and end coordinates |
 
-`.on_press` and `.on_input` set the same primary binding. Secondary and drag bindings are independent. A secondary-only target ignores primary clicks. `Input::local()` returns the press position or current drag position when available. `Input::size()` returns the allocated control size for pointer events.
+`.on_press` and `.on_input` set the same primary binding. Secondary and drag bindings are independent. A secondary-only target ignores primary clicks. `Input::local()` returns the press position or current drag position when available. `Input::size()` returns the input area before visual transforms.
+
+For a slider, primary pointer coordinates use the measured track. Pressing the track sets an absolute value. Grabbing the thumb keeps its exact starting value in `thumb_value` and measures movement against the original travel, even after a redraw. Returning to the grab point restores that value. A change in range limits or direction ends the capture.
 
 A view can borrow labels. The host can retain its callbacks after that borrow ends, so capture owned values such as a row ID.
 
@@ -40,7 +42,7 @@ let resolved = strip.resolve(&Theme::dark())?;
 let primary = resolved.tree().action.and_then(|id| resolved.bindings().get(id));
 assert_eq!(primary.map(|b| b.dispatch(&Input::Confirm)), Some(Response::Message(Msg::Confirm)));
 assert_eq!(pick(&Input::Press {
-    local: [155, 10], size: [200, 32], button: MouseButton::Primary,
+    thumb_value: None, local: [155, 10], size: [200, 32], button: MouseButton::Primary,
     modifiers: Modifiers::default(),
 }), Msg::Pick(3));
 # Ok::<(), EngineError>(())
@@ -87,6 +89,8 @@ The screen cursor anticipates steady movement over empty space. Hover, clicks, d
 
 ## Run a command after updating
 
+A host validates the complete command batch before applying the model update. Commands run in order. A failed external operation stops the remaining commands and keeps the accepted model and earlier effects. For example, a failed save followed by `Back` leaves the editor open. If your UI needs to distinguish a pending save from a confirmed save, represent that explicitly in your model.
+
 Return `()` when an update only changes the model. Return `Effects<Msg>` when the host must also perform work. To request a server-specific operation, add a type for the external data. This editor requests a save before returning to the previous page.
 
 ```rust
@@ -97,16 +101,17 @@ enum Msg { Save }
 #[derive(Debug, PartialEq)]
 struct SaveTeam(String);
 
-fn update(name: &mut String, _: Msg) -> Effects<Msg, SaveTeam> {
+fn update(name: &mut Model<'_, String>, _: Msg, _: UpdateContext) -> Effects<Msg, SaveTeam> {
     Effects::none()
-        .then(Command::External(SaveTeam(name.clone())))
+        .then(Command::External(SaveTeam(name.read().clone())))
         .then(Command::Back)
 }
 
-let app = Program::new(|| String::from("North"), update)
+let app = Program::with_model(|| String::from("North"), update)
     .screen("edit", |_| button("Save").on_press(Msg::Save));
 let mut state = app.store();
 let commands = state.update(&app, Msg::Save);
+assert_eq!(state.revision(), 0);
 let source = app.surface("edit")?.id();
 commands.validate(&app, source)?;
 let mut iter = commands.into_iter();
@@ -119,7 +124,7 @@ assert!(invalid.validate(&app, source).is_err());
 # Ok::<(), EngineError>(())
 ```
 
-`Store::update` returns the batch to its caller. Use `Workbench::program_with` to record `SaveTeam` in a test and `ui.program_with` to perform it on Pumpkin. For an asynchronous save, wait for the result before displaying success.
+`Store::update` returns the batch to its caller. The save command owns a copy of the name. Reading it leaves the shared model and its revision intact. Use `Workbench::program_with` to record `SaveTeam` in a test and `ui.program_with` to perform it on Pumpkin. For an asynchronous save, wait for the result before displaying success.
 
 `Command::OpenPage` opens a screen, native dialog or native form. The host places HUDs and world panels. `Command::Back` returns to the previous page, or ends the mount if its history is empty. `Command::ClosePage` ends the mount and clears its history. The workbench displays **Closed** until you select another entry or reset.
 

@@ -73,8 +73,8 @@ impl FillValue {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct PaintPatch {
-    /// Fill replacement.
-    pub background: Option<FillValue>,
+    /// Replace the fill or mix a color into the current solid fill.
+    pub background: Option<BackgroundPatch>,
     /// Inherited label color.
     pub foreground: Option<ColorValue>,
     /// Outline replacement. A zero width removes it.
@@ -88,6 +88,32 @@ pub struct PaintPatch {
     /// Opacity multiplier.
     pub opacity: Option<u8>,
 }
+/// How a state affects the background sampled for the current frame.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BackgroundPatch {
+    /// Supply a fixed fill.
+    Replace(FillValue),
+    /// Blend toward a color, retaining the current fill's opacity.
+    Mix {
+        /// Target color.
+        color: ColorValue,
+        /// Contribution of the target color, capped at 100.
+        percent: u8,
+    },
+}
+
+impl BackgroundPatch {
+    fn resolve(self, theme: &Theme) -> Self {
+        match self {
+            Self::Replace(fill) => Self::Replace(FillValue::Paint(fill.resolve(theme))),
+            Self::Mix { color, percent } => Self::Mix {
+                color: ColorValue::Rgb(color.resolve(theme)),
+                percent,
+            },
+        }
+    }
+}
+
 /// Mutually exclusive ways to change image content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ImagePatch {
@@ -99,7 +125,15 @@ pub enum ImagePatch {
 impl PaintPatch {
     /// Override the background.
     pub fn background(mut self, bg: impl Into<FillValue>) -> Self {
-        self.background = Some(bg.into());
+        self.background = Some(BackgroundPatch::Replace(bg.into()));
+        self
+    }
+    /// Mix a color into the current solid background. Images and gradients are unchanged.
+    pub fn mix_background(mut self, color: impl Into<ColorValue>, percent: u8) -> Self {
+        self.background = Some(BackgroundPatch::Mix {
+            color: color.into(),
+            percent: percent.min(100),
+        });
         self
     }
     /// Override inherited text color.
@@ -148,7 +182,7 @@ impl PaintPatch {
     /// Apply only specified fields.
     pub fn merge(&mut self, later: &Self) {
         if later.background.is_some() {
-            self.background.clone_from(&later.background)
+            self.background.clone_from(&later.background);
         }
         match &later.image {
             Some(ImagePatch::Source(src)) => self.replace_source(src.clone()),
@@ -165,15 +199,24 @@ impl PaintPatch {
         let mut patch = self.clone();
         patch.foreground = patch.foreground.map(|c| ColorValue::Rgb(c.resolve(theme)));
         patch.tint = patch.tint.map(|c| ColorValue::Rgb(c.resolve(theme)));
-        patch.background = patch
-            .background
-            .map(|bg| FillValue::Paint(bg.resolve(theme)));
+        patch.background = patch.background.map(|bg| bg.resolve(theme));
         patch
     }
     /// Apply a resolved patch to a part, preserving explicitly colored runs.
     pub fn apply(&self, style: &mut Style, paint: &mut Option<Paint>, inherited: &[usize]) {
-        if let Some(FillValue::Paint(bg)) = &self.background {
-            style.appearance.background = Some(bg.clone())
+        match &self.background {
+            Some(BackgroundPatch::Replace(FillValue::Paint(bg))) => {
+                style.appearance.background = Some(bg.clone());
+            }
+            Some(BackgroundPatch::Mix {
+                color: ColorValue::Rgb(color),
+                percent,
+            }) => {
+                if let Some(Background::Solid(base)) = &mut style.appearance.background {
+                    *base = base.mix_rgb(*color, *percent);
+                }
+            }
+            _ => {}
         }
         if let Some(border) = self.border {
             style.appearance.border = (border.width > 0).then_some(border)
@@ -310,8 +353,16 @@ impl PartStyle {
             {
                 return None;
             }
-            if matches!(patch.background, Some(FillValue::Role(_)))
-                || matches!(patch.tint, Some(ColorValue::Role(_)))
+            if matches!(
+                patch.background,
+                Some(
+                    BackgroundPatch::Replace(FillValue::Role(_))
+                        | BackgroundPatch::Mix {
+                            color: ColorValue::Role(_),
+                            ..
+                        }
+                )
+            ) || matches!(patch.tint, Some(ColorValue::Role(_)))
             {
                 Some(Arc::new(patch.resolved(ctx.theme)))
             } else {
@@ -346,11 +397,10 @@ impl PartStyle {
     }
 }
 fn timing(ctx: &crate::Context<'_>, local: Option<crate::Motion>) -> crate::Motion {
-    if ctx.theme.motion.reduced {
-        crate::Motion::immediate()
-    } else {
-        local.unwrap_or(ctx.theme.motion.interaction)
-    }
+    ctx.theme
+        .motion
+        .resolve_motion(crate::MotionRole::Interaction, local)
+        .unwrap_or_else(crate::Motion::immediate)
 }
 impl<'a> crate::Context<'a> {
     /// Start an independent label scope owned by this control.
@@ -425,7 +475,9 @@ impl Skin {
     pub(crate) fn freeze_images(&mut self) {
         for patch in self.states.iter_mut().flatten() {
             let patch = Arc::make_mut(patch);
-            if let Some(FillValue::Paint(Background::Image(spec))) = &mut patch.background {
+            if let Some(BackgroundPatch::Replace(FillValue::Paint(Background::Image(spec)))) =
+                &mut patch.background
+            {
                 spec.reduce_motion();
             }
             match &mut patch.image {

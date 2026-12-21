@@ -81,6 +81,10 @@ where
                     if let Some(anchor) = &position.anchor {
                         next.restore_name(&anchor.key, anchor.offset);
                     }
+                } else if let Input::Scroll(scroll) = event {
+                    // Controlled rows have no local session position. A reversal
+                    // in the same batch starts from the previous proposal.
+                    next.scroll_to(scroll.offset[1]);
                 }
                 let focus = source.and_then(|path| {
                     rows.visible_keys().iter().find_map(|key| {

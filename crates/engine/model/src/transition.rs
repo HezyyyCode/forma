@@ -91,6 +91,13 @@ pub struct Motion {
     pub easing: Easing,
 }
 impl Motion {
+    // Four steps at the default screen cadence. Start promptly, cover most
+    // of the distance in the middle, then settle without overshooting.
+    pub(crate) const STATE: Self = Self {
+        duration_ms: 200,
+        easing: Easing::Bezier(Bezier([1. / 3., 0.1, 2. / 3., 1.])),
+    };
+
     /// Create a 150 millisecond ease-out transition.
     pub const fn new() -> Self {
         Self {

@@ -5,6 +5,28 @@ use forma_scene::{DrawOp, PaintKind, Projection, SceneNode};
 use std::{collections::BTreeMap, sync::Arc};
 
 impl RenderPlan {
+    pub(super) fn record_variants(
+        recorder: &mut RecipeRecorder<'_, '_>,
+        layer: usize,
+        batch: &[forma_scene::Primitive],
+        clip: forma_model::Rect,
+        key: &str,
+        s: &forma_scene::StatePaint,
+    ) -> Result<Vec<(Alternative, u8)>, EngineError> {
+        let mut variants = Vec::with_capacity(s.alternatives.len());
+        for (slot, (items, opacity)) in s.alternatives.iter().enumerate() {
+            if let Some(rgb) = tint_only(batch, items) {
+                variants.push((Alternative::Tint(rgb), *opacity));
+                continue;
+            }
+            let part = recorder
+                .alternative(|rec| Fragment::record(rec, layer, items, clip))
+                .map_err(|e| EngineError::Field(format!("{} state {}: {e}", key, slot + 1)))?;
+            variants.push((Alternative::Paint(Box::new(part)), *opacity));
+        }
+        Ok(variants)
+    }
+
     pub fn build(
         recorder: &mut RecipeRecorder<'_, '_>,
         projection: &mut Projection,
@@ -50,6 +72,7 @@ impl RenderPlan {
         let mut fragments = Vec::new();
         let mut states = super::states::States::default();
         let mut bindings = BTreeMap::new();
+        let mut surface = None;
         for group in spans.chunk_by(|left, right| {
             left.states.is_none()
                 && right.states.is_none()
@@ -96,12 +119,17 @@ impl RenderPlan {
                         can_move: false,
                         layer: Default::default(),
                         style: None,
+                        skin: None,
+                        has_content: true,
                         label: None,
                         anchor: None,
                     });
                     layer
                 }
-                PaintKind::Retained(layer) => layer,
+                PaintKind::Retained(layer) => {
+                    surface = Some((layer, span.node, fragments.len()));
+                    layer
+                }
                 PaintKind::Editable(layer) => {
                     recorder.prepare_editable(clip)?;
                     let key = &projection.layout.boxes[span.node].key;
@@ -110,6 +138,15 @@ impl RenderPlan {
                         Binding {
                             layer,
                             fragment: fragments.len(),
+                            surface: surface
+                                .take()
+                                .filter(|&(owner, node, _)| {
+                                    !flat
+                                        && owner == layer
+                                        && node == span.node
+                                        && can_repaint(&nodes[layer])
+                                })
+                                .map(|(_, _, index)| index),
                             clip,
                             semantic: None,
                         },
@@ -123,23 +160,7 @@ impl RenderPlan {
                 states.bind_tip(&motion.owner, key, motion, fragments.len(), batch, clip);
             }
             if let Some(s) = &span.states {
-                let mut variants = Vec::with_capacity(s.alternatives.len());
-                for (slot, (items, opacity)) in s.alternatives.iter().enumerate() {
-                    if let Some(rgb) = tint_only(batch, items) {
-                        variants.push((Alternative::Tint(rgb), *opacity));
-                        continue;
-                    }
-                    let part = recorder
-                        .alternative(|rec| Fragment::record(rec, layer, items, clip))
-                        .map_err(|e| {
-                            EngineError::Field(format!(
-                                "{} state {}: {e}",
-                                projection.layout.boxes[span.node].key,
-                                slot + 1
-                            ))
-                        })?;
-                    variants.push((Alternative::Paint(Box::new(part)), *opacity));
-                }
+                let variants = Self::record_variants(recorder, layer, batch, clip, key, s)?;
                 states.insert(s, key, fragments.len(), base.clone(), variants, clip);
             }
             fragments.push(base);
@@ -168,6 +189,34 @@ impl RenderPlan {
             modals: std::mem::take(&mut projection.modals).into(),
         })
     }
+}
+
+// Only pure surfaces can be recorded without measuring inline content or
+// preparing image resources. Check each independent state once at binding time.
+fn can_repaint(node: &SceneNode) -> bool {
+    use forma_model::{Background, BackgroundPatch, FillValue};
+    !node.has_content
+        && node.skin.as_ref().is_none_or(|skin| {
+            [1, 2, 4].into_iter().all(|mask| {
+                let patch = skin.patch(mask);
+                patch.image.is_none()
+                    && patch.shadow.is_none()
+                    && match patch.background {
+                        None
+                        | Some(
+                            BackgroundPatch::Mix { .. }
+                            | BackgroundPatch::Replace(FillValue::Paint(Background::Solid(_))),
+                        ) => true,
+                        Some(BackgroundPatch::Replace(FillValue::Paint(Background::Image(
+                            image,
+                        )))) => image
+                            .source()
+                            .pixels()
+                            .is_some_and(|p| p.animation().is_none()),
+                        _ => false,
+                    }
+            })
+        })
 }
 
 // Opaque rectangles use identical carrier geometry at every RGB value. Store

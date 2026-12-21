@@ -32,12 +32,38 @@ impl Ui {
     }
 
     pub(super) fn switch(&self, key: &str, label: &str, action: Action, on: bool) -> Widget {
+        self.switch_control(key, label, action, on, true)
+    }
+    fn switch_control(
+        &self,
+        key: &str,
+        label: &str,
+        action: Action,
+        on: bool,
+        enabled: bool,
+    ) -> Widget {
         self.component(
             forma::widgets::switch(label.to_owned(), on, move |_| action)
                 .key(key)
+                .enabled(enabled)
                 .customize::<forma::theme::SwitchStyle>(|s| s.track_size = Some([44, 24])),
         )
         .map_actions(|_| action)
+    }
+
+    pub(super) fn motion_switch(&self, demo: &Demo) -> Widget {
+        let label = if demo.host_reduced_motion {
+            msg::motion_locked()
+        } else {
+            msg::reduce_motion()
+        };
+        self.switch_control(
+            "motion",
+            self.locale.text(label),
+            Action::Motion,
+            demo.reduced_motion(),
+            !demo.host_reduced_motion,
+        )
     }
 
     pub(super) fn showcase(&self, demo: &Demo) -> Widget {
@@ -170,18 +196,7 @@ impl Ui {
                 272,
                 40,
             ))
-            .child(at(
-                self.switch(
-                    "motion",
-                    self.locale.text(msg::reduce_motion()),
-                    Action::Motion,
-                    demo.reduced_motion,
-                ),
-                20,
-                88,
-                272,
-                40,
-            ))
+            .child(at(self.motion_switch(demo), 20, 88, 272, 40))
             .child(at(
                 self.button(
                     "guild-form",
@@ -237,7 +252,7 @@ impl Ui {
             ));
         if demo.overlay == Overlay::Popover {
             let presets = [0, 5, 10].into_iter().map(|value| {
-                self.choice(
+                self.radio_option(
                     format!("preset-{value}"),
                     format!("{}%", value * 10),
                     Action::Set(1, value),

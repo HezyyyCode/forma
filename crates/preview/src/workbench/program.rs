@@ -17,20 +17,35 @@ impl Snapshot {
     fn theme<S: 'static, M: 'static, E: 'static>(
         &self,
         program: &Program<S, M, E>,
-        surface: &forma_runtime::Surface<S, M>,
+        index: usize,
         model: &S,
     ) -> forma_model::Theme {
-        if let Some(sample) = &self.sample_theme {
-            return sample.clone();
+        let resolve = || {
+            let surface = &program.surfaces()[index];
+            let fallback = forma_model::ThemePreferences::default();
+            let prefs = if let Some(sample) = &self.sample_preferences {
+                sample
+            } else if program.uses_viewer_theme(surface) {
+                self.preferences
+                    .get_or_init(|| program.preferences(surface, model, Some(self.viewer)))
+            } else {
+                &fallback
+            };
+            program.surface_theme(
+                surface,
+                prefs,
+                forma_model::Accessibility {
+                    reduced_motion: self.environment.reduced_motion,
+                    ..Default::default()
+                },
+            )
+        };
+        let (cached, theme) = self.resolved.get_or_init(|| (index, resolve()));
+        if *cached == index {
+            theme.clone()
+        } else {
+            resolve()
         }
-        if !program.uses_viewer_theme(surface) {
-            return program.appearance().clone();
-        }
-        self.viewer_theme
-            .get_or_init(|| {
-                program.resolve_theme(&program.preferences(surface, model, Some(self.viewer)))
-            })
-            .clone()
     }
 }
 
@@ -45,7 +60,7 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> Mount<S, M
     fn resolve(&self, snapshot: &Snapshot) -> Result<Node<Binding<M>>, EngineError> {
         let state = read::<S>(snapshot)?;
         let surface = &self.program.surfaces()[self.index];
-        let theme = snapshot.theme(&self.program, surface, state.model());
+        let theme = snapshot.theme(&self.program, self.index, state.model());
         let node = surface.compose_localized(
             state.model(),
             &theme,
@@ -62,21 +77,57 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> Mount<S, M
     }
 
     fn update(self: &Arc<Self>, ctx: &mut ActionContext, message: M) -> Result<(), String> {
-        let mut state = read::<S>(&ctx.state).map_err(|e| e.to_string())?.clone();
-        let effects = state.update_with(
-            &self.program,
-            message,
-            forma_runtime::UpdateContext::Mounted {
-                viewer: ctx.state.viewer,
-                surface: self.program.surfaces()[self.index].id().clone(),
-                session: ctx.state.session.id(),
-                mount: ctx.state.mount,
-                source: ctx.input().into(),
-            },
-        );
-        effects
-            .validate(&self.program, self.program.surfaces()[self.index].id())
+        let forma_runtime::StagedUpdate { store, effects } = read::<S>(&ctx.state)
+            .map_err(|e| e.to_string())?
+            .stage(
+                &self.program,
+                message,
+                forma_runtime::UpdateContext::Mounted {
+                    viewer: ctx.state.viewer,
+                    surface: self.program.surfaces()[self.index].id().clone(),
+                    session: ctx.state.session.id(),
+                    mount: ctx.state.mount,
+                    source: ctx.input().into(),
+                },
+            )
             .map_err(|e| e.to_string())?;
+        // A failed host precondition must reject the entire update, including
+        // external commands ordered before the invalid timer or destination.
+        for command in effects.as_slice() {
+            match command {
+                Command::OpenPage(_) => {
+                    ctx.push_check.as_ref().map_err(ToString::to_string)?;
+                }
+                Command::After(delay, _) if ctx.elapsed.checked_add(*delay).is_none() => {
+                    return Err("deadline exceeds clock range".into());
+                }
+                _ => {}
+            }
+        }
+        if let Some(state) = store {
+            ctx.state.set_store(Arc::new(state));
+        }
+        if let Some(batch) = &mut ctx.batch {
+            ctx.navigating = effects.navigates();
+            let mount = Arc::clone(self);
+            let input = ctx.input.clone();
+            batch.push(Box::new(move |ctx| {
+                ctx.input = input;
+                mount.execute(ctx, effects)
+            }));
+        } else if let Err(error) = self.execute(ctx, effects) {
+            // Validation has succeeded. The accepted store and delivered prefix
+            // survive a host failure, and publication never replays this batch.
+            ctx.status(error);
+        }
+        Ok(())
+    }
+
+    fn execute(
+        self: &Arc<Self>,
+        ctx: &mut ActionContext,
+        effects: forma_runtime::Effects<M, E>,
+    ) -> Result<(), String> {
         for command in effects {
             match command {
                 Command::SetLocale(pref) => ctx.state.preference = pref,
@@ -98,10 +149,17 @@ impl<S: Clone + Send + Sync + 'static, M: Send + 'static, E: 'static> Mount<S, M
                     ctx.scheduled
                         .push((delay, Box::new(move |ctx| mount.update(ctx, msg))));
                 }
-                Command::External(effect) => (self.external)(ctx, effect)?,
+                Command::External(effect) => {
+                    if let Err(error) = (self.external)(ctx, effect) {
+                        ctx.navigation = None;
+                        return Err(error);
+                    }
+                    if ctx.navigation.is_some() {
+                        break;
+                    }
+                }
             }
         }
-        ctx.state.set_store(Arc::new(state));
         Ok(())
     }
 
@@ -219,42 +277,52 @@ impl Workbench {
         let program = Arc::new(program);
         let mut workbench = Self::new(title).players(2);
         workbench.registry_mut().catalog = program.catalog();
-        let appearance = Arc::clone(&program);
-        workbench.registry_mut().appearance = Some(Arc::new(move |snapshot, index| {
-            let state = read::<S>(snapshot).ok()?;
-            let surface = appearance.surfaces().get(index)?;
-            Some(snapshot.theme(&appearance, surface, state.model()))
-        }));
-        for (id, theme) in std::iter::once(("default", program.appearance())).chain(
+        workbench.registry_mut().post_resources = program
+            .surfaces()
+            .iter()
+            .flat_map(|s| s.post_resources())
+            .cloned()
+            .collect();
+        let viewer_themes = program
+            .surfaces()
+            .iter()
+            .any(|s| program.uses_viewer_theme(s));
+        for (preset, theme) in std::iter::once((None, program.appearance())).chain(
             program
                 .theme_presets()
                 .iter()
-                .map(|(id, t)| (id.0.as_ref(), t)),
+                .map(|(id, t)| (Some(id.clone()), t)),
         ) {
-            if !program.theme_presets().is_empty()
-                || program
-                    .surfaces()
-                    .iter()
-                    .any(|s| program.uses_viewer_theme(s))
-            {
-                for (suffix, high_contrast, reduced_motion) in [
-                    ("", false, false),
-                    ("/contrast", true, false),
-                    ("/reduced", false, true),
-                    ("/contrast/reduced", true, true),
-                ] {
-                    workbench.registry_mut().theme_samples.push((
-                        format!("{id}{suffix}"),
-                        theme.clone().accessible(&forma_model::Accessibility {
+            if !viewer_themes && preset.is_none() {
+                continue;
+            }
+            let id = preset.as_ref().map_or("default", |id| id.0.as_ref());
+            let base = theme.accessibility();
+            for (suffix, high_contrast, reduced_motion) in [
+                ("", false, false),
+                ("/contrast", true, false),
+                ("/reduced", false, true),
+                ("/contrast/reduced", true, true),
+            ] {
+                if (high_contrast && (!viewer_themes || base.high_contrast))
+                    || (reduced_motion && base.reduced_motion)
+                {
+                    continue;
+                }
+                workbench.registry_mut().theme_samples.push((
+                    format!("{id}{suffix}"),
+                    forma_model::ThemePreferences {
+                        preset: preset.clone(),
+                        accessibility: forma_model::Accessibility {
                             high_contrast,
                             reduced_motion,
-                        }),
-                    ));
-                }
+                        },
+                        ..Default::default()
+                    },
+                ));
             }
         }
-        workbench.state = Snapshot::new(program.store());
-        workbench.initial = workbench.state.clone();
+        workbench.initial = Snapshot::new(program.store());
         workbench.registry_mut().samples = program
             .samples()
             .iter()
@@ -280,9 +348,6 @@ impl Workbench {
             );
         }
         for (index, surface) in program.surfaces().iter().enumerate() {
-            if surface.is_personal() || program.uses_viewer_theme(surface) {
-                workbench.registry_mut().personal.insert(index);
-            }
             let mount = Arc::new(Mount {
                 program: Arc::clone(&program),
                 external: Arc::clone(&external),
@@ -292,15 +357,39 @@ impl Workbench {
             {
                 Arc::make_mut(&mut workbench.shared_panels).insert(index);
             }
-            if let SurfaceKind::WorldPanel(options) = surface.kind() {
-                workbench
-                    .registry_mut()
-                    .policies
-                    .insert(index, options.motion_policy());
-            }
             let (group, kind) = mount.entry(surface.kind());
             let id = surface.id().as_str();
             workbench = workbench.push_entry(id, id, group, kind);
+            let entry = &mut workbench.registry_mut().entries[index];
+            entry.personal = surface.is_personal() || program.uses_viewer_theme(surface);
+            if let SurfaceKind::WorldPanel(options) = surface.kind() {
+                entry.world_motion = options.motion_policy();
+            }
+            if surface.has_post_effects() {
+                let effects = Arc::clone(&program);
+                entry.post_effects = Some(Arc::new(move |snapshot| {
+                    let surface = &effects.surfaces()[index];
+                    let Ok(store) = read::<S>(snapshot) else {
+                        return Default::default();
+                    };
+                    let theme = snapshot.theme(&effects, index, store.model());
+                    let fallback = forma_model::ThemePreferences::default();
+                    surface.post_effects(
+                        store.model(),
+                        forma_runtime::ScreenContext {
+                            viewer: snapshot.viewer,
+                            preferences: snapshot.preferences.get().unwrap_or(&fallback),
+                            accessibility: theme.accessibility(),
+                        },
+                    )
+                }));
+            }
+            let appearance = Arc::clone(&program);
+            entry.appearance = Some(Arc::new(move |snapshot| {
+                let state = read::<S>(snapshot).ok()?;
+
+                Some(snapshot.theme(&appearance, index, state.model()))
+            }));
         }
         Ok(workbench)
     }

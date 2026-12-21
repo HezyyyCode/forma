@@ -102,9 +102,9 @@ impl Frame {
         let mut view = source.indexed.clone();
         // Host preferences can be stricter than the declaration's theme. Apply
         // them once per cached drawing, including viewer-only skins and tips.
-        if matches!(config, Config::Screen(motion, ..) if motion.reduced)
-            || matches!(config, Config::WorldPanel { reduced: true, .. })
-        {
+        let reduced = matches!(config, Config::Screen(motion, ..) if motion.reduced)
+            || matches!(config, Config::WorldPanel { reduced: true, .. });
+        if reduced && !source.presentation.is_some_and(|p| p.motion.reduced) {
             view.tree_mut().reduce_motion();
         }
         Ok(match config {

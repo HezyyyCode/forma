@@ -231,6 +231,9 @@ fn semantic(node: &Node) -> impl IntoView + use<> {
             flags.push(text.to_owned());
         }
     }
+    if let Some(range) = node.range {
+        flags.push(format!("{} ({}–{})", range.value, range.min, range.max));
+    }
     let action = node.target.as_ref().map(|t| {
         for (flag, text) in [
             (t.focusable, "Focusable"),
@@ -333,7 +336,7 @@ pub(super) fn Inspector(ui: Ui, layers: Memo<Vec<Layer>>) -> impl IntoView {
                 <div id="budgets">{move || ui.snapshot.with(|s| s.frame.as_ref().map(budgets))}</div>
                 <div id="downloads">{move || downloads.get().into_iter().map(|item| {
                     let label = item.label.clone();
-                    view! { <button on:click=move |_| ui.send(Command::Download(item.clone()))>{label}</button> }
+                    view! { <button on:click=move |_| ui.send(Command::Download(item.clone(), ui.snapshot.with_untracked(|s| s.visual_revision)))>{label}</button> }
                 }).collect_view()}</div>
             </section>
             <Display ui=ui/>
@@ -349,13 +352,13 @@ fn Display(ui: Ui) -> impl IntoView {
             .unwrap_or_else(|| "auto".into()),
     );
     let contrast = RwSignal::new(preference("contrast").as_deref() == Some("1"));
-    let carriers = RwSignal::new(false);
     Effect::new(move |_| {
         if let Some(root) = document().document_element() {
             let _ = root.set_attribute("data-scheme", &scheme.get());
             let _ = root
                 .class_list()
                 .toggle_with_force("contrast", contrast.get());
+            ui.palette_revision.update(|n| *n = n.wrapping_add(1));
         }
     });
     let toggle = move |id: &'static str, label: &'static str, signal: RwSignal<bool>| {
@@ -367,8 +370,7 @@ fn Display(ui: Ui) -> impl IntoView {
             }
             match id {
                 "motion" => ui.input(Request::Motion { reduced: checked }),
-                "cutoff" => ui.input(Request::WorldAlpha { enabled: checked }),
-                "carriers" => ui.input(Request::CarrierGrid { enabled: checked }),
+                "cutoff" | "carriers" => ui.send(Command::Repaint),
                 _ => {}
             }
         };
@@ -384,7 +386,7 @@ fn Display(ui: Ui) -> impl IntoView {
             <h2>"Display"</h2>
             <Show when=move ||ui.snapshot.with(|s|s.locales.len()>1)>
                 <label for="client-locale">"Client language"</label>
-                <select id="client-locale" disabled=move ||ui.snapshot.with(|s|s.form.is_some())
+                <select id="client-locale"
                     prop:value=move ||ui.snapshot.with(|s|s.client_locale.clone())
                     on:change=move |ev|ui.input(Request::Locale{tag:event_target_value(&ev)})>
                     {move ||ui.snapshot.with(|s|s.locales.iter().cloned().map(|tag|view!{<option value=tag>{tag.clone()}</option>}).collect_view())}
@@ -428,7 +430,7 @@ fn Display(ui: Ui) -> impl IntoView {
             {toggle("damage", "Show damaged regions", ui.damage)}
             {toggle("focus-ring", "Show logical focus", ui.focus_ring)}
             {toggle("regions", "Show hit regions", ui.regions)}
-            {toggle("carriers", "Show carrier cells", carriers)}
+            {toggle("carriers", "Show carrier cells", ui.carriers)}
             {toggle("cutoff", "MC alpha < 0.1 cutoff", ui.cutoff)}
         </section>
     }

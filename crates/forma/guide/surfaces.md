@@ -31,11 +31,13 @@ pub enum Msg {
     AddPoint,
 }
 
-fn update(points: &mut u8, msg: Msg) -> Effects<Msg> {
+fn update(points: &mut Model<'_, u8>, msg: Msg, _: UpdateContext) -> Effects<Msg> {
     match msg {
         Msg::Edit => Command::OpenPage("match".into()).into(),
         Msg::AddPoint => {
-            *points = points.saturating_add(1).min(99);
+            if *points.read() < 99 {
+                *points.write() += 1;
+            }
             Effects::none()
         }
     }
@@ -47,7 +49,7 @@ fn score(points: &u8) -> Visual<'_> {
 
 pub fn program() -> Program<u8, Msg> {
     let board = WorldPanelOptions::interactive(Profile::new(180, 96), ScrollScope::PerViewer);
-    Program::new(|| 0, update)
+    Program::with_model(|| 0, update)
         .screen("match", |points| {
             column([
                 score(points).into_view(),
@@ -70,15 +72,17 @@ fn main() -> Result<(), EngineError> {
     commands.validate(&app, app.surface("board")?.id())?;
     assert_eq!(commands.into_iter().next(), Some(Command::OpenPage("match".into())));
     assert_eq!(*game.model(), 0);
+    assert_eq!(game.revision(), 0);
 
     let _ = game.update(&app, Msg::AddPoint);
     assert_eq!(*game.model(), 1);
+    assert_eq!(game.revision(), 1);
     assert_eq!(*other_game.model(), 0);
     Ok(())
 }
 ```
 
-The `main` function tests two decisions directly. `Edit` requests navigation while leaving the score unchanged. `AddPoint` updates just one store. A direct `Store::update` returns commands to its caller. In a running app the host validates and executes them.
+The `main` function tests two decisions directly. `Edit` requests navigation without waking other players. `AddPoint` requests a write only while the score is below 99. A direct `Store::update` returns commands to its caller. In a running app the host stages and validates the whole batch before publishing a new score.
 
 ### Try the same program in the workbench
 

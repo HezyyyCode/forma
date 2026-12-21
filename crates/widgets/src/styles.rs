@@ -129,9 +129,7 @@ impl ButtonStyle {
         style.justify = Align::Center;
         style.appearance.corners =
             Corners::uniform(self.radius.unwrap_or(theme.decoration.radii[1]));
-        style.padding = self
-            .padding
-            .unwrap_or_else(|| Insets::xy(theme.metrics.spaces[3], theme.metrics.control));
+        style.padding = self.padding.unwrap_or(theme.metrics.control_padding);
         style.constraints.min_height =
             theme.metrics.heights[self.size.unwrap_or_default() as usize];
         style.typography = theme.typography(forma_model::TextStyle::Label);
@@ -141,8 +139,8 @@ impl ButtonStyle {
 
 pub(crate) fn interactive_part(
     ctx: &forma_model::Context<'_>,
-    base: u32,
     overrides: &PartStyle,
+    fallback_fill: Option<Color>,
 ) -> PartStyle {
     // A custom surface owns its paints. An implicit solid fill would hide
     // images or gradients underneath a tint, border or opacity change.
@@ -155,28 +153,30 @@ pub(crate) fn interactive_part(
     {
         return overrides.clone();
     }
-    let theme = ctx.theme;
-    let base = match ctx.background_override {
-        Some(forma_model::Background::Solid(c)) if c.alpha() == 255 => c.rgb_bits(),
+    let fallback_fill = match ctx.background_override {
+        Some(forma_model::Background::Solid(c)) if c.alpha() == 255 => None,
         Some(_) => return overrides.clone(),
-        None => base,
+        None => fallback_fill,
     };
-    let mix = |weight: u32, role| {
-        let target = theme.color(role);
-        [0, 8, 16].into_iter().fold(0u32, |rgb, n| {
-            rgb | ((((base >> n) & 255) * (100 - weight) + ((target >> n) & 255) * weight) / 100)
-                << n
-        })
+    // A retained fill can be mid-transition when the pointer arrives.
+    // Text and outlined buttons have no fill to sample at rest.
+    let mix = |weight, role| {
+        let color = ctx.theme.color(role);
+        let patch = PaintPatch::default();
+        match fallback_fill {
+            Some(base) => patch.background(ctx.theme.rgba(base, 255).mix_rgb(color, weight)),
+            None => patch.mix_background(color, weight),
+        }
     };
     let mut part = overrides.clone();
     if part.hovered.is_none() {
-        part = part.hovered(PaintPatch::default().background(mix(10, Color::Text)));
+        part = part.hovered(mix(10, Color::Text));
     }
     if part.pressed.is_none() {
-        part = part.pressed(PaintPatch::default().background(mix(20, Color::Text)));
+        part = part.pressed(mix(20, Color::Text));
     }
     if ctx.capabilities.keyboard && part.focused.is_none() {
-        part = part.focused(PaintPatch::default().background(mix(18, Color::Focus)));
+        part = part.focused(mix(18, Color::Focus));
     }
     part
 }
@@ -211,23 +211,31 @@ impl LabelStyle {
 /// Sliding toggle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SwitchStyle {
-    /// Rail.
+    /// Track.
     pub track: PartStyle,
-    /// Sliding knob.
+    /// Sliding thumb.
     pub thumb: PartStyle,
     /// Caption.
     pub label: LabelStyle,
     /// Place the caption before the indicator in the row.
     pub label_first: bool,
-    /// Rail width and height.
+    /// Track width and height.
     pub track_size: Option<[u16; 2]>,
+    /// Thumb width and height within the inset track.
+    pub thumb_size: Option<[u16; 2]>,
+    /// Space reserved on each side of the thumb.
+    pub inset: Option<u16>,
+    /// Track corner radius.
+    pub track_radius: Option<u16>,
+    /// Thumb corner radius.
+    pub thumb_radius: Option<u16>,
 }
 impl SwitchStyle {
     /// Set the track width and height of a [`switch`](crate::switch) in logical pixels.
     ///
     /// The default track measures 30 × 16. The switch raises the height to at
-    /// least 5 and the width to at least the resulting height. The thumb moves
-    /// by the difference between these dimensions. The caption takes additional
+    /// least 5 and the width to at least the resulting height. The thumb traverses
+    /// the available width between the insets. The caption takes additional
     /// space in the same row.
     ///
     /// # Examples
@@ -252,31 +260,44 @@ impl SwitchStyle {
 pub struct CheckboxStyle {
     /// Square.
     pub indicator: PartStyle,
-    /// Checked mark.
+    /// Scalable check mark. Use `PaintPatch::tint` to recolor it or
+    /// `PaintPatch::image` to replace its artwork.
     pub mark: PartStyle,
     /// Caption.
     pub label: LabelStyle,
     /// Place the caption before the indicator in the row.
     pub label_first: bool,
+    /// Corner radius.
+    pub radius: Option<u16>,
+    /// Edge length of the centered mark.
+    pub mark_size: Option<u16>,
     /// Square size.
     pub size: Option<u16>,
 }
 /// Pointer slider.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SliderStyle {
-    /// Rail.
+    /// Track.
     pub track: PartStyle,
     /// Progress.
     pub fill: PartStyle,
     /// Optional thumb.
     pub thumb: Option<PartStyle>,
+    /// Thumb dimensions independent of the track.
+    pub thumb_size: Option<[u16; 2]>,
+    /// Thumb corner radius.
+    pub thumb_radius: Option<u16>,
+    /// Radius of the track and progress fill.
+    pub track_radius: Option<u16>,
+    /// Height of the pointer target, including the thumb.
+    pub hit_height: Option<u16>,
     /// Track height.
     pub height: Option<u16>,
 }
 /// Linear progress.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProgressBarStyle {
-    /// Rail.
+    /// Track.
     pub track: PartStyle,
     /// Progress.
     pub fill: PartStyle,
@@ -296,7 +317,7 @@ pub struct ProgressRingStyle {
 /// Linked scrollbar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScrollBarStyle {
-    /// Rail.
+    /// Track.
     pub track: PartStyle,
     /// Scroll indicator.
     pub thumb: PartStyle,
@@ -408,4 +429,70 @@ impl Default for ModalStyle {
             scrim: Some(Scrim::default()),
         }
     }
+}
+
+/// Geometry and paint for one selectable row or segment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChoiceItemStyle {
+    /// Paint shared by all items, including their labels.
+    pub body: PartStyle,
+    /// Overrides applied after the common paint for the selected item.
+    pub selected: PartStyle,
+    /// Content insets.
+    pub padding: Option<Insets>,
+    /// Minimum height class.
+    pub size: Option<ControlSize>,
+    /// Item corner radius.
+    pub radius: Option<u16>,
+}
+
+macro_rules! strip_styles {
+    ($($name:ident),*) => {$(
+        #[doc = concat!("Independent track, indicator and item paint for ", stringify!($name), ".")]
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct $name {
+            /// Passive strip background.
+            pub track: PaintPatch,
+            /// Passive selection surface behind the active item.
+            pub indicator: PaintPatch,
+            /// Paint and geometry for the choices.
+            pub item: ChoiceItemStyle,
+            /// Space between choices.
+            pub gap: Option<u16>,
+            /// Space around the row.
+            pub inset: Option<u16>,
+            /// Outer corner radius.
+            pub radius: Option<u16>,
+        }
+    )*}
+}
+strip_styles!(TabsStyle, SegmentedControlStyle);
+
+/// Vertical single-selection list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RadioGroupStyle {
+    /// Paint and geometry for each choice.
+    pub item: ChoiceItemStyle,
+    /// Space between choices.
+    pub gap: Option<u16>,
+}
+
+/// Menu container independent of card and panel styles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuStyle {
+    /// Container paint.
+    pub body: PartStyle,
+    /// Inner spacing.
+    pub padding: Option<Insets>,
+    /// Space between actions.
+    pub gap: Option<u16>,
+    /// Outer corners.
+    pub radius: Option<u16>,
+}
+
+/// One menu command. Its content can be any composed view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuItemStyle {
+    /// Command paint and geometry.
+    pub item: ChoiceItemStyle,
 }

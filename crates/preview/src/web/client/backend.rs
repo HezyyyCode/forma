@@ -1,25 +1,55 @@
 //! The event loop owns one backend. Live frames come from HTTP, exported
 //! workbenches call the linked project directly, without a JS session proxy.
-use super::data::{Frame, Info, Snapshot};
-use crate::{PreviewApp, PreviewDownload, PreviewSession, protocol::Request};
+use super::data::{Info, Snapshot};
+use crate::{
+    PreviewApp, PreviewDownload, PreviewRasterOptions, PreviewSession, PreviewViewport,
+    protocol::InputRequest,
+};
 use forma_model::Rect;
 use forma_render::Damage;
 use leptos::prelude::*;
 use wasm_bindgen::{Clamped, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlAnchorElement, HtmlCanvasElement, ImageData};
 
+pub(super) struct Initial {
+    pub entry: Option<usize>,
+    pub reduced: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Display {
+    pub viewport: PreviewViewport,
+    pub options: PreviewRasterOptions,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Error {
+    #[error("The preview changed. Refreshing the frame.")]
+    Conflict,
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 pub(super) trait Backend: 'static {
     const LIVE: bool;
+    fn client(&self) -> u64;
     async fn info(&self) -> Result<Info, String>;
-    async fn render(&mut self) -> Result<String, String>;
-    async fn input(&mut self, request: Request) -> Result<String, String>;
+    async fn render(&mut self, initial: Option<Initial>) -> Result<String, String>;
+    async fn input(&mut self, input: InputRequest, elapsed: u32) -> Result<Option<String>, Error>;
     async fn pixels(
         &mut self,
         area: Rect,
         density: u32,
-        viewport: crate::PreviewViewport,
-    ) -> Result<ImageData, String>;
-    async fn export(&self, id: &str) -> Result<ImageData, String>;
+        display: Display,
+        visual_revision: u64,
+    ) -> Result<ImageData, Error>;
+    async fn export(&self, id: &str, snapshot: &Snapshot) -> Result<ImageData, Error>;
 }
 
 pub(super) struct Offline<A: PreviewApp> {
@@ -29,45 +59,76 @@ pub(super) struct Offline<A: PreviewApp> {
 
 impl<A: PreviewApp> Backend for Offline<A> {
     const LIVE: bool = false;
+    fn client(&self) -> u64 {
+        0
+    }
 
     async fn info(&self) -> Result<Info, String> {
         Ok(self.session.describe())
     }
-    async fn render(&mut self) -> Result<String, String> {
+    async fn render(&mut self, initial: Option<Initial>) -> Result<String, String> {
+        if let Some(initial) = initial {
+            if let Some(index) = initial.entry {
+                self.session.open(index)?;
+            }
+            self.session.reduce_motion(initial.reduced);
+        }
         self.session.render()
     }
-    async fn input(&mut self, request: Request) -> Result<String, String> {
-        self.session.apply_request(request)
+    async fn input(&mut self, input: InputRequest, elapsed: u32) -> Result<Option<String>, Error> {
+        let sampled = self.session.sample_input_time(elapsed)?;
+        let frame = self
+            .session
+            .apply_request(input)
+            .map_err(|error| match error {
+                crate::RequestError::Conflict => Error::Conflict,
+                error => Error::Failed(error.to_string()),
+            })?;
+        Ok(frame.or(sampled))
     }
 
     async fn pixels(
         &mut self,
         area: Rect,
         density: u32,
-        viewport: crate::PreviewViewport,
-    ) -> Result<ImageData, String> {
+        display: Display,
+        _visual_revision: u64,
+    ) -> Result<ImageData, Error> {
         let w = area.width as u32 * density;
         let h = area.height as u32 * density;
         let size = w
             .checked_mul(h)
             .and_then(|n| n.checked_mul(4))
-            .ok_or("invalid region")?;
+            .ok_or_else(|| Error::Failed("invalid region".into()))?;
         self.buffer.resize(size as usize, 0);
-        self.session
-            .viewport_pixels_into(area, &mut self.buffer, viewport)?;
+        self.session.viewport_pixels_into(
+            area,
+            &mut self.buffer,
+            display.viewport,
+            display.options,
+        )?;
         ImageData::new_with_u8_clamped_array_and_sh(Clamped(&self.buffer), w, h)
-            .map_err(|e| js_error(&e))
+            .map_err(|e| Error::Failed(js_error(&e)))
     }
 
-    async fn export(&self, id: &str) -> Result<ImageData, String> {
-        let (w, h, bytes) = self.session.export_rgba(id)?.ok_or("export unavailable")?;
+    async fn export(&self, id: &str, snapshot: &Snapshot) -> Result<ImageData, Error> {
+        let (w, h, bytes) = self
+            .session
+            .export_rgba(id, snapshot.window_id(), snapshot.visual_revision)?
+            .ok_or_else(|| Error::Failed("export unavailable".into()))?;
         ImageData::new_with_u8_clamped_array_and_sh(Clamped(&bytes), w.into(), h.into())
-            .map_err(|e| js_error(&e))
+            .map_err(|e| Error::Failed(js_error(&e)))
     }
 }
 
-fn js_error(error: &JsValue) -> String {
-    format!("{error:?}")
+pub(super) fn js_error(error: &JsValue) -> String {
+    // Debug formatting includes the stack. Offline frames can contain the
+    // entire embedded WASM data URL, making the retry UI unusable.
+    error
+        .dyn_ref::<web_sys::js_sys::Error>()
+        .map(|error| String::from(error.message()))
+        .or_else(|| error.as_string())
+        .unwrap_or_else(|| "Browser operation failed".into())
 }
 
 #[cfg(feature = "server")]
@@ -81,65 +142,97 @@ mod http {
     use js_sys::Uint8ClampedArray;
     use wasm_bindgen_futures::JsFuture;
 
-    pub(in super::super) struct Live;
+    pub(in super::super) struct Live(u64);
 
-    async fn checked(response: Result<Response, gloo_net::Error>) -> Result<Response, String> {
+    impl Live {
+        pub fn new() -> Self {
+            // A routing ID scoped to this document, including duplicated tabs.
+            Self(1 + (js_sys::Math::random() * 9_007_199_254_740_990.) as u64)
+        }
+    }
+
+    async fn checked(response: Result<Response, gloo_net::Error>) -> Result<Response, Error> {
         let response = response.map_err(|e| e.to_string())?;
-        if response.ok() {
+        if response.status() == 409 {
+            Err(Error::Conflict)
+        } else if response.ok() {
             Ok(response)
         } else {
             let text = response
                 .text()
                 .await
                 .unwrap_or_else(|_| response.status_text());
-            Err(serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|value| value["error"].as_str().map(str::to_owned))
-                .unwrap_or(text))
+            Err(Error::Failed(
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|value| value["error"].as_str().map(str::to_owned))
+                    .unwrap_or(text),
+            ))
         }
     }
 
     async fn body(response: Result<Response, gloo_net::Error>) -> Result<String, String> {
         checked(response)
-            .await?
+            .await
+            .map_err(|e| e.to_string())?
             .text()
             .await
             .map_err(|e| e.to_string())
     }
 
-    async fn bytes(path: &str) -> Result<JsValue, String> {
+    async fn bytes(path: &str) -> Result<JsValue, Error> {
         let response: web_sys::Response = checked(Http::get(path).send().await).await?.into();
         JsFuture::from(response.array_buffer().map_err(|e| js_error(&e))?)
             .await
-            .map_err(|e| js_error(&e))
+            .map_err(|e| Error::Failed(js_error(&e)))
     }
 
     impl Backend for Live {
         const LIVE: bool = true;
 
+        fn client(&self) -> u64 {
+            self.0
+        }
+
         async fn info(&self) -> Result<Info, String> {
             parse(&body(Http::get("/api/info").send().await).await?)
         }
 
-        async fn render(&mut self) -> Result<String, String> {
-            body(Http::post("/api/render").send().await).await
+        async fn render(&mut self, initial: Option<Initial>) -> Result<String, String> {
+            let mut request = Http::post("/api/render").query([("client", self.0.to_string())]);
+            if let Some(initial) = initial {
+                request = request.query([("motion", u8::from(initial.reduced).to_string())]);
+                if let Some(index) = initial.entry {
+                    request = request.query([("entry", index.to_string())]);
+                }
+            }
+            body(request.send().await).await
         }
 
-        async fn input(&mut self, request: Request) -> Result<String, String> {
-            let json = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+        async fn input(
+            &mut self,
+            input: InputRequest,
+            _elapsed: u32,
+        ) -> Result<Option<String>, Error> {
+            let json = serde_json::to_string(&input).map_err(|e| e.to_string())?;
             let request = Http::post("/api/input")
                 .header("Content-Type", "application/json")
                 .body(json)
                 .map_err(|e| e.to_string())?;
-            body(request.send().await).await
+            let response = checked(request.send().await).await?;
+            if response.status() == 204 {
+                return Ok(None);
+            }
+            Ok(Some(response.text().await.map_err(|e| e.to_string())?))
         }
 
         async fn pixels(
             &mut self,
             area: Rect,
             density: u32,
-            viewport: crate::PreviewViewport,
-        ) -> Result<ImageData, String> {
+            display: Display,
+            visual_revision: u64,
+        ) -> Result<ImageData, Error> {
             let Rect {
                 left,
                 top,
@@ -147,8 +240,8 @@ mod http {
                 height,
             } = area;
             let buffer = bytes(&format!(
-                "/api/pixels?x={left}&y={top}&w={width}&h={height}&viewport={}",
-                viewport.label()
+                "/api/pixels?x={left}&y={top}&w={width}&h={height}&viewport={}&visualRevision={visual_revision}&client={}&grid={}&cutoff={}",
+                display.viewport.label(), self.0, u8::from(display.options.carrier_grid), u8::from(display.options.world_alpha_cutoff),
             ))
             .await?;
             // ImageData can hold a view of the fetch buffer. Do not copy into WASM.
@@ -157,18 +250,21 @@ mod http {
                 width as u32 * density,
                 height as u32 * density,
             )
-            .map_err(|e| js_error(&e))
+            .map_err(|e| Error::Failed(js_error(&e)))
         }
 
-        async fn export(&self, id: &str) -> Result<ImageData, String> {
+        async fn export(&self, id: &str, snapshot: &Snapshot) -> Result<ImageData, Error> {
             let buffer = bytes(&format!(
-                "/api/export?id={}",
-                js_sys::encode_uri_component(id)
+                "/api/export?id={}&connection={}&mount={}&visualRevision={}",
+                js_sys::encode_uri_component(id),
+                snapshot.connection,
+                snapshot.mount,
+                snapshot.visual_revision
             ))
             .await?;
             let data = Uint8ClampedArray::new(&buffer);
             if data.length() < 4 {
-                return Err("missing image dimensions".into());
+                return Err(Error::Failed("missing image dimensions".into()));
             }
             let w = u16::from_le_bytes([data.get_index(0), data.get_index(1)]);
             let h = u16::from_le_bytes([data.get_index(2), data.get_index(3)]);
@@ -177,7 +273,7 @@ mod http {
                 w.into(),
                 h.into(),
             )
-            .map_err(|e| js_error(&e))
+            .map_err(|e| Error::Failed(js_error(&e)))
         }
     }
 }
@@ -190,59 +286,126 @@ pub(super) fn context(canvas: &HtmlCanvasElement) -> Result<CanvasRenderingConte
         .ok_or_else(|| "Canvas unavailable".into())
 }
 
-pub(super) async fn paint(
-    backend: &mut impl Backend,
-    snapshot: &Snapshot,
-    force: bool,
-    viewport: crate::PreviewViewport,
-) -> Result<(), String> {
-    let Some(frame) = &snapshot.frame else {
-        return Ok(());
-    };
-    let canvas = super::element::<HtmlCanvasElement>("image").ok_or("missing canvas")?;
-    let Frame { density, .. } = *frame;
-    let uses_canvas = snapshot.presentation.uses_canvas();
-    let screen = if uses_canvas {
-        viewport.bounds()
-    } else {
-        frame.bounds()
-    };
-    let (width, height) = (screen.width as u16, screen.height as u16);
-    let scale = u32::from(density);
-    let (w, h) = (u32::from(width) * scale, u32::from(height) * scale);
-    let resized = (canvas.width(), canvas.height()) != (w, h);
-    if resized {
-        canvas.set_width(w);
-        canvas.set_height(h);
-    }
-    let full = [screen];
-    let regions: &[Rect] = match &snapshot.damage {
-        _ if resized || force => &full,
-        Damage::Full => &full,
-        Damage::Regions(areas) => areas,
-        Damage::None => return Ok(()),
-    };
-    let context = context(&canvas)?;
-    for &area in regions {
-        let area = if uses_canvas && area != screen && viewport != crate::PreviewViewport::Wide {
-            viewport.damage(area)
-        } else {
-            area
-        };
-        let pixels = backend.pixels(area, scale, viewport).await?;
-        context
-            .put_image_data(
-                &pixels,
-                f64::from(area.left) * f64::from(scale),
-                f64::from(area.top) * f64::from(scale),
-            )
-            .map_err(|e| js_error(&e))?;
-    }
-    Ok(())
+// Only the front canvas belongs to the document. The spare is one publication
+// behind it, so an incremental paint first repairs just the last damage.
+#[derive(Default)]
+pub(super) struct Painter {
+    spare: Option<HtmlCanvasElement>,
+    dirty: Vec<Rect>,
+    painted: Option<(u64, Display)>,
 }
 
-pub(super) async fn download(backend: &impl Backend, item: &PreviewDownload) -> Result<(), String> {
-    let pixels = backend.export(&item.id).await?;
+impl Painter {
+    pub async fn paint(
+        &mut self,
+        backend: &mut impl Backend,
+        snapshot: &Snapshot,
+        force: bool,
+        display: Display,
+        delivery: RwSignal<super::runtime::Delivery>,
+    ) -> Result<(), Error> {
+        let Some(frame) = &snapshot.frame else {
+            self.painted = None;
+            return Ok(());
+        };
+        let canvas = super::element::<HtmlCanvasElement>("image")
+            .ok_or_else(|| Error::Failed("missing canvas".into()))?;
+        let viewport = display.viewport;
+        let uses_canvas = snapshot.presentation.uses_canvas();
+        let screen = if uses_canvas {
+            viewport.bounds()
+        } else {
+            frame.bounds()
+        };
+        let scale = u32::from(frame.density);
+        let (w, h) = (screen.width as u32 * scale, screen.height as u32 * scale);
+        let full = [screen];
+        let repaint = force
+            || self.painted != Some((snapshot.base_visual_revision, display))
+            || (canvas.width(), canvas.height()) != (w, h);
+        let regions: &[Rect] = match &snapshot.damage {
+            _ if repaint => &full,
+            Damage::Full => &full,
+            Damage::Regions(areas) => areas,
+            Damage::None => &[],
+        };
+        if !regions.is_empty() {
+            let missing = self.spare.is_none();
+            let stage = match self.spare.take() {
+                Some(canvas) => canvas,
+                None => {
+                    let canvas = document()
+                        .create_element("canvas")
+                        .map_err(|e| js_error(&e))?
+                        .unchecked_into::<HtmlCanvasElement>();
+                    canvas.set_id("image");
+                    canvas
+                }
+            };
+            let resize = (stage.width(), stage.height()) != (w, h);
+            if resize {
+                stage.set_width(w);
+                stage.set_height(h);
+            }
+            let context = context(&stage)?;
+            if regions != full {
+                // A brand-new spare or a discarded, failed draw has no base.
+                if resize || missing {
+                    context.clear_rect(0., 0., w.into(), h.into());
+                    context
+                        .draw_image_with_html_canvas_element(&canvas, 0., 0.)
+                        .map_err(|e| js_error(&e))?;
+                } else {
+                    for area in &self.dirty {
+                        let [x, y, w, h] = [area.left, area.top, area.width, area.height]
+                            .map(|v| f64::from(v) * f64::from(scale));
+                        context.clear_rect(x, y, w, h);
+                        context.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                            &canvas, x, y, w, h, x, y, w, h,
+                        ).map_err(|e| js_error(&e))?;
+                    }
+                }
+            }
+            self.dirty.clear();
+            for &area in regions {
+                let area = if uses_canvas && area != screen && viewport != PreviewViewport::Wide {
+                    viewport.damage(area)
+                } else {
+                    area
+                };
+                let pixels = backend
+                    .pixels(area, scale, display, snapshot.visual_revision)
+                    .await?;
+                // Offline ImageData borrows the scratch buffer until the next read.
+                context
+                    .put_image_data(
+                        &pixels,
+                        f64::from(area.left) * f64::from(scale),
+                        f64::from(area.top) * f64::from(scale),
+                    )
+                    .map_err(|e| js_error(&e))?;
+                self.dirty.push(area);
+            }
+            if delivery.get_untracked().failed() {
+                return Ok(());
+            }
+            let raster = canvas
+                .parent_element()
+                .ok_or_else(|| Error::Failed("missing raster".into()))?;
+            raster.replace_children_with_node_1(&stage);
+            self.spare = Some(canvas);
+        }
+        self.painted = Some((snapshot.visual_revision, display));
+        Ok(())
+    }
+}
+
+pub(super) async fn download(
+    backend: &impl Backend,
+    item: &PreviewDownload,
+    snapshot: &Snapshot,
+) -> Result<(), Error> {
+    let pixels = backend.export(&item.id, snapshot).await?;
     let canvas = document()
         .create_element("canvas")
         .map_err(|e| js_error(&e))?

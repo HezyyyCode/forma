@@ -18,8 +18,10 @@ pub(crate) enum Scope {
 
 #[cfg(any(feature = "build", feature = "plugin"))]
 pub(super) fn shared_theme() -> Theme {
-    crate::demo::palette::theme(0, Default::default())
-        .with_interaction_motion(forma::model::Motion::ease_out_ms(100))
+    crate::demo::palette::theme(0, Default::default()).with_motion_for(
+        forma::model::MotionRole::Interaction,
+        forma::model::Motion::ease_out_ms(100),
+    )
 }
 
 fn control(key: &str, caption: &'static str, action: Action, size: u16) -> View<'static, Action> {

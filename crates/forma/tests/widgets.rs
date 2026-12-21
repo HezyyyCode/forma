@@ -27,7 +27,7 @@ fn disabled_controls_block_clicks_but_keep_help_and_skip_keyboard_navigation() {
             .radius(0)
             .on_press("save")
             .on_secondary("more")
-            .tooltip(tooltip("Wait"))
+            .tooltip(tooltip("Wait").crossfade())
             .enabled(availability != Availability::Disabled)
             .loading(availability == Availability::Loading)
             .size(80, 28);
@@ -159,7 +159,7 @@ fn toggles_can_change_value_after_pack_compilation() {
     let toggles: Vec<_> = updated
         .semantics
         .iter()
-        .filter(|n| n.role == Role::Toggle)
+        .filter(|n| matches!(n.role, Role::Checkbox | Role::Switch))
         .collect();
     assert_eq!(toggles.len(), 2);
     for node in toggles {
@@ -168,6 +168,121 @@ fn toggles_can_change_value_after_pack_compilation() {
             updated.action(node.target.unwrap().0).and_then(confirm),
             Some(false)
         );
+    }
+}
+
+#[test]
+#[cfg(feature = "preview")]
+fn checkbox_renders_an_even_outline_and_a_check_after_the_atlas_is_sealed() {
+    use forma::preview::{PreviewBundle, RasterOptions, Rasterizer};
+    for theme in [Theme::dark(), Theme::light()] {
+        let theme = theme.with_font(Font::Native);
+        let view = |on| checkbox("", on, |v| v).key("loop").resolve(&theme).unwrap();
+        let engine = Engine::default();
+        let mut atlas = Atlas::default();
+        let off = CanvasFrame::compile(&engine, &mut atlas, view(false)).unwrap();
+        atlas.seal();
+        let on = off.reconcile(&engine, atlas.index(), view(true)).unwrap();
+        let bundle = PreviewBundle::from_atlas(&atlas).unwrap();
+        let area = off
+            .layout_boxes()
+            .iter()
+            .find(|b| b.key == "loop/@:indicator")
+            .unwrap()
+            .bounds;
+        let render = |frame| {
+            Rasterizer::new(&bundle)
+                .rasterize_canvas(frame, area, RasterOptions::default())
+                .unwrap()
+        };
+        let empty = render(&off);
+        let checked = render(&on);
+        let d = usize::from(forma_model::DENSITY);
+        let pixel = |data: &[u8], x: usize, y: usize| {
+            let i = ((y * d + d / 2) * area.width as usize * d + x * d + d / 2) * 4;
+            u32::from_be_bytes([0, data[i], data[i + 1], data[i + 2]])
+        };
+        let edge = pixel(&empty, 0, 8);
+        assert_ne!(edge, theme.color(Color::Control));
+        for (x, y) in [(15, 8), (8, 0), (8, 15)] {
+            assert_eq!(pixel(&empty, x, y), edge);
+        }
+        // The two arms flank an empty space above the bend.
+        for (x, y) in [(4, 9), (6, 11), (11, 6)] {
+            assert_eq!(pixel(&empty, x, y), theme.color(Color::Control));
+            assert_eq!(pixel(&checked, x, y), theme.color(Color::OnAccent));
+        }
+        assert_eq!(pixel(&checked, 7, 6), theme.color(Color::Accent));
+    }
+}
+
+#[test]
+fn switch_samples_keep_the_thumb_crisp_and_the_action_current() {
+    use forma::{
+        i18n::LayoutDirection,
+        motion::{Motion, Tracks},
+        theme::SwitchStyle,
+    };
+    use std::time::Duration;
+
+    let ms = Duration::from_millis;
+    let theme = Theme::dark()
+        .with_font(forma_model::Font::Native)
+        .with_motion_for(forma_model::MotionRole::Interaction, Motion::immediate())
+        .with_style(SwitchStyle::default().track_size(44, 24));
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        let build = |checked| {
+            switch("", checked, |v| v)
+                .key("music")
+                .direction(direction)
+                .resolve(&theme)
+                .unwrap()
+        };
+        let engine = Engine::default();
+        let mut atlas = Atlas::default();
+        let mut frame = CanvasFrame::compile(&engine, &mut atlas, build(false)).unwrap();
+        atlas.seal();
+        let glyphs = frame.stream().glyphs;
+        let target = frame.bounds(0);
+        let mut tracks = Tracks::default()
+            .retarget(build(false).tree(), ms(0), false)
+            .unwrap();
+        for (checked, start, positions) in [
+            (true, 0, [0, 4, 11, 17, 20]),
+            (false, 200, [20, 16, 9, 3, 0]),
+        ] {
+            tracks = tracks
+                .retarget(build(checked).tree(), ms(start), false)
+                .unwrap();
+            for (i, x) in positions.into_iter().enumerate() {
+                let now = ms(start + 50 * i as u64);
+                let mut next = build(checked);
+                tracks.sample(next.tree_mut(), now).unwrap();
+                let Some(Background::Solid(base)) =
+                    next.tree().children[0].style.appearance.background
+                else {
+                    panic!("expected a solid track");
+                };
+                let hover = base.mix_rgb(theme.color(Color::Text), 10).rgb_bits();
+                frame = frame.reconcile(&engine, atlas.index(), next).unwrap();
+                frame
+                    .set_interaction(atlas.index(), now, Some(0), None, None)
+                    .unwrap();
+                assert!(frame.stream().runs.iter().any(|run| run.color == hover));
+                let boxes = frame.layout_boxes();
+                let track = boxes[1].bounds;
+                let thumb = boxes[2].bounds;
+                let offset = if direction.is_rtl() { 20 - x } else { x };
+                assert_eq!(
+                    thumb,
+                    Rect::new(track.left + 2 + offset, track.top + 2, 20, 20)
+                );
+                assert!(frame.stream().glyphs <= glyphs + 2);
+                assert_eq!(frame.bounds(0), target);
+                assert_eq!(frame.action(0).and_then(confirm), Some(!checked));
+            }
+            assert!(!tracks.playing(ms(start + 200)));
+        }
     }
 }
 
@@ -247,6 +362,7 @@ fn slider_exposes_only_steps_that_change_the_value() {
         .width(90)
         .resolve(&Theme::default())
         .unwrap();
+        assert_eq!(slider.tree().role, Role::Slider);
         let actions: Vec<_> = slider
             .tree()
             .shortcuts

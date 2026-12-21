@@ -17,6 +17,17 @@ fn scroll_blocker(source: &HitSource) -> (Option<usize>, Option<usize>, Rect, Re
 
 pub(crate) struct InteractionMap<'a>(pub &'a RenderPlan);
 
+/// The hit viewport and dispatch mode for one wheel delta, including end stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollRoute {
+    /// Index of the innermost viewport in this interaction map, even when only an ancestor moves.
+    pub target: usize,
+    /// Whether any viewport on this path can move.
+    pub can_scroll: bool,
+    /// At least one consuming viewport needs an application callback.
+    pub requires_dispatch: bool,
+}
+
 /// A wheel event may move retained ancestors and rebuild lazy rows together.
 #[must_use]
 pub struct ScrollUpdate<A, F> {
@@ -280,15 +291,65 @@ impl<'a> InteractionMap<'a> {
         Some(id)
     }
 
-    pub fn first(&self, point: [i32; 2], delta: [i32; 2]) -> Option<&'a ScrollRegion> {
-        let mut id = self.target(point)?;
-        loop {
-            let region = &self.0.scroll_regions[id];
-            if region.enabled && region.can_scroll(delta) {
-                return Some(region);
+    // A single packet needs no temporary storage. For a burst, save only
+    // the visited part of the path so a reversal starts at the clamped result.
+    fn movements(
+        &self,
+        target: usize,
+        mut remaining: [i32; 2],
+        mut positions: Option<&mut Vec<forma_model::ScrollExtent>>,
+    ) -> impl Iterator<Item = (usize, ScrollInput)> {
+        let mut current = Some(target);
+        let mut depth = 0;
+        std::iter::from_fn(move || {
+            while remaining != [0, 0] {
+                let id = current?;
+                let region = &self.0.scroll_regions[id];
+                current = region.parent;
+                if !region.enabled {
+                    continue;
+                }
+                let Some(mut extent) = region.wheel_extent() else {
+                    continue;
+                };
+                let extent = if let Some(path) = &mut positions {
+                    if path.len() == depth {
+                        path.push(extent);
+                    }
+                    let entry = &mut path[depth];
+                    depth += 1;
+                    entry
+                } else {
+                    &mut extent
+                };
+                let offset = extent.offset;
+                let delta = extent.consumed(remaining);
+                if delta == [0, 0] {
+                    continue;
+                }
+                for i in 0..2 {
+                    remaining[i] -= delta[i];
+                    extent.offset[i] = offset[i].saturating_add_signed(i64::from(delta[i]));
+                }
+                return Some((id, ScrollInput { offset, delta }));
             }
-            id = region.parent?;
-        }
+            None
+        })
+    }
+
+    pub fn route(&self, point: [i32; 2], delta: [i32; 2]) -> Option<ScrollRoute> {
+        let target = self.target(point)?;
+        let mut moves = self.movements(target, delta, None).peekable();
+        Some(ScrollRoute {
+            target,
+            can_scroll: moves.peek().is_some(),
+            requires_dispatch: moves.any(|(id, _)| self.0.scroll_regions[id].action.is_some()),
+        })
+    }
+
+    pub fn first(&self, point: [i32; 2], delta: [i32; 2]) -> Option<&'a ScrollRegion> {
+        let (id, _) = self.movements(self.target(point)?, delta, None).next()?;
+        Some(&self.0.scroll_regions[id])
     }
 }
 
@@ -296,7 +357,7 @@ impl<A: Clone, F> ScrollUpdate<A, F> {
     pub(crate) fn route<'a>(
         plan: Option<&'a RenderPlan>,
         point: [i32; 2],
-        mut remaining: [i32; 2],
+        deltas: &[[i32; 2]],
         binding: impl Fn(ActionId) -> Option<&'a A>,
         render: impl FnOnce(&[(usize, [i32; 2])]) -> Result<F, EngineError>,
     ) -> Result<Self, EngineError>
@@ -308,37 +369,33 @@ impl<A: Clone, F> ScrollUpdate<A, F> {
             actions: Vec::new(),
         };
         let Some(plan) = plan else { return Ok(update) };
-        let mut moves = Vec::new();
-        let mut current = InteractionMap(plan).target(point);
-        while let Some(id) = current {
-            let region = &plan.scroll_regions[id];
-            current = region.parent;
-            if !region.enabled {
-                continue;
-            }
-            let input = region.scroll_input(remaining);
-            let consumed = input.delta;
-            if consumed == [0, 0] {
-                continue;
-            }
-            if let Some(action) = region.action {
-                update.actions.push((
-                    binding(action)
-                        .ok_or(EngineError::InvalidState("missing viewport binding"))?
-                        .clone(),
-                    input,
-                ));
-            } else {
-                moves.push((
-                    id,
-                    std::array::from_fn(|i| region.destination()[i] + consumed[i]),
-                ));
-            }
-            for i in 0..2 {
-                remaining[i] -= consumed[i];
-            }
-            if remaining == [0, 0] {
-                break;
+        let map = InteractionMap(plan);
+        let Some(target) = map.target(point) else {
+            return Ok(update);
+        };
+        let mut moves: Vec<(usize, [i32; 2])> = Vec::new();
+        let mut positions = (deltas.len() > 1).then(Vec::new);
+        for &delta in deltas {
+            for (id, input) in map.movements(target, delta, positions.as_mut()) {
+                let region = &plan.scroll_regions[id];
+                if let Some(action) = region.action {
+                    update.actions.push((
+                        binding(action)
+                            .ok_or(EngineError::InvalidState("missing viewport binding"))?
+                            .clone(),
+                        input,
+                    ));
+                } else {
+                    let to = std::array::from_fn(|i| input.offset[i] as i32 + input.delta[i]);
+                    if deltas.len() > 1
+                        && let Some((_, previous)) =
+                            moves.iter_mut().find(|(index, _)| *index == id)
+                    {
+                        *previous = to;
+                    } else {
+                        moves.push((id, to));
+                    }
+                }
             }
         }
         if !moves.is_empty() {
@@ -549,7 +606,16 @@ impl RenderPlan {
             let Some((id, r)) = regions.iter_mut().enumerate().find(|(_, r)| {
                 r.key == old.key
                     && (r.initial == old.initial || r.initial == old.offset)
-                    && (r.behavior == old.behavior || reduced)
+                    && (r.behavior == old.behavior
+                        || reduced
+                        || matches!(
+                            r.behavior,
+                            ScrollBehavior::Immediate
+                                | ScrollBehavior::Smooth(forma_model::Motion {
+                                    duration_ms: 0,
+                                    ..
+                                })
+                        ))
                     && r.maximum == old.maximum
                     && !r.controlled
                     && r.document.is_none()

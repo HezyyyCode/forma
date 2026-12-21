@@ -76,5 +76,5 @@ Describe what changed, give steps to verify it and list the checks you ran. For 
 Choose [additional checks](docs/development.md#development-checks) based on what changed.
 
 - For changes across crates, run `cargo xtask lint` and `cargo test --locked --workspace --all-features`.
-- For offline previews, run `cargo xtask parity`. Check [browser behavior](docs/development.md#browser-and-release-checks) when changing the workbench.
+- For offline previews, run `cargo xtask parity`.
 - For game-specific behavior, test the [Demo plugin](examples/demo/README.md#install-on-pumpkin) and describe what you saw in Minecraft.

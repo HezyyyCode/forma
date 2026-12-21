@@ -78,16 +78,23 @@ impl<A> ActiveScreen<A> {
     ) -> Result<(), Error> {
         let now = crate::visual_time();
         let fade = if replace {
-            (redraw
-                && !frame.motion.reduced
-                && frame.motion.navigation.duration_ms >= 100
-                && supported(self.frame.stream()))
-            .then(|| Fade {
-                previous: self.frame.shared_stream(),
-                start: now,
-                timing: frame.motion.navigation,
-                level: 0,
-            })
+            frame
+                .motion
+                .motion_for(forma_model::MotionRole::Presentation)
+                .filter(|timing| {
+                    redraw
+                        && Duration::from_millis(u64::from(timing.duration_ms))
+                            > forma_render::motion::MotionPolicy::Tick
+                                .next(true, None)
+                                .unwrap_or_default()
+                        && supported(self.frame.stream())
+                })
+                .map(|timing| Fade {
+                    previous: self.frame.shared_stream(),
+                    start: now,
+                    timing,
+                    level: 0,
+                })
         } else {
             self.fade.clone()
         };

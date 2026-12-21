@@ -80,6 +80,10 @@ struct Selection {
 #[serde(deny_unknown_fields)]
 enum CellMode {
     Fixed(usize),
+    Travel {
+        #[serde(skip)]
+        sampled: usize,
+    },
     Playing {
         fps: std::num::NonZeroU16,
         #[serde(skip)]
@@ -89,7 +93,9 @@ enum CellMode {
 impl Selection {
     fn current(&self) -> usize {
         match self.mode {
-            CellMode::Fixed(n) | CellMode::Playing { sampled: n, .. } => n,
+            CellMode::Fixed(n)
+            | CellMode::Travel { sampled: n }
+            | CellMode::Playing { sampled: n, .. } => n,
         }
     }
     fn playing(&self) -> bool {
@@ -117,6 +123,18 @@ impl PixelSheet {
             .ok_or_else(|| crate::EngineError::Field("invalid sheet or frame".into()))?;
         Ok(p)
     }
+    /// Use as a moving layer's background. Frame zero is the resting image,
+    /// the last frame is shown in transit. No playback clock runs at rest.
+    /// # Errors
+    /// Rejects invalid grids and sheets with fewer than two frames.
+    pub fn travel(&self) -> Result<PixelImage, crate::EngineError> {
+        let mut image = self.frame(1)?;
+        if let Some(sheet) = &mut image.sheet {
+            sheet.mode = CellMode::Travel { sampled: 0 };
+        }
+        Ok(image)
+    }
+
     /// Start cyclic playback.
     /// # Errors
     /// Requires multiple cells and a positive rate.
@@ -231,7 +249,7 @@ impl ImageSource {
     pub(crate) fn freeze(&mut self) {
         if let Self::Pixels(p) = self
             && let Some(s) = &mut p.sheet
-            && s.playing()
+            && !matches!(s.mode, CellMode::Fixed(_))
         {
             s.mode = CellMode::Fixed(0);
         }
@@ -251,6 +269,13 @@ impl ImageSource {
     }
 }
 impl PixelImage {
+    /// Whether a movement transition selects this image's cell.
+    pub fn follows_travel(&self) -> bool {
+        self.sheet
+            .as_ref()
+            .is_some_and(|s| matches!(s.mode, CellMode::Travel { .. }))
+    }
+
     /// Currently selected source rectangle.
     pub fn region(&self) -> Option<Rect> {
         self.frames()?
@@ -426,6 +451,19 @@ pub struct ImageSpec {
     pub(crate) fit: ImageFit,
 }
 impl ImageSpec {
+    /// Select a cell for the current lift, from rest (0) to fully raised (1).
+    pub fn sample_travel(&mut self, weight: f64) {
+        if let ImageSource::Pixels(p) = &mut self.source
+            && let Some(Selection {
+                size: [cols, rows],
+                mode: CellMode::Travel { sampled: index },
+            }) = &mut p.sheet
+        {
+            let last = (usize::from(*cols) * usize::from(*rows)).saturating_sub(1);
+            *index = (weight.clamp(0., 1.) * last as f64).round() as usize;
+        }
+    }
+
     /// Selected artwork and pixel operations.
     pub fn source(&self) -> &ImageSource {
         &self.source
@@ -657,8 +695,9 @@ impl<A> crate::Node<A> {
         if let Some(skin) = &self.skin {
             for mask in [1, 2, 4] {
                 let patch = skin.patch(mask);
-                if let Some(crate::FillValue::Paint(crate::Background::Image(spec))) =
-                    patch.background
+                if let Some(crate::BackgroundPatch::Replace(crate::FillValue::Paint(
+                    crate::Background::Image(spec),
+                ))) = patch.background
                 {
                     spec.source.check(catalog)?;
                 }

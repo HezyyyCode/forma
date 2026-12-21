@@ -209,7 +209,26 @@ fn spring_sample(
     let (value, velocity) = s.advance(from, to, v / speed, elapsed * speed / 1000.);
     Some((value, velocity * speed))
 }
+// A travel sheet rises before the bulk of the movement, holds briefly, then
+// settles. Retargeting carries the sampled fraction without restarting at rest.
+fn travel_weight(motion: Motion, start: Duration, now: Duration, initial: f64) -> f64 {
+    if motion.duration_ms == 0 {
+        return 0.;
+    }
+    let t = now.saturating_sub(start).as_secs_f64() * 1000. / f64::from(motion.duration_ms);
+    let smooth = |p: f64| {
+        let p = p.clamp(0., 1.);
+        p * p * (3. - 2. * p)
+    };
+    initial.mix(1., smooth(t / 0.35)) * (1. - smooth((t - 0.5) / 0.5))
+}
+
+fn travel_image(appearance: &Appearance) -> bool {
+    matches!(&appearance.background, Some(Background::Image(image)) if image.source().pixels().is_some_and(forma_model::PixelImage::follows_travel))
+}
+
 struct Active {
+    travel_start: f64,
     velocity: [f64; 3],
     from: Properties,
     starts: [Duration; PROPS.len()],
@@ -266,6 +285,7 @@ impl ClipClock {
 }
 #[derive(Clone, Copy)]
 struct LayoutState {
+    travel_start: f64,
     target: Rect,
     initial: Affine2,
     start: Duration,
@@ -288,14 +308,21 @@ impl LayoutState {
         );
         matrix(self.initial, Affine2::IDENTITY, t)
     }
-    fn displayed(self, now: Duration) -> Result<Rect, EngineError> {
-        Layer {
+    fn displayed(self, now: Duration) -> Result<[[f64; 2]; 2], EngineError> {
+        let matrix = Layer {
             pivot: self.pivot,
             transform: self.transform(now)?,
             ..Default::default()
         }
-        .matrix(self.target)?
-        .bounds(self.target)
+        .matrix(self.target)?;
+        // Layout only scales and translates. Rounding to integer bounds here
+        // would grow the box on each interruption at a fractional position.
+        let rect = self.target;
+        let [sx, _, _, sy, ..] = matrix.coefficients();
+        Ok([
+            matrix.map([rect.left.into(), rect.top.into()]),
+            [sx * f64::from(rect.width), sy * f64::from(rect.height)],
+        ])
     }
 }
 #[derive(Clone)]
@@ -391,6 +418,19 @@ impl Track {
     fn playing(&self, now: Duration) -> bool {
         self.next_change(now).is_some()
     }
+    fn translation_weight(&self, now: Duration) -> f64 {
+        let Some(active) = &self.prior else { return 0. };
+        if active.from.matrix.coefficients()[4..] == self.to.matrix.coefficients()[4..] {
+            return 0.;
+        }
+        travel_weight(
+            self.spec.timing(P::Transform),
+            active.starts[0],
+            now,
+            active.travel_start,
+        )
+    }
+
     fn base(&self, now: Duration, layer_only: bool) -> Result<Properties, EngineError> {
         let mut out = if layer_only {
             Properties {
@@ -576,6 +616,18 @@ impl Track {
             }
             if let Some(layout) = &self.layout {
                 layer.transform = layer.transform.then(layout.transform(now)?)?;
+            }
+            if !layer_only && travel_image(&self.to.appearance) {
+                let weight = if let Some(layout) = &self.layout
+                    && layout.playing(now)
+                {
+                    travel_weight(layout.motion, layout.start, now, layout.travel_start)
+                } else {
+                    self.translation_weight(now)
+                };
+                if let Some(Background::Image(image)) = &mut out.appearance.background {
+                    image.sample_travel(weight);
+                }
             }
             out.matrix = layer.transform;
             out.opacity = layer.opacity;
@@ -963,7 +1015,17 @@ impl Tracks {
                         }
                     }
                     (end > now).then(|| {
+                        let travel_start = prev.map_or(0., |old| {
+                            if let Some(active) = &old.prior
+                                && starts[0] == active.starts[0]
+                            {
+                                active.travel_start
+                            } else {
+                                old.translation_weight(now)
+                            }
+                        });
                         Arc::new(Active {
+                            travel_start,
                             from,
                             starts,
                             velocity,
@@ -1014,7 +1076,9 @@ impl Tracks {
                     let previous = prev.and_then(|p| p.value.as_ref());
                     if let Some(last) = previous
                         && last.value == v.progress
-                        && (v.progress.timed() || !reduced)
+                        && (v.progress.timed()
+                            || now >= last.start.saturating_add(last.duration())
+                            || (!reduced && spec.timing(P::Value) == last.timing))
                     {
                         return Arc::clone(last);
                     }
@@ -1024,7 +1088,11 @@ impl Tracks {
                         spec.timing(P::Value)
                     };
                     Arc::new(ValueTrack {
-                        start: v.progress.anchor().unwrap_or(now),
+                        start: if v.progress.timed() {
+                            v.progress.anchor().unwrap_or(now)
+                        } else {
+                            now
+                        },
                         from: previous.map_or(0., |p| p.sample(now)),
                         value: v.progress,
                         timing,
@@ -1173,34 +1241,39 @@ impl Tracks {
                 track.layout = None;
                 continue;
             }
-            if track
-                .layout
-                .as_deref()
-                .is_some_and(|old| old.target == target && old.pivot == track.pivot)
-            {
+            if track.layout.as_deref().is_some_and(|old| {
+                old.target == target
+                    && old.pivot == track.pivot
+                    && (old.motion == motion || !old.playing(now))
+            }) {
                 continue;
             }
             let mut initial = Affine2::IDENTITY;
             if let Some(previous) = &track.layout
                 && motion.duration_ms != 0
             {
-                let from = previous.displayed(now)?;
-                let axis = |old: i32, size: i32, new: i32, end: i32, axis: usize| {
-                    let scale = f64::from(size) / f64::from(end);
+                let [origin, size] = previous.displayed(now)?;
+                let axis = |axis: usize, new: i32, extent: i32| {
+                    let scale = size[axis] / f64::from(extent);
                     let pivot = track
                         .pivot
-                        .map_or_else(|| f64::from(end) / 2., |v| f64::from(v[axis]));
-                    (
-                        scale,
-                        f64::from(old) - f64::from(new) + (scale - 1.) * pivot,
-                    )
+                        .map_or_else(|| f64::from(extent) / 2., |v| f64::from(v[axis]));
+                    (scale, origin[axis] - f64::from(new) + (scale - 1.) * pivot)
                 };
-                let (sx, x) = axis(from.left, from.width, target.left, target.width, 0);
-                let (sy, y) = axis(from.top, from.height, target.top, target.height, 1);
+                let (sx, x) = axis(0, target.left, target.width);
+                let (sy, y) = axis(1, target.top, target.height);
                 initial = Affine2::try_from([sx, 0., 0., sy, x, y])?;
             }
             let changed = track.layout.is_some();
+            let travel_start = track
+                .layout
+                .as_deref()
+                .filter(|old| old.playing(now))
+                .map_or(0., |old| {
+                    travel_weight(old.motion, old.start, now, old.travel_start)
+                });
             track.layout = Some(Arc::new(LayoutState {
+                travel_start,
                 target,
                 initial,
                 start: now,
@@ -1294,7 +1367,7 @@ impl Tracks {
         self.next_change(now).is_some()
     }
 
-    /// Sample retained transforms, opacity and value paint without traversing the
+    /// Sample retained transforms, opacity, solid surfaces and value paint without traversing the
     /// declaration. Branches have separate key spaces and require full sampling.
     ///
     /// # Errors
@@ -1316,7 +1389,7 @@ impl Tracks {
                 let Some(paint) = p.paint else {
                     return Ok(None);
                 };
-                patch = patch.value(key, paint, v.sample(now));
+                patch = patch.redraw(key, paint.record(v.sample(now)));
             }
             if track.prior.is_none()
                 && track.layout.is_none()
@@ -1329,11 +1402,22 @@ impl Tracks {
                 v.from.size != track.to.size
                     || v.from.color != track.to.color
                     || v.from.spans != track.to.spans
-                    || v.from.appearance != track.to.appearance
             }) {
                 return Ok(None);
             }
-            let sampled = track.sample(now, true)?;
+            let travel = travel_image(&track.to.appearance);
+            let repaint = track
+                .prior
+                .as_ref()
+                .filter(|v| v.from.appearance != track.to.appearance);
+            let sampled = track.sample(now, !travel && repaint.is_none())?;
+            if travel {
+                patch.travel_frame(key, sampled.appearance);
+            } else if let Some(active) = repaint
+                && !patch.surface(key, &active.from.appearance, &sampled.appearance)
+            {
+                return Ok(None);
+            }
             patch = patch
                 .transform(key, sampled.matrix)
                 .opacity(key, sampled.opacity);
@@ -1396,8 +1480,7 @@ impl Tracks {
             [view.style.width, view.style.height] = value.size;
             if let (Some(v), Some(p)) = (&track.value, &track.spec.value) {
                 if let Some(paint) = p.paint {
-                    view.draws =
-                        forma_model::DisplayList::record(|out| out.value(paint, v.sample(now))).0;
+                    view.draws = paint.record(v.sample(now)).0;
                 } else {
                     view.style.width = Size::BasisPoints((v.sample(now) * 10000.).round() as u16);
                 }

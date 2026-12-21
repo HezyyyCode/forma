@@ -13,8 +13,8 @@ pub use crate::{PassiveNode, widgets};
 pub use forma_model::{
     Availability, Capabilities, Control, Cursor, CursorIcon, CursorPalette, CursorSize,
     CursorStyle, Direction, FormField, FormValue, FormValues, HitBehavior, InteractionState,
-    Modifiers, MouseButton, NativeForm, NativeImages, Node, PointerSettings, Role, Shortcut,
-    SoundCue, Tone,
+    Modifiers, MouseButton, NativeForm, NativeImages, Node, PointerSettings, RangeValue, Role,
+    Shortcut, SoundCue, Tone,
 };
 // Resolve layout, theme and motion.
 pub use forma_model::{
@@ -30,7 +30,8 @@ pub use forma_model::{
     ImageSampling, ImageSource, ImageSpec, InlineAlign, InlineImage, LineCap, LineJoin,
     NativeAsset, Oscillator, Paint, Painter, Path, PathBuilder, PathCmd, PixelImage, PixelRef,
     PixelSheet, PlayerProfile, Rect, Rgba, RichText, SpriteRef, StaticLayerRef, Stroke, TextRun,
-    TextSpan, UnsupportedPolicy, VectorCommand, VectorGraphic, VectorPaint, ViewportFit, Wave,
+    TextSpan, UnsupportedPolicy, ValuePaint, ValueShape, ValueTarget, VectorCommand, VectorGraphic,
+    VectorPaint, ViewportFit, Wave,
 };
 pub use forma_vector::{parse_path_data, parse_svg};
 

@@ -299,6 +299,13 @@ fn clip_segment_to_box(
     max_x: f64,
     max_y: f64,
 ) -> Option<([f64; 2], [f64; 2])> {
+    if (a[0] < min_x && b[0] < min_x)
+        || (a[0] > max_x && b[0] > max_x)
+        || (a[1] < min_y && b[1] < min_y)
+        || (a[1] > max_y && b[1] > max_y)
+    {
+        return None;
+    }
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let mut t0 = 0.0_f64;

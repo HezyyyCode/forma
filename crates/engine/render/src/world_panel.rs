@@ -51,6 +51,7 @@ pub struct WorldPanelFrame<A> {
     /// Palette used for the panel focus indicator.
     pub cursor_palette: forma_model::CursorPalette,
     hovered_tooltip: Option<String>,
+    interaction: crate::canvas::Interaction,
     plan: Option<RenderPlan>,
     planes: Arc<[WorldPlane]>,
     static_count: usize,
@@ -179,6 +180,7 @@ impl<A> WorldPanelFrame<A> {
         Ok(Self {
             profile,
             hovered_tooltip: None,
+            interaction: Default::default(),
             cursor_palette: Default::default(),
             plan,
             planes: displays.into(),
@@ -450,16 +452,14 @@ impl<A> WorldPanelFrame<A> {
         {
             plan.resume_feedback(old, &mut patch, now);
         }
-        let semantic_change = self.semantics.iter().any(|node| {
-            node.interaction.hovered != (Some(node.key.as_str()) == hover)
-                || node.interaction.pressed != (Some(node.key.as_str()) == press)
-        });
+        let feedback = crate::CanvasFeedback::new(&self.targets, target, None, pressed);
+        let semantic_change = feedback != self.feedback();
         if key == self.hovered_tooltip.as_deref() && patch.is_empty() {
             if !semantic_change {
                 return Ok(None);
             }
             let mut next = self.clone();
-            next.set_feedback(hover, press);
+            next.interaction = feedback.stored();
             return Ok(Some(next));
         }
         if let Some(previous) = &self.hovered_tooltip {
@@ -471,23 +471,31 @@ impl<A> WorldPanelFrame<A> {
         let mut next = self.patched(index, patch)?;
         next.hovered_tooltip = key.map(str::to_owned);
         if semantic_change {
-            next.set_feedback(hover, press);
+            next.interaction = feedback.stored();
         }
         Ok(Some(next))
     }
 
-    fn set_feedback(&mut self, hover: Option<&str>, press: Option<&str>) {
-        for node in Arc::make_mut(&mut self.semantics) {
-            node.interaction.hovered = Some(node.key.as_str()) == hover;
-            node.interaction.pressed = Some(node.key.as_str()) == press;
-        }
+    /// Borrow the current viewer's input independently of the shared semantic tree.
+    pub fn feedback(&self) -> crate::CanvasFeedback<'_> {
+        self.interaction.projected(self.hovered_tooltip.as_deref())
     }
 
-    /// Whether a wheel ray lands on an active viewport, including its end stops.
-    pub fn scroll_target_at(&self, point: [i32; 2]) -> bool {
-        self.plan
-            .as_ref()
-            .is_some_and(|p| crate::plan::InteractionMap(p).target(point).is_some())
+    /// Transient state for a stable control key.
+    pub fn interaction(&self, key: &str) -> forma_model::InteractionState {
+        self.feedback().state(key)
+    }
+
+    /// Frontmost unblocked viewport at a logical point, including its end stops.
+    pub fn scroll_region_at(&self, point: [i32; 2]) -> Option<&forma_scene::ScrollRegion> {
+        let plan = self.plan.as_ref()?;
+        plan.scroll_regions
+            .get(crate::plan::InteractionMap(plan).target(point)?)
+    }
+
+    /// Resolve the actual consuming path without cloning a frame or invoking bindings.
+    pub fn scroll_route(&self, point: [i32; 2], delta: [i32; 2]) -> Option<crate::ScrollRoute> {
+        crate::plan::InteractionMap(self.plan.as_ref()?).route(point, delta)
     }
 
     /// Whether the selected path can consume any of this input.
@@ -526,10 +534,27 @@ impl<A> WorldPanelFrame<A> {
     where
         A: Clone,
     {
+        self.scrolled_batch_at(index, point, &[delta], now)
+    }
+
+    /// Route ordered deltas sampled on a single interaction map. Clamping and
+    /// parent handoff happen per delta, with a single final retained frame.
+    /// # Errors
+    /// Reports a missing binding or an invalid retained frame.
+    pub fn scrolled_batch_at(
+        &self,
+        index: &GlyphIndex,
+        point: [i32; 2],
+        deltas: &[[i32; 2]],
+        now: Option<std::time::Duration>,
+    ) -> Result<crate::ScrollUpdate<A, Self>, EngineError>
+    where
+        A: Clone,
+    {
         crate::ScrollUpdate::route(
             self.plan.as_ref(),
             point,
-            delta,
+            deltas,
             |id| self.actions.get(id),
             |moves| {
                 let mut next = self.clone();

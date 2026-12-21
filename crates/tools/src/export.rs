@@ -61,10 +61,26 @@ impl PreviewExport {
         atlas: &mut Atlas,
         output: impl AsRef<Path>,
     ) -> Result<PathBuf, Box<dyn Error>> {
+        self.write_with_assets(
+            atlas,
+            output,
+            crate::PackAssets::default(),
+            &Default::default(),
+        )
+    }
+
+    pub(super) fn write_with_assets(
+        &self,
+        atlas: &mut Atlas,
+        output: impl AsRef<Path>,
+        assets: crate::PackAssets,
+        post: &forma_preview::post::Resources,
+    ) -> Result<PathBuf, Box<dyn Error>> {
         let output = output.as_ref();
         if output.join("forma.zip").try_exists()?
             && !atlas
                 .prepare_pack()?
+                .with_assets(assets)
                 .stage_client_archive(output)?
                 .matches_existing_archive()?
         {
@@ -73,7 +89,7 @@ impl PreviewExport {
                     .into(),
             );
         }
-        let bytes = PreviewBundle::encode(atlas)?;
+        let bytes = PreviewBundle::encode_with_post(atlas, post)?;
         let html = self.document(&bytes)?;
         PreviewBundle::verify_html(&html, &atlas.index().encode()?, Some(&bytes))?;
         fs::create_dir_all(output)?;

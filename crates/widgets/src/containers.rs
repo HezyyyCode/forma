@@ -136,8 +136,8 @@ pub(crate) fn surface<'a, M: 'static>(content: View<'a, M>, kind: Surface) -> Vi
         let node = body
             .apply(ctx, ctx.node().styled(style).role(role))
             .child(child);
-        if matches!(kind, Surface::Toast | Surface::Tooltip)
-            && let Some(motion) = theme.control_motion()
+        if matches!(kind, Surface::Toast)
+            && let Some(motion) = theme.motion_for(forma_model::MotionRole::Presentation)
             && ctx.capabilities.local_effects
         {
             return Ok(node.crossfade(motion));
@@ -234,7 +234,7 @@ pub fn modal<'a, M: 'static>(body: View<'a, M>) -> View<'a, M> {
         }
         let motion = ctx
             .theme
-            .control_motion()
+            .motion_for(forma_model::MotionRole::Presentation)
             .filter(|_| ctx.capabilities.local_effects);
         if let Some(scrim) = ctx.style::<crate::styles::ModalStyle>().scrim {
             let color = scrim.resolve(ctx.theme);

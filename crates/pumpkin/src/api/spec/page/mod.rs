@@ -1,6 +1,6 @@
 //! Foreground declarations. Keep each set of options with its own content.
 
-use super::{Bound, Document, Feed, Handler, Surface, feed};
+use super::{Bound, Document, Feed, FormSource, Handler, Surface, feed};
 use crate::{Content, Error, EventContext, FormDialog, Key, PassiveNode, schedule::Inbox};
 use forma_model::{FormValues, NativeForm, Node, Profile, RenderBudget};
 use std::{convert::Infallible, sync::Arc};
@@ -10,7 +10,18 @@ enum PageContent<A> {
     Deferred(Deferred<A>),
     Screen(ScreenPage<A>),
     NativeDialog(NativeDialogPage<A>),
-    NativeForm(FormDialog<A>),
+    NativeForm(FormSource, Vec<A>),
+}
+
+impl<A> PageContent<A> {
+    fn form(input: FormDialog<A>) -> Self {
+        let mut values = Vec::with_capacity(2);
+        let ready = input.map(|action| {
+            values.push(action);
+            values.len() - 1
+        });
+        Self::NativeForm(FormSource::Ready(ready), values)
+    }
 }
 
 /// A foreground page with a shared application action type.
@@ -63,9 +74,9 @@ impl<A> Page<A> {
     /// Declare a screen with pointer and keyboard input.
     pub fn screen(content: impl Into<Content<A>>) -> ScreenPage<A> {
         ScreenPage {
-            session: None,
             content: content.into(),
             paging_keys: false,
+            post_effects: Default::default(),
             pointer: Default::default(),
             cursor_style: Default::default(),
             motion: Default::default(),
@@ -95,17 +106,35 @@ impl<A> Page<A> {
     /// Returns an error when the form declaration is invalid.
     pub fn native_form_actions(form: NativeForm, submit: A, cancel: A) -> Result<Self, Error> {
         Ok(Self {
-            page: PageContent::NativeForm(FormDialog::new(form, submit, cancel)?),
+            page: PageContent::form(FormDialog::new(form, submit, cancel)?),
             handler: None,
         })
     }
 
+    pub(crate) fn deferred_form(
+        fields: impl Fn() -> Result<NativeForm, Error> + Send + Sync + 'static,
+        submit: A,
+        cancel: A,
+    ) -> Self {
+        Self {
+            page: PageContent::NativeForm(
+                FormSource::Pending(Arc::new(fields)),
+                vec![submit, cancel],
+            ),
+            handler: None,
+        }
+    }
+
+    pub(crate) fn on_dispatch(mut self, callback: Handler<A>) -> Self {
+        self.handler = Some(callback);
+        self
+    }
     /// Replace the handler for all actions emitted by this page.
     pub fn on_action(
         mut self,
         handler: impl Fn(&EventContext<'_>, &A) -> Result<(), Error> + Send + Sync + 'static,
     ) -> Self {
-        self.handler = Some(Arc::new(handler));
+        self.handler = Some(crate::api::wheel::direct(handler));
         self
     }
 }
@@ -120,8 +149,8 @@ impl<A: PartialEq + Send + Sync + 'static> Page<A> {
             PageContent::Deferred(_) => return Err(Error::InvalidInput("missing page viewer")),
             PageContent::Screen(canvas) => (
                 Surface::Screen {
-                    session: canvas.session,
                     paging_keys: canvas.paging_keys,
+                    post_effects: canvas.post_effects,
                     pointer: canvas.pointer,
                     cursor_style: canvas.cursor_style,
                     motion: canvas.motion,
@@ -141,16 +170,13 @@ impl<A: PartialEq + Send + Sync + 'static> Page<A> {
                 }
                 (Surface::NativeDialog { profile, mode }, content)
             }
-            PageContent::NativeForm(input) => {
-                let mut values = Vec::with_capacity(2);
-                let input = input.map(|a| {
-                    values.push(a);
-                    values.len() - 1
-                });
+            PageContent::NativeForm(input, values) => {
                 let callback = self
                     .handler
                     .ok_or(Error::InvalidInput("input requires on_action"))?;
                 let initial = Document {
+                    post_effects: Default::default(),
+                    publication: None,
                     view: Arc::new(super::Declaration::new(Node::new("input").into())),
                     actions: Some(Arc::new(Bound {
                         values: Arc::new(values),
@@ -179,9 +205,9 @@ impl<A: PartialEq + Send + Sync + 'static> Page<A> {
 /// ```
 #[must_use]
 pub struct ScreenPage<A = Infallible> {
-    session: Option<Arc<std::sync::Mutex<Arc<forma_runtime::Session>>>>,
     content: Content<A>,
     paging_keys: bool,
+    post_effects: forma_runtime::PostEffects,
     pointer: forma_model::PointerSettings,
     cursor_style: forma_model::CursorStyle,
     motion: Arc<forma_model::MotionSettings>,
@@ -189,6 +215,15 @@ pub struct ScreenPage<A = Infallible> {
 }
 
 impl<A> ScreenPage<A> {
+    /// Apply an ordered list of world effects while this screen is visible.
+    pub fn post_effects(
+        mut self,
+        ids: impl IntoIterator<Item = forma_model::PostEffectId>,
+    ) -> Self {
+        self.post_effects = ids.into_iter().collect();
+        self
+    }
+
     /// Map Shift+W/S to PageContent Up/Down and Shift+A/D to Home/End.
     /// Explicit Shift shortcuts take precedence. Disabled by default.
     pub fn paging_keys(mut self, enabled: bool) -> Self {
@@ -196,13 +231,6 @@ impl<A> ScreenPage<A> {
         self
     }
 
-    pub(crate) fn session(
-        mut self,
-        session: Arc<std::sync::Mutex<Arc<forma_runtime::Session>>>,
-    ) -> Self {
-        self.session = Some(session);
-        self
-    }
     /// Set the rotation sensitivity for this screen pointer.
     pub fn pointer(mut self, value: forma_model::PointerSettings) -> Self {
         self.pointer = value;
@@ -314,6 +342,8 @@ impl Page<FormAction> {
     }
 }
 
+type FormHandler = Arc<dyn Fn(&EventContext<'_>, &FormAction) -> Result<(), Error> + Send + Sync>;
+
 /// A native form with independent submit and cancel handlers.
 /// Each unbound action closes the form.
 ///
@@ -326,8 +356,8 @@ impl Page<FormAction> {
 #[must_use]
 pub struct NativeFormPage {
     input: FormDialog<FormAction>,
-    submit: Option<Handler<FormAction>>,
-    cancel: Option<Handler<FormAction>>,
+    submit: Option<FormHandler>,
+    cancel: Option<FormHandler>,
 }
 
 impl NativeFormPage {
@@ -357,8 +387,8 @@ impl NativeFormPage {
         handler: impl Fn(&EventContext<'_>, &FormAction) -> Result<(), Error> + Send + Sync + 'static,
     ) -> Page<FormAction> {
         Page {
-            page: PageContent::NativeForm(self.input),
-            handler: Some(Arc::new(handler)),
+            page: PageContent::form(self.input),
+            handler: Some(crate::api::wheel::direct(handler)),
         }
     }
 }
@@ -371,7 +401,7 @@ impl From<NativeFormPage> for Page<FormAction> {
             cancel,
         } = form;
         Self {
-            page: PageContent::NativeForm(input),
+            page: PageContent::form(input),
             handler: None,
         }
         .on_action(move |context, action| {

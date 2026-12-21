@@ -115,7 +115,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    pub(super) fn index(&mut self) -> Result<Vec<u8>, PreviewError> {
+    pub(super) fn record(&mut self) -> Result<Vec<u8>, PreviewError> {
         let mut length = [0; 4];
         self.fill(&mut length)?;
         let len = u32::from_le_bytes(length) as usize;

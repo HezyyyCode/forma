@@ -75,7 +75,12 @@ impl<S, A> Views<S, A> {
                         .map_or_else(|| Some(Arc::clone(&self.empty)), Weak::upgrade)
                 {
                     entry.session = Arc::downgrade(session);
-                    return Ok(BoundView { view, values });
+                    return Ok(BoundView {
+                        view,
+                        values,
+                        post_effects: Default::default(),
+                        publication: None,
+                    });
                 }
                 if let Some(active) = entry.pending.upgrade() {
                     active
@@ -138,6 +143,102 @@ mod tests {
     use forma_model::{Node, NodeId, Visual};
     use forma_runtime::{Program, SurfaceSpec};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn local_commands_and_rejected_writes_leave_other_mounts_idle() {
+        use crate::{Content, Key, PageId, schedule::Inbox};
+        use forma_runtime::{
+            Command, ConnectionId, Effects, MountId, PlayerId, UpdateContext, UpdateSource, Viewer,
+        };
+        use std::time::Instant;
+
+        #[derive(Clone)]
+        enum Msg {
+            Focus,
+            Add,
+            Invalid,
+        }
+        let program = Program::<u32, Msg>::with_model(
+            || 0,
+            |model, message, _| match message {
+                Msg::Focus => Effects::from(Command::Focus(NodeId::new("label"))),
+                Msg::Add => {
+                    *model.write() += 1;
+                    Effects::none()
+                }
+                Msg::Invalid => {
+                    *model.write() += 1;
+                    Effects::from(Command::Back).then(Command::ClosePage)
+                }
+            },
+        )
+        .screen(SurfaceSpec::memoized("common"), |n| {
+            forma_model::View::from_node(Node::text("label", n.to_string()))
+        });
+        let host = ProgramHost::new(program, |_, never| match never {}).unwrap();
+        let inbox = Arc::new(Inbox::default());
+        let mounts: Vec<_> = (1..=512)
+            .map(|id| {
+                let mount = host.mount(
+                    "common".into(),
+                    Default::default(),
+                    Arc::clone(&host.initial),
+                );
+                mount
+                    .viewer
+                    .set(Viewer {
+                        player: PlayerId(id.into()),
+                        connection: ConnectionId(id),
+                    })
+                    .unwrap();
+                let subscription = Content::from(mount.content())
+                    .subscribe(Key::Page(PageId(id)), &inbox)
+                    .unwrap();
+                (mount, subscription)
+            })
+            .collect();
+        let first = &mounts[0].0;
+        let other = &mounts[1].0;
+        let event = || UpdateContext::Mounted {
+            viewer: *first.viewer.get().unwrap(),
+            surface: first.id.clone(),
+            mount: MountId(1),
+            session: lock(&first.session).id(),
+            source: UpdateSource::Input,
+        };
+        let before = (first.content().read)(None).unwrap();
+        let effects = host.reduce(Msg::Focus, event(), |_| Ok(())).unwrap();
+        assert!(matches!(
+            effects.into_iter().next(),
+            Some(Command::Focus(_))
+        ));
+        assert!(host.reduce(Msg::Invalid, event(), |_| Ok(())).is_err());
+        assert!(matches!(
+            host.reduce(Msg::Add, event(), |_| Err(crate::Error::Expired)),
+            Err(crate::Error::Expired)
+        ));
+        assert_eq!(host.read(|n| *n), 0);
+        assert!(inbox.due(Instant::now()).is_empty());
+        let unchanged = (other.content().read)(None).unwrap();
+        assert!(Arc::ptr_eq(&before.view, &unchanged.view));
+        let first_pass = before.publication.as_ref().unwrap();
+        let other_pass = unchanged.publication.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&first_pass.session, &first.session));
+        assert!(Arc::ptr_eq(&other_pass.session, &other.session));
+        assert_ne!(first_pass.sample, other_pass.sample);
+
+        for _ in 0..2 {
+            let _ = host.reduce(Msg::Add, event(), |_| Ok(())).unwrap();
+        }
+        assert_eq!(host.read(|n| *n), 2);
+        assert_eq!(inbox.due(Instant::now()).len(), mounts.len());
+        let after = (first.content().read)(None).unwrap();
+        assert!(!Arc::ptr_eq(&before.view, &after.view));
+        assert!(Arc::ptr_eq(
+            &after.view,
+            &(other.content().read)(None).unwrap().view
+        ));
+    }
 
     #[test]
     fn shared_inputs_build_once_across_concurrent_mounts_and_expire() {
@@ -229,7 +330,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&first.view, &second.view));
         assert!(Arc::ptr_eq(&second.view, &third.view));
         assert_ne!(first.view.style.appearance, second.view.style.appearance);
-        assert_eq!(first.view.presentation.unwrap().1, day.cursor);
+        assert_eq!(first.view.presentation.unwrap().cursor, day.cursor);
         host.state.set(Store::new(true));
         let next = (b.read)(None).unwrap();
         assert_eq!(first.view.style.appearance, next.view.style.appearance);

@@ -324,7 +324,7 @@ impl Panel {
         point: [i32; 2],
         delta: [i32; 2],
         index: &crate::GlyphIndex,
-    ) -> Result<Vec<(usize, forma_model::ScrollInput)>, Error> {
+    ) -> Result<(), Error> {
         let update = self.current(user).0.scrolled_at(
             index,
             point,
@@ -333,17 +333,28 @@ impl Panel {
                 .then(crate::visual_time),
         )?;
         if let Some(frame) = update.frame {
-            if self.options.scope == ScrollScope::Shared {
-                self.publish(Arc::new(frame), false, index)?;
-            } else {
-                let bound = self.personal.get(&user).is_some_and(|p| p.bound);
-                let frame = Arc::new(frame);
-                self.install(user, Arc::clone(&frame), bound, None)?;
-                let session = Arc::make_mut(self.saved.entry(user).or_default());
-                remember(session, &frame);
-            }
+            self.install_wheel(user, Arc::new(frame), false, index)?;
         }
-        Ok(update.actions)
+        Ok(())
+    }
+
+    fn install_wheel(
+        &mut self,
+        user: Connection,
+        frame: Arc<WorldPanelFrame<usize>>,
+        managed: bool,
+        index: &crate::GlyphIndex,
+    ) -> Result<(), Error> {
+        if self.options.scope == ScrollScope::Shared {
+            return self.publish(frame, false, index);
+        }
+        let bound = self.personal.get(&user).is_some_and(|p| p.bound);
+        self.install(user, Arc::clone(&frame), bound, None)?;
+        if !managed {
+            let session = Arc::make_mut(self.saved.entry(user).or_default());
+            remember(session, &frame);
+        }
+        Ok(())
     }
 }
 fn remember(session: &mut Session, frame: &WorldPanelFrame<usize>) {
@@ -352,20 +363,64 @@ fn remember(session: &mut Session, frame: &WorldPanelFrame<usize>) {
     }
 }
 
-fn published(session: &mut Arc<Session>, frame: &WorldPanelFrame<usize>) {
+fn published(
+    session: &mut Arc<Session>,
+    frame: &WorldPanelFrame<usize>,
+    sample: forma_runtime::SessionSample,
+) {
     if session.has_pending_requests()
+        || !session.diagnostics().is_empty()
         || !session.viewports().is_empty()
         || !frame.declared_scroll_regions().is_empty()
     {
-        let seq = session.sequence();
-        Arc::make_mut(session).publish(frame.declared_scroll_regions(), seq, None);
+        Arc::make_mut(session).publish(sample, frame.declared_scroll_regions(), None);
     }
 }
 
 impl Panels {
-    pub fn published(&self, id: WorldPanelId, session: &mut Arc<Session>) -> Result<(), Error> {
+    pub(crate) fn wheel_frame(
+        &self,
+        id: WorldPanelId,
+        user: Connection,
+        generation: u64,
+    ) -> Result<(Arc<WorldPanelFrame<usize>>, bool), Error> {
         let slot = self.get(id)?;
-        published(session, &lock(&slot).frame);
+        let panel = lock(&slot);
+        let (frame, _, current) = panel.current(user);
+        if !panel.viewers.contains_key(&user) || current != generation {
+            return Err(Error::Expired);
+        }
+        Ok((
+            Arc::clone(frame),
+            panel.options.motion != forma_render::motion::MotionPolicy::Reduced,
+        ))
+    }
+
+    pub(crate) fn commit_wheel(
+        &self,
+        id: WorldPanelId,
+        user: Connection,
+        previous: &Arc<WorldPanelFrame<usize>>,
+        next: &Arc<WorldPanelFrame<usize>>,
+        managed: bool,
+        index: &crate::GlyphIndex,
+    ) -> Result<(), Error> {
+        let slot = self.get(id)?;
+        let mut panel = lock(&slot);
+        if !panel.viewers.contains_key(&user) || !Arc::ptr_eq(panel.current(user).0, previous) {
+            return Err(Error::Expired);
+        }
+        panel.install_wheel(user, Arc::clone(next), managed, index)
+    }
+
+    pub fn published(
+        &self,
+        id: WorldPanelId,
+        publication: &crate::declaration::Publication,
+    ) -> Result<(), Error> {
+        let slot = self.get(id)?;
+        let mut session = lock(&publication.session);
+        published(&mut session, &lock(&slot).frame, publication.sample);
         Ok(())
     }
     pub fn session(
@@ -383,8 +438,9 @@ impl Panels {
             if let Some(session) = panel.saved.get(&user) {
                 return Ok(Some(Arc::clone(session)));
             }
-            let mut session = Arc::default();
-            published(&mut session, panel.current(user).0);
+            let mut session = Arc::<Session>::default();
+            let sample = session.sample_requests();
+            published(&mut session, panel.current(user).0, sample);
             panel.saved.insert(user, Arc::clone(&session));
             Ok(Some(session))
         } else {
@@ -430,6 +486,16 @@ impl Panels {
         }
         *previous = session;
         Ok(())
+    }
+    // Independent scroll state does not make a public panel locale-dependent.
+    pub fn invalidate_locale(&self, id: WorldPanelId, user: Connection) -> bool {
+        let Ok(slot) = self.get(id) else { return false };
+        let mut panel = lock(&slot);
+        if !panel.options.personal || !panel.viewers.contains_key(&user) {
+            return false;
+        }
+        panel.personalize(user).bound = true;
+        true
     }
     pub fn invalidate(&self, id: WorldPanelId, user: Connection) {
         if let Ok(slot) = self.get(id) {
@@ -495,7 +561,7 @@ impl Panels {
         user: Connection,
         session: &Arc<Session>,
         frame: &Arc<WorldPanelFrame<usize>>,
-        rebind: bool,
+        declaration: Option<(forma_runtime::SessionSample, bool)>,
         index: &crate::GlyphIndex,
     ) -> Result<(), Error> {
         let slot = self.get(id)?;
@@ -515,8 +581,15 @@ impl Panels {
             index,
             panel.options.motion,
         )?;
+        let rebind = declaration.is_some_and(|(_, rebind)| rebind);
         panel.install(user, Arc::clone(&next), true, (!rebind).then_some(index))?;
-        published(panel.saved.get_mut(&user).ok_or(Error::Expired)?, &next);
+        if let Some((sample, _)) = declaration {
+            published(
+                panel.saved.get_mut(&user).ok_or(Error::Expired)?,
+                &next,
+                sample,
+            );
+        }
         Ok(())
     }
 }
@@ -650,19 +723,23 @@ mod tests {
         use forma_model::{Motion, ScrollBehavior};
         use forma_render::motion::MotionPolicy;
         let mut atlas = Atlas::default();
-        let base = Arc::new(
-            WorldPanelFrame::compile(
-                &Engine::default(),
-                &mut atlas,
-                Profile::new(180, 100),
-                Node::stack("rows")
-                    .size(120, 60)
-                    .scrollable(ScrollAxis::Vertical)
-                    .scroll_behavior(ScrollBehavior::Smooth(Motion::new().duration_ms(5000)))
-                    .child(Node::new("body").size(120, 220).on_click(1usize)),
+        let mut compile = |behavior| {
+            Arc::new(
+                WorldPanelFrame::compile(
+                    &Engine::default(),
+                    &mut atlas,
+                    Profile::new(180, 100),
+                    Node::stack("rows")
+                        .size(120, 60)
+                        .scrollable(ScrollAxis::Vertical)
+                        .scroll_behavior(behavior)
+                        .child(Node::new("body").size(120, 220).on_click(1usize)),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        );
+        };
+        let base = compile(ScrollBehavior::Smooth(Motion::new().duration_ms(5000)));
+        let mut local = compile(ScrollBehavior::Immediate);
         atlas.seal();
         let moving = base
             .scrolled_at(atlas.index(), [5, 5], [0, 24], Some(crate::visual_time()))
@@ -673,6 +750,10 @@ mod tests {
         carry_scroll(&mut redraw, &moving, atlas.index(), MotionPolicy::Tick).unwrap();
         assert!(redraw.scrolling());
         assert_eq!(redraw.declared_scroll_regions()[0].destination(), [0, 24]);
+        // A viewer preference can settle the declaration without changing panel cadence.
+        carry_scroll(&mut local, &redraw, atlas.index(), MotionPolicy::Tick).unwrap();
+        assert!(!local.scrolling());
+        assert_eq!(local.declared_scroll_regions()[0].offset, [0, 24]);
         let mut still = Arc::clone(&base);
         carry_scroll(&mut still, &redraw, atlas.index(), MotionPolicy::Reduced).unwrap();
         assert!(!still.scrolling());
@@ -716,6 +797,64 @@ mod tests {
     }
 
     #[test]
+    fn locale_changes_only_rebind_personal_panels() {
+        let (mut panel, _) = panel(ScrollScope::PerViewer);
+        let user = Connection {
+            player: Uuid::nil(),
+            id: 3,
+        };
+        panel.viewers.insert(user, Weak::new());
+        let id = panel.id;
+        let region = Region::new(Uuid::nil(), panel.plane, 20.);
+        let panels = Panels::default();
+        lock(&panels.0).insert(id, panel, region);
+        let slot = panels.get(id).unwrap();
+        assert!(!panels.invalidate_locale(id, user));
+        assert!(lock(&slot).personal.is_empty());
+        let _session = panels.session(id, user, &mut Arc::default()).unwrap();
+        assert!(!panels.invalidate_locale(id, user));
+        assert!(lock(&slot).personal.is_empty());
+        lock(&slot).options.personal = true;
+        assert!(panels.invalidate_locale(id, user));
+        assert!(lock(&slot).personal[&user].bound);
+    }
+
+    #[test]
+    fn visual_panel_ticks_leave_requests_for_the_pending_declaration() {
+        let (mut panel, atlas) = panel(ScrollScope::PerViewer);
+        let user = Connection {
+            player: Uuid::nil(),
+            id: 6,
+        };
+        let id = panel.id;
+        panel.viewers.insert(user, Weak::new());
+        let frame = Arc::clone(&panel.frame);
+        let mut session = Session::default();
+        session.scroll_by(forma_model::NodeId::new("rows"), [0, 20]);
+        let session = Arc::new(session);
+        panel.saved.insert(user, Arc::clone(&session));
+        let region = Region::new(Uuid::nil(), panel.plane, 20.);
+        let panels = Panels::default();
+        lock(&panels.0).insert(id, panel, region);
+        panels
+            .deliver(id, user, &session, &frame, None, atlas.index())
+            .unwrap();
+        let slot = panels.get(id).unwrap();
+        assert!(lock(&slot).saved[&user].has_pending_requests());
+        panels
+            .deliver(
+                id,
+                user,
+                &session,
+                &frame,
+                Some((session.sample_requests(), false)),
+                atlas.index(),
+            )
+            .unwrap();
+        assert!(!lock(&slot).saved[&user].has_pending_requests());
+    }
+
+    #[test]
     fn a_departed_viewer_releases_private_bindings_and_cannot_publish_a_stale_read() {
         let (mut panel, atlas) = panel(ScrollScope::PerViewer);
         let user = Connection {
@@ -735,12 +874,26 @@ mod tests {
         lock(&panels.0).insert(id, panel, region);
         let session = panels.sessions(id, Some(user)).unwrap().pop().unwrap().1;
         panels
-            .deliver(id, user, &session, &frame, true, atlas.index())
+            .deliver(
+                id,
+                user,
+                &session,
+                &frame,
+                Some((session.sample_requests(), true)),
+                atlas.index(),
+            )
             .unwrap();
         lock(&panels.get(id).unwrap()).detach(user);
         assert!(
             panels
-                .deliver(id, user, &session, &frame, true, atlas.index())
+                .deliver(
+                    id,
+                    user,
+                    &session,
+                    &frame,
+                    Some((session.sample_requests(), true)),
+                    atlas.index()
+                )
                 .is_err()
         );
         let mut released = false;

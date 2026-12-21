@@ -22,6 +22,28 @@ pub struct HitBox {
 /// Visible rectangles in a target. The common single rectangle stays inline.
 pub type HitRegions = smallvec::SmallVec<[Rect; 1]>;
 
+/// Measured horizontal range in the target's untransformed local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeAxis {
+    /// Exact value used to lay out the thumb. Its pixel position can lose precision.
+    pub range: forma_model::RangeValue,
+    /// Whether increasing values travel toward the left.
+    pub rtl: bool,
+    /// Physical left endpoint, including the thumb's half-width where present.
+    pub origin: i32,
+    /// Distance between the two reachable endpoints. Zero means no travel.
+    pub travel: i32,
+    /// Measured thumb for preserving the grab point on initial contact.
+    pub thumb: Option<Rect>,
+}
+
+impl RangeAxis {
+    /// Limits and direction that must remain stable throughout a gesture.
+    pub fn domain(&self) -> (u32, u32, bool) {
+        (self.range.min, self.range.max, self.rtl)
+    }
+}
+
 /// A projected target for picking, keyboard navigation or hover feedback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -37,6 +59,8 @@ pub struct Hit {
     pub focus: forma_model::Focus,
     /// Enclosing focus group used for directional navigation.
     pub group: Option<usize>,
+    /// Slider geometry, shared with the retained input source.
+    pub range_axis: Option<std::sync::Arc<RangeAxis>>,
     /// Binding for captured drag phases.
     pub drag_action: Option<ActionId>,
     /// Target identity and rectangular extent.
@@ -58,6 +82,26 @@ pub struct Hit {
 }
 
 impl Hit {
+    /// Horizontal distance from the thumb center when capture starts on it.
+    pub fn grab_offset(&self, local: [i32; 2]) -> Option<i32> {
+        self.range_axis
+            .as_ref()
+            .and_then(|axis| axis.thumb)
+            .filter(|thumb| thumb.contains(f64::from(local[0]), f64::from(local[1])))
+            .map(|thumb| local[0] - thumb.left - thumb.width / 2)
+    }
+
+    /// Convert a primary pointer event to the active range, leaving ordinary
+    /// controls in their untransformed local coordinate system.
+    pub fn input_coordinates(&self, mut local: [i32; 2], offset: i32) -> ([i32; 2], [i32; 2]) {
+        let mut size = self.size;
+        if let Some(axis) = &self.range_axis {
+            size[0] = axis.travel + 1;
+            local[0] = local[0].saturating_sub(axis.origin).saturating_sub(offset);
+        }
+        (local, size)
+    }
+
     /// Map a point on the surface to a local pixel. The origin of a press must
     /// pass hit testing first. A captured drag may end outside the visible clip.
     pub fn local_pixel(&self, point: [f64; 2]) -> [i32; 2] {
@@ -82,6 +126,9 @@ impl Hit {
             && self.area.clip == other.area.clip
             && self.size == other.size
             && self.geometry == other.geometry
+            // A fresh press can grab a different exact value at the same pixel.
+            // A live drag independently checks only its captured domain.
+            && self.range_axis == other.range_axis
             && self.regions == other.regions
             && self.focus.enabled == other.focus.enabled
             && self.focus.initial == other.focus.initial
@@ -149,12 +196,12 @@ pub struct Semantics {
     pub label: SmolStr,
     /// Optional explanation of the control.
     pub description: Option<SmolStr>,
+    /// Numeric state of a range control.
+    pub range: Option<forma_model::RangeValue>,
     /// Purpose of the control.
     pub role: Role,
     /// Model-derived selection and availability.
     pub state: Control,
-    /// Transient hover, focus and press flags.
-    pub interaction: forma_model::InteractionState,
     /// Corresponding frame-local hit target, if any.
     pub target: Option<TargetId>,
 }
@@ -212,6 +259,8 @@ pub struct HitSource {
     pub focus: forma_model::Focus,
     /// Enclosing group for directional focus movement.
     pub group: Option<usize>,
+    /// Slider geometry, shared with the retained input source.
+    pub range_axis: Option<std::sync::Arc<RangeAxis>>,
     /// Binding for captured drag phases.
     pub drag_action: Option<ActionId>,
     /// Enclosing modal node, if any.

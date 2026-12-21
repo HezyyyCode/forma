@@ -8,9 +8,16 @@ use std::{
     time::Duration,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Presentation {
+    pub motion: forma_model::MotionSettings,
+    pub cursor: forma_model::CursorStyle,
+    pub accessibility: forma_model::Accessibility,
+}
+
 pub(crate) struct Declaration {
     pub indexed: Resolved<usize>,
-    pub presentation: Option<(forma_model::MotionSettings, forma_model::CursorStyle)>,
+    pub presentation: Option<Presentation>,
     pub fingerprint: u64,
     pub transitions: bool,
     pub shared: bool,
@@ -127,10 +134,15 @@ impl Declaration {
             if self.has_images() {
                 sampled.tree_mut().sample_images(image_time);
             }
-            Ok(Arc::new(Self::new(sampled)))
+            Ok(self.sampled(sampled))
         } else {
             Ok(self.sample(image_time))
         }
+    }
+    fn sampled(&self, indexed: Resolved<usize>) -> Arc<Self> {
+        let mut sampled = Self::new(indexed);
+        sampled.presentation = self.presentation;
+        Arc::new(sampled)
     }
     pub fn sample(self: &Arc<Self>, time: Duration) -> Arc<Self> {
         let Some(images) = &self.images else {
@@ -144,7 +156,7 @@ impl Declaration {
         }
         let mut indexed = self.indexed.clone();
         indexed.tree_mut().sample_images(time);
-        let sampled = Arc::new(Self::new(indexed));
+        let sampled = self.sampled(indexed);
         *crate::lock(&images.last) = Some((time, Arc::downgrade(&sampled)));
         sampled
     }
@@ -154,16 +166,28 @@ impl Declaration {
     }
 }
 
+/// Acknowledgement belongs to the host declaration, never the shared drawing.
+#[derive(Clone)]
+pub(crate) struct Publication {
+    pub session: Arc<Mutex<Arc<forma_runtime::Session>>>,
+    pub sample: forma_runtime::SessionSample,
+}
+
 /// One binding pass for an entire declaration, independent of the mount handler.
 pub(crate) struct BoundView<A> {
     pub view: Arc<Declaration>,
     pub values: Arc<Vec<A>>,
+    /// None uses page defaults. A program can explicitly publish an empty list.
+    pub post_effects: Option<forma_runtime::PostEffects>,
+    pub publication: Option<crate::declaration::Publication>,
 }
 impl<A> Clone for BoundView<A> {
     fn clone(&self) -> Self {
         Self {
             view: Arc::clone(&self.view),
             values: Arc::clone(&self.values),
+            post_effects: self.post_effects.clone(),
+            publication: self.publication.clone(),
         }
     }
 }
@@ -173,21 +197,34 @@ impl<A> BoundView<A> {
         placement: Option<HudPlacement>,
         theme: &forma_model::Theme,
     ) -> Result<Self, EngineError> {
-        let mut bound = Self::new(root, placement)?;
-        Arc::get_mut(&mut bound.view)
-            .ok_or(EngineError::InvalidState("shared new declaration"))?
-            .presentation = Some((theme.motion, theme.cursor));
-        Ok(bound)
+        Self::bind(root, placement, |view| {
+            view.presentation = Some(Presentation {
+                motion: theme.motion,
+                cursor: theme.cursor,
+                accessibility: theme.accessibility(),
+            });
+        })
     }
     pub fn new(root: Node<A>, placement: Option<HudPlacement>) -> Result<Self, EngineError> {
+        Self::bind(root, placement, |_| {})
+    }
+    fn bind(
+        root: Node<A>,
+        placement: Option<HudPlacement>,
+        configure: impl FnOnce(&mut Declaration),
+    ) -> Result<Self, EngineError> {
         let root = match placement {
             Some(layout) => layout.place(root)?,
             None => root,
         };
         let (indexed, values) = Resolved::from(root).into_indexed();
+        let mut view = Declaration::new(indexed);
+        configure(&mut view);
         Ok(Self {
-            view: Arc::new(Declaration::new(indexed)),
+            view: Arc::new(view),
             values: Arc::new(values.into_vec()),
+            post_effects: Default::default(),
+            publication: None,
         })
     }
 }

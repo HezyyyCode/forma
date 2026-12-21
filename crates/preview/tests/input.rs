@@ -26,7 +26,7 @@ fn target<'a>(snapshot: &'a Value, key: &str) -> Option<&'a Value> {
 
 #[test]
 fn preview_validates_targets_and_preserves_buttons_modifiers_and_local_pixels() {
-    let view = || {
+    let view = |_: &forma_preview::PreviewEnvironment| {
         Node::stack("root").child(
             Node::new("tool")
                 .at(10, 10)
@@ -70,6 +70,7 @@ fn preview_validates_targets_and_preserves_buttons_modifiers_and_local_pixels() 
         assert!(session.secondary_press(second, point, false).unwrap());
         session.render().unwrap();
         let press = |button, shift| Input::Press {
+            thumb_value: None,
             size: [20, 20],
             local: [3, 5],
             button,
@@ -93,7 +94,7 @@ fn dialog_tiles_and_confirmations_share_the_visible_target() {
         .interactive_native_dialog(
             "menu",
             "Menu",
-            || {
+            |_| {
                 Node::row("actions")
                     .child(
                         Node::new("open")
@@ -143,7 +144,7 @@ fn preview_routes_only_bound_keys_and_leaves_other_keys_for_focus() {
         .screen(
             "audio",
             "Audio",
-            || {
+            |_| {
                 Node::column("page")
                     .on_page_shortcut(Direction::Up, "back")
                     .child(
@@ -173,13 +174,16 @@ fn preview_routes_only_bound_keys_and_leaves_other_keys_for_focus() {
     assert_eq!(snapshot["focused"], volume);
     assert_eq!(volume_target["shortcuts"], json!(["Up", "Right"]));
     assert_eq!(volume_target["keys"], json!(["Up", "Down", "Right"]));
+    let envelope = |request: &Value| {
+        json!({"client":0, "connection":snapshot["connection"], "mount":snapshot["mount"], "request":request}).to_string()
+    };
     for request in [
         json!({"kind":"shortcut", "generation":first, "focus":volume, "key":3}),
         json!({"kind":"navigate", "generation":first, "key":3}),
         json!({"kind":"navigate", "generation":first, "key":"Right", "focus":save}),
         json!({"kind":"navigate", "generation":first, "key":"ArrowRight"}),
     ] {
-        assert!(session.request(&request.to_string()).is_err(), "{request}");
+        assert!(session.request(&envelope(&request)).is_err(), "{request}");
     }
     assert!(
         session
@@ -188,7 +192,7 @@ fn preview_routes_only_bound_keys_and_leaves_other_keys_for_focus() {
             .is_none()
     );
     let down = json!({"kind":"navigate", "generation":first, "key":"Down"});
-    let moved = session.request(&down.to_string()).unwrap();
+    let moved = session.request(&envelope(&down)).unwrap().unwrap();
     let state: Value = serde_json::from_str(&moved).unwrap();
     assert_eq!(state["focused"], *save);
     assert!(events.lock().unwrap().is_empty());
@@ -223,7 +227,7 @@ fn page_shortcuts_work_without_a_focusable_target() {
         .screen(
             "empty",
             "Empty",
-            || Node::text("title", "Empty").on_page_shortcut(Shortcut::ShiftUp, ()),
+            |_| Node::text("title", "Empty").on_page_shortcut(Shortcut::ShiftUp, ()),
             |ctx, ()| {
                 assert_eq!(ctx.input(), &Input::Shortcut(Shortcut::ShiftUp));
                 Ok(())
@@ -263,7 +267,7 @@ fn hover_follows_the_pointer_across_relayout_and_clears_on_remount() {
         .screen(
             "main",
             "Main",
-            move || {
+            move |_| {
                 let (a, b) = if model.load(Ordering::Relaxed) {
                     (60, 0)
                 } else {
@@ -301,7 +305,7 @@ fn world_hover_rejects_pending_and_superseded_input() {
             "panel",
             "Panel",
             Profile::new(100, 50),
-            || Node::new("control").size(40, 20).on_click(()),
+            |_| Node::new("control").size(40, 20).on_click(()),
             |_, _| Ok(()),
         )
         .into_session()
@@ -311,6 +315,7 @@ fn world_hover_rejects_pending_and_superseded_input() {
         session
             .set_world_hover(first, Some(forma_preview::WorldHover::Control(0)))
             .unwrap()
+            .is_some()
     );
     session.open(0).unwrap();
     assert!(session.set_world_hover(first, None).is_err());
@@ -328,7 +333,7 @@ fn semantic_feedback_preserves_the_published_pixels_without_requesting_a_repaint
         .screen(
             "buttons",
             "Buttons",
-            || {
+            |_| {
                 Node::stack("root")
                     .child(Node::new("a").size(40, 20).bg_rgb(0xff0000).on_click(()))
                     .child(

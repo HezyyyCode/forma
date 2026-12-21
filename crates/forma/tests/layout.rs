@@ -652,3 +652,56 @@ fn rtl_scrolling_starts_at_the_right_and_keeps_physical_coordinates() {
     assert_eq!(bounds(&end, "second").left, 0);
     assert_eq!(bounds(&end, "pinned").left, 7);
 }
+
+#[test]
+fn a_cover_uses_the_final_flow_box_and_rejects_cross_scope_dependencies() {
+    let cover = |target: &str| {
+        Node::new("marker").position(Position::Cover {
+            target: target.into(),
+        })
+    };
+    let engine = Engine::default();
+    let profile = Profile::new(200, 60);
+    let group = Node::row("group")
+        .padding(4)
+        .gap(8)
+        .child(cover("selected").size(180, 58))
+        .child(Node::new("a").size(28, 24))
+        .child(
+            Node::new("selected")
+                .size(36, 24)
+                .position(Position::Relative(5, 2)),
+        );
+    let scene = engine.project(&group, profile).unwrap();
+    let bounds = |key| {
+        scene
+            .layout
+            .boxes
+            .iter()
+            .find(|b| b.key == key)
+            .unwrap()
+            .bounds
+    };
+    assert_eq!(bounds("marker"), bounds("selected"));
+    assert_eq!(bounds("marker"), Rect::new(45, 6, 36, 24));
+    for target in [
+        "marker", "missing", "fixed", "absolute", "sticky", "other", "nested",
+    ] {
+        let invalid = Node::row("group")
+            .child(cover(target))
+            .child(Node::new("fixed").position(Position::Fixed(1, 1)))
+            .child(Node::new("absolute").at(1, 1))
+            .child(Node::new("sticky").position(Position::StickyTop(0)))
+            .child(Node::new("other").position(Position::Cover {
+                target: "item".into(),
+            }))
+            .child(Node::row("item").child(Node::new("nested")));
+        assert!(
+            matches!(
+                engine.project(&invalid, profile),
+                Err(EngineError::Layout(_))
+            ),
+            "{target}"
+        );
+    }
+}

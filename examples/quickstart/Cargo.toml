@@ -9,8 +9,6 @@ description = "Forma audio controls example"
 publish = false
 
 [dev-dependencies]
-base64.workspace = true
-wasmparser.workspace = true
 serde_json.workspace = true
 
 [lib]

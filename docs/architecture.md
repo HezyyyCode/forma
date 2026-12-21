@@ -60,10 +60,13 @@ The view derives the button’s enabled state from the score. `update` enforces 
 | Shared score | One `Store` in the match’s `ProgramHost` | Until the host is dropped or the match resets |
 | Personal settings | A host per connection, or an entry keyed by `ConnectionId` | Until the plugin clears it on disconnect |
 | A preference that survives reconnects | An entry keyed by `PlayerId` | While the host lives. Save it in the plugin for persistence across restarts. |
+| Pending work for one opening | The `WindowId` returned by `UpdateContext::window()` | A new mount or connection gets a different window, including on `Back`. |
 | Focus and scroll position | The page’s `Session` and stable control keys | `Back` restores the saved session. A new mount starts fresh. |
 | Board visibility and edit permissions | The plugin’s panel access rules and message filter | Checked on the server |
 
-Use `Program::with_context` to identify who sent a message. A viewer-specific builder such as `screen_for_viewer` identifies who reads the result. In the [two-player lobby](../crates/forma/guide/players.md), a click changes Alex’s checkbox and the shared count. Sam’s checkbox stays off.
+Both `Program::with_context` and `Program::with_model` identify who sent a message. Choose `with_model` when a message can return commands without changing shared data. In the scoreboard, `Edit` opens one player’s page and `AddPoint` writes to the match.
+
+A viewer-specific builder such as `screen_for_viewer` identifies who reads the result. In the [two-player lobby](../crates/forma/guide/players.md), a click changes Alex’s checkbox and the shared count. Sam’s checkbox stays off.
 
 ## Choose the right surface
 

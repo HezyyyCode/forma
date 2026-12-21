@@ -15,11 +15,13 @@ use forma_render::{Anchor, HudPlacement};
 use pumpkin::world::World;
 use std::{any::Any, convert::Infallible, sync::Arc};
 
-type Handler<A> = Arc<dyn Fn(&EventContext<'_>, &A) -> Result<(), Error> + Send + Sync>;
+pub(super) type Handler<A> =
+    Arc<dyn Fn(&EventContext<'_>, super::Dispatch<'_, A>) -> Result<(), Error> + Send + Sync>;
 pub(super) trait Actions: Send + Sync {
     fn values(&self) -> &dyn Any;
     fn same(&self, other: &dyn Actions) -> bool;
     fn invoke(&self, context: &EventContext<'_>, index: usize) -> Result<(), Error>;
+    fn scroll(&self, context: &EventContext<'_>, wheel: &super::WheelUpdate) -> Result<(), Error>;
 }
 struct Bound<A> {
     values: Arc<Vec<A>>,
@@ -36,10 +38,19 @@ impl<A: PartialEq + Send + Sync + 'static> Actions for Bound<A> {
             .is_some_and(|v| std::ptr::eq(v, self.values.as_ref()) || v == self.values.as_ref())
     }
     fn invoke(&self, ctx: &EventContext<'_>, index: usize) -> Result<(), Error> {
-        (self.callback)(ctx, self.values.get(index).ok_or(Error::Expired)?)
+        (self.callback)(
+            ctx,
+            super::Dispatch::Action(self.values.get(index).ok_or(Error::Expired)?),
+        )
+    }
+    fn scroll(&self, ctx: &EventContext<'_>, wheel: &super::WheelUpdate) -> Result<(), Error> {
+        (self.callback)(ctx, super::Dispatch::Wheel(&self.values, wheel))
     }
 }
 pub(super) struct Document {
+    /// None uses page defaults. A program can explicitly publish an empty list.
+    pub post_effects: Option<forma_runtime::PostEffects>,
+    pub publication: Option<crate::declaration::Publication>,
     pub view: Arc<Declaration>,
     pub actions: Option<Arc<dyn Actions>>,
 }
@@ -59,7 +70,12 @@ fn bind<A: PartialEq + Send + Sync + 'static>(
     bound: BoundView<A>,
     handler: &Option<Handler<A>>,
 ) -> Result<Document, Error> {
-    let BoundView { view, values } = bound;
+    let BoundView {
+        view,
+        values,
+        post_effects,
+        publication,
+    } = bound;
     if handler.is_none() && !values.is_empty() {
         return Err(Error::InvalidInput(
             "interactive content requires on_action",
@@ -71,7 +87,12 @@ fn bind<A: PartialEq + Send + Sync + 'static>(
             callback: Arc::clone(callback),
         }) as Arc<dyn Actions>
     });
-    Ok(Document { view, actions })
+    Ok(Document {
+        view,
+        actions,
+        post_effects,
+        publication,
+    })
 }
 fn feed<A: PartialEq + Send + Sync + 'static>(
     content: Content<A>,
@@ -91,19 +112,24 @@ fn feed<A: PartialEq + Send + Sync + 'static>(
             let reader: Reader = Arc::new(move || bind((binding.read)(placement)?, &handler));
             Ok(Feed {
                 initial: reader()?,
-                reader: subscription.is_some().then_some(reader),
+                reader: Some(reader),
                 subscription,
             })
         }
     }
 }
 
-type MountedSession = Arc<std::sync::Mutex<Arc<forma_runtime::Session>>>;
+pub(super) type FormBuilder = Arc<dyn Fn() -> Result<forma_model::NativeForm, Error> + Send + Sync>;
+
+pub(super) enum FormSource {
+    Ready(FormDialog<usize>),
+    Pending(FormBuilder),
+}
 
 pub(super) enum Surface {
     Screen {
-        session: Option<MountedSession>,
         paging_keys: bool,
+        post_effects: forma_runtime::PostEffects,
         pointer: forma_model::PointerSettings,
         cursor_style: forma_model::CursorStyle,
         motion: Arc<forma_model::MotionSettings>,
@@ -113,7 +139,7 @@ pub(super) enum Surface {
         profile: Profile,
         mode: forma_model::NativeDialogMode,
     },
-    NativeForm(FormDialog<usize>),
+    NativeForm(FormSource),
     Hud {
         placement: HudPlacement,
         order: i16,
@@ -121,7 +147,6 @@ pub(super) enum Surface {
         budget: RenderBudget,
     },
     WorldPanel {
-        session: Option<MountedSession>,
         viewer: Option<ViewerReader>,
         options: Options,
         profile: Profile,
@@ -206,7 +231,6 @@ pub struct WorldPanel<A = Infallible> {
     profile: Profile,
     options: Options,
     handler: Option<Handler<A>>,
-    session: Option<MountedSession>,
     viewer: Option<ViewerView<A>>,
     explicit_input: bool,
 }
@@ -243,14 +267,9 @@ impl<A> WorldPanel<A> {
                 shown: true,
             },
             handler: None,
-            session: None,
             viewer: None,
             explicit_input: false,
         }
-    }
-    pub(crate) fn session(mut self, session: MountedSession) -> Self {
-        self.session = Some(session);
-        self
     }
     pub(crate) fn viewer(
         mut self,
@@ -324,12 +343,16 @@ impl<A> WorldPanel<A> {
         self.options.reach = Some(reach);
         self
     }
+    pub(crate) fn on_dispatch(mut self, callback: Handler<A>) -> Self {
+        self.handler = Some(callback);
+        self
+    }
     /// Handle an accepted action with its player and logical input.
     pub fn on_action(
         mut self,
         handler: impl Fn(&EventContext<'_>, &A) -> Result<(), Error> + Send + Sync + 'static,
     ) -> Self {
-        self.handler = Some(Arc::new(handler));
+        self.handler = Some(super::wheel::direct(handler));
         if !self.explicit_input {
             self.options.interactive = true;
         }
@@ -358,7 +381,6 @@ impl<A: PartialEq + Send + Sync + 'static> WorldPanel<A> {
         }
         Ok((
             Surface::WorldPanel {
-                session: self.session,
                 viewer: self
                     .viewer
                     .filter(|_| self.options.scope == forma_runtime::ScrollScope::PerViewer)

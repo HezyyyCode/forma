@@ -135,6 +135,7 @@ unicode-linebreak = "0.1.5"
 forma = { path = "crates/forma" }
 forma-widgets = { path = "crates/widgets" }
 forma-model = { path = "crates/engine/model" }
+forma-post = { path = "crates/engine/post" }
 forma-scene = { path = "crates/engine/scene" }
 forma-layout = { path = "crates/engine/layout", default-features = false }
 forma-assets = { path = "crates/engine/assets", default-features = false }

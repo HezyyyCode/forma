@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -23,13 +24,84 @@ enum Output {
     WithSources,
 }
 
+/// Additional client resources, ordered by their path inside the pack.
+/// Resources participate in the archive hash without changing the glyph index.
+#[derive(Clone, Debug, Default)]
+pub struct PackAssets(BTreeMap<String, Arc<[u8]>>);
+
+impl PackAssets {
+    /// Whether there are any additional client resources to stage.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn conflicts(&self, name: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let prefix = format!("{name}/");
+        self.0.contains_key(name)
+            || self
+                .0
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(key, _)| key.starts_with(&prefix))
+            || name
+                .match_indices('/')
+                .any(|(at, _)| self.0.contains_key(&name[..at]))
+    }
+
+    /// Add one resource beneath `assets/<namespace>/`.
+    ///
+    /// # Errors
+    /// Rejects invalid resource names, traversal, duplicate and conflicting paths.
+    pub fn insert(
+        &mut self,
+        namespace: &str,
+        path: &str,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> io::Result<()> {
+        fn valid(s: &str) -> bool {
+            !matches!(s, "" | "." | "..")
+                && s.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+                })
+        }
+        let name = format!("assets/{namespace}/{path}");
+        if !valid(namespace) || !path.split('/').all(valid) || self.conflicts(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid or duplicate resource {name}"),
+            ));
+        }
+        self.0.insert(name, bytes.into());
+        Ok(())
+    }
+}
+
 /// A single encoding of an atlas, held exclusively through validation and staging.
 pub struct PreparedPack<'a> {
     atlas: &'a mut Atlas,
     index: Vec<u8>,
+    assets: PackAssets,
 }
 
 impl<'a> PreparedPack<'a> {
+    /// Include these resources in each staged client archive.
+    #[must_use]
+    pub fn with_assets(mut self, assets: PackAssets) -> Self {
+        self.assets = assets;
+        self
+    }
+
+    /// Stage the unpacked sources alongside the archive.
+    ///
+    /// # Errors
+    /// Reports resource collisions and staging errors.
+    pub fn stage_sources(self, directory: &Path, format: [u16; 2]) -> io::Result<StagedPack<'a>> {
+        self.stage(directory, format, Output::WithSources)
+    }
+
     /// Borrow the encoded runtime index used to validate this pack.
     pub fn index_bytes(&self) -> &[u8] {
         &self.index
@@ -158,7 +230,7 @@ impl StagedPack<'_> {
                 continue;
             };
             if !entry.is_file()
-                || !(name.starts_with("assets/forma")
+                || !(name.starts_with("assets")
                     || name == Path::new(INDEX_DIGEST)
                     || name == Path::new("forma.layers.sha1"))
                 || !name
@@ -397,7 +469,11 @@ impl Atlas {
             return Err(io::Error::other("atlas already published"));
         }
         let index = self.index().encode().map_err(io::Error::other)?;
-        Ok(PreparedPack { atlas: self, index })
+        Ok(PreparedPack {
+            atlas: self,
+            index,
+            assets: PackAssets::default(),
+        })
     }
 
     /// Stage the archive, index, hash and unpacked pack sources.
@@ -410,8 +486,7 @@ impl Atlas {
         directory: &Path,
         format: [u16; 2],
     ) -> io::Result<StagedPack<'_>> {
-        self.prepare_pack()?
-            .stage(directory, format, Output::WithSources)
+        self.prepare_pack()?.stage_sources(directory, format)
     }
 
     /// Stage the archive and runtime files without unpacking sources.
@@ -445,7 +520,11 @@ impl<'a> PreparedPack<'a> {
         format: [u16; 2],
         output: Output,
     ) -> io::Result<StagedPack<'a>> {
-        let Self { atlas, index } = self;
+        let Self {
+            atlas,
+            index,
+            assets,
+        } = self;
         fs::create_dir_all(directory)?;
         let staging = tempfile::tempdir_in(directory)?;
         let pack = staging.path().join("pack");
@@ -466,7 +545,7 @@ impl<'a> PreparedPack<'a> {
         }
         drop(index);
         let options = SimpleFileOptions::default().last_modified_time(DateTime::default());
-        let mut write = |path: &str, bytes: &[u8]| -> io::Result<()> {
+        let mut write_entry = |path: &str, bytes: &[u8]| -> io::Result<()> {
             if output == Output::WithSources {
                 let staged = pack.join(path);
                 if let Some(parent) = staged.parent() {
@@ -482,6 +561,18 @@ impl<'a> PreparedPack<'a> {
             };
             archive.start_file(path, options.compression_method(method))?;
             archive.write_all(bytes)
+        };
+        for (name, bytes) in &assets.0 {
+            write_entry(name, bytes)?;
+        }
+        let mut write = |path: &str, bytes: &[u8]| -> io::Result<()> {
+            if assets.conflicts(path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("generated resource collision: {path}"),
+                ));
+            }
+            write_entry(path, bytes)
         };
         {
             let mut advances: serde_json::Map<String, Value> = spaces()
@@ -665,6 +756,75 @@ impl<'a> PreparedPack<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_assets_validate_paths_and_preserve_the_index() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut atlas = Atlas::default();
+        let original = atlas.prepare_pack()?.index_bytes().to_vec();
+        let empty = atlas.stage_hud_archive(dir.path())?.hash();
+        let mut assets = PackAssets::default();
+        for path in [
+            "",
+            "/absolute",
+            "../x",
+            "a/./b",
+            "a//b",
+            "a/",
+            "a:b",
+            "a\\b",
+            "A",
+        ] {
+            assert!(assets.insert("demo", path, Vec::new()).is_err(), "{path}");
+        }
+        for namespace in ["", ".", "..", "demo/test", "Demo"] {
+            assert!(assets.insert(namespace, "effect", Vec::new()).is_err());
+        }
+        let path = "post_effect/glass.json";
+        assets.insert("demo", path, b"{}".to_vec())?;
+        assert!(assets.insert("demo", path, vec![1]).is_err());
+        assert!(assets.insert("demo", "post_effect", vec![1]).is_err());
+        assert!(
+            assets
+                .insert("demo", "post_effect/glass.json/x", vec![1])
+                .is_err()
+        );
+        let prepared = atlas.prepare_pack()?.with_assets(assets.clone());
+        assert_eq!(prepared.index_bytes(), original);
+        let hash = prepared.stage_client_archive(dir.path())?.hash();
+        assert_ne!(empty, hash);
+        assert_eq!(
+            atlas
+                .prepare_pack()?
+                .with_assets(assets.clone())
+                .stage_hud_archive(dir.path())?
+                .hash(),
+            hash
+        );
+        atlas
+            .prepare_pack()?
+            .with_assets(assets)
+            .stage_sources(dir.path(), [104, 0])?
+            .publish()?;
+        let source = dir.path().join("pack/assets/demo").join(path);
+        assert_eq!(fs::read(&source)?, b"{}");
+        Atlas::default().export(dir.path(), [104, 0])?;
+        assert!(!source.exists());
+        let mut atlas = Atlas::default();
+        for path in ["font/ui.json", "font", "font/ui.json/extra"] {
+            let mut collision = PackAssets::default();
+            collision.insert("forma", path, Vec::new())?;
+            assert!(
+                atlas
+                    .prepare_pack()?
+                    .with_assets(collision)
+                    .stage_client_archive(dir.path())
+                    .is_err(),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn runtime_only_artwork_changes_bundle_identity() -> Result<(), Box<dyn std::error::Error>> {

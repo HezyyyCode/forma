@@ -6,7 +6,7 @@ mod program;
 mod runtime;
 
 use crate::PreviewEntry;
-use drawing::{DrawingBuilder, drawing};
+use drawing::{DrawingBuilder, drawing, raw_drawing};
 use forma_assets::{Image, Mask, PixelRegistration, VectorSupport};
 use forma_model::{EngineError, FormValues, ImageRef, Input, NativeForm, Node, Profile};
 use forma_render::{CustomLayout, Engine, HudPlacement, NativeDialogSpec, motion::Tracks};
@@ -21,9 +21,11 @@ use std::{
 struct Snapshot {
     client_locale: String,
     preference: forma_i18n::LocalePreference,
-    sample_theme: Option<forma_model::Theme>,
+    sample_preferences: Option<forma_model::ThemePreferences>,
+    environment: crate::PreviewEnvironment,
+    resolved: std::sync::OnceLock<(usize, forma_model::Theme)>,
     // Only the immutable model and the viewer participate in the selector.
-    viewer_theme: std::sync::OnceLock<forma_model::Theme>,
+    preferences: std::sync::OnceLock<forma_model::ThemePreferences>,
     viewer: forma_runtime::Viewer,
     mount: forma_runtime::MountId,
     store: Arc<dyn std::any::Any + Send + Sync>,
@@ -33,12 +35,14 @@ struct Snapshot {
 impl Snapshot {
     fn set_viewer(&mut self, viewer: forma_runtime::Viewer) {
         self.viewer = viewer;
-        self.viewer_theme.take();
+        self.preferences.take();
+        self.resolved.take();
     }
 
     fn set_store(&mut self, store: Arc<dyn std::any::Any + Send + Sync>) {
         if !Arc::ptr_eq(&self.store, &store) {
-            self.viewer_theme.take();
+            self.preferences.take();
+            self.resolved.take();
             self.store = store;
         }
     }
@@ -47,8 +51,10 @@ impl Snapshot {
         Self {
             client_locale: String::new(),
             preference: Default::default(),
-            sample_theme: None,
-            viewer_theme: Default::default(),
+            sample_preferences: None,
+            preferences: Default::default(),
+            resolved: Default::default(),
+            environment: Default::default(),
             viewer: forma_runtime::Viewer {
                 player: forma_runtime::PlayerId(1),
                 connection: forma_runtime::ConnectionId(1),
@@ -70,17 +76,25 @@ enum Navigation {
 pub struct ActionContext {
     input: Input,
     state: Snapshot,
+    elapsed: Duration,
+    push_check: Result<(), EngineError>,
     scheduled: Vec<(Duration, Scheduled)>,
+    batch: Option<Vec<PendingCommands>>,
+    navigating: bool,
     navigation: Option<Navigation>,
     status: Option<String>,
 }
 
 impl ActionContext {
-    fn new(input: Input, state: Snapshot) -> Self {
+    fn new(input: Input, local: &WorkbenchLocal) -> Self {
         Self {
             input,
-            state,
+            state: local.state.clone(),
+            elapsed: local.elapsed,
+            push_check: local.history.check_push(),
             scheduled: Vec::new(),
+            batch: None,
+            navigating: false,
             navigation: None,
             status: None,
         }
@@ -115,6 +129,8 @@ impl ActionContext {
     }
 }
 
+// Only held on the dispatch stack. An external effect need not be Clone or Send.
+type PendingCommands = Box<dyn FnOnce(&mut ActionContext) -> Result<(), String>>;
 type Scheduled = Box<dyn FnOnce(&mut ActionContext) -> Result<(), String> + Send>;
 type ActionCallback = Arc<dyn Fn(&mut ActionContext) -> Result<(), String> + Send + Sync>;
 type ActionHandler<A> = Arc<dyn Fn(&mut ActionContext, &A) -> Result<(), String> + Send + Sync>;
@@ -166,6 +182,10 @@ impl EntryKind {
 struct WorkbenchEntry {
     meta: PreviewEntry,
     kind: EntryKind,
+    appearance: Option<Arc<Appearance>>,
+    post_effects: Option<Arc<ScreenEffects>>,
+    personal: bool,
+    world_motion: forma_render::motion::MotionPolicy,
 }
 
 // A staged render must never update the running session's animation tracks.
@@ -190,19 +210,18 @@ struct MotionState {
     next_motion: Option<Duration>,
 }
 
-type Appearance = dyn Fn(&Snapshot, usize) -> Option<forma_model::Theme> + Send + Sync;
+type ScreenEffects = dyn Fn(&Snapshot) -> forma_runtime::PostEffects + Send + Sync;
+type Appearance = dyn Fn(&Snapshot) -> Option<forma_model::Theme> + Send + Sync;
 
 // Cloning a workbench starts a staged update. Only builder calls edit the registry.
 #[derive(Clone, Default)]
 struct Registry {
     catalog: Option<&'static forma_i18n::Catalog>,
-    policies: std::collections::BTreeMap<usize, forma_render::motion::MotionPolicy>,
-    personal: std::collections::BTreeSet<usize>,
     samples: Vec<Snapshot>,
     viewport_samples: Vec<(String, Snapshot)>,
     representative: bool,
-    appearance: Option<Arc<Appearance>>,
-    theme_samples: Vec<(String, forma_model::Theme)>,
+    post_resources: Vec<forma_post::PostEffect>,
+    theme_samples: Vec<(String, forma_model::ThemePreferences)>,
     cursor_style: Option<forma_model::CursorStyle>,
     title: String,
     locale: String,
@@ -231,28 +250,50 @@ struct Registry {
 #[derive(Clone)]
 pub struct Workbench {
     registry: Arc<Registry>,
-    state: Snapshot,
     initial: Snapshot,
-    scheduled: Arc<Mutex<forma_runtime::Timers<Scheduled>>>,
     players: usize,
     shared_panels: Arc<std::collections::BTreeSet<usize>>,
+    smooth_preview: bool,
+}
+
+type PanelSessions = Arc<BTreeMap<usize, Arc<forma_runtime::Session>>>;
+
+/// One model and one clock for the workbench, independent of player count.
+#[derive(Clone)]
+pub struct WorkbenchShared {
+    store: Arc<dyn std::any::Any + Send + Sync>,
+    panels: PanelSessions,
+    tick_times: Vec<(Duration, Duration)>,
+    tick_clock: Duration,
+}
+
+/// Local navigation, pending callbacks and interaction state for one login.
+#[derive(Clone)]
+pub struct WorkbenchLocal {
+    initial_store: Arc<dyn std::any::Any + Send + Sync>,
+    // A shared clock step must not replace newer local scrolling with the same panel snapshot.
+    panel_source: std::sync::Weak<forma_runtime::Session>,
+    registry: Arc<Registry>,
+    state: Snapshot,
+    scheduled: Arc<Mutex<forma_runtime::Timers<Scheduled>>>,
+    shared_panels: Arc<std::collections::BTreeSet<usize>>,
     closed: bool,
-    mount: forma_runtime::MountId,
     revision: u64,
     active: usize,
-    panels: Arc<BTreeMap<usize, Arc<forma_runtime::Session>>>,
+    panels: PanelSessions,
     history: forma_runtime::Navigator<(usize, Arc<forma_runtime::Session>)>,
     status: Option<String>,
     elapsed: Duration,
-    tick_times: Vec<(Duration, Duration)>,
-    tick_clock: Duration,
-
     smooth_preview: bool,
-    reduced_motion: bool,
     motion: Motion,
 }
 
 impl Workbench {
+    /// Resources declared on all screens, including inactive effects.
+    pub fn post_resources(&self) -> &[forma_post::PostEffect] {
+        &self.registry.post_resources
+    }
+
     /// Start an empty workbench to register individual views manually.
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -261,25 +302,10 @@ impl Workbench {
                 locale: "en-US".into(),
                 ..Registry::default()
             }),
-            state: Snapshot::new(()),
             initial: Snapshot::new(()),
-            scheduled: Default::default(),
             players: 1,
             shared_panels: Default::default(),
-            closed: false,
-            mount: forma_runtime::MountId::default(),
-            revision: 0,
-            active: 0,
-            history: forma_runtime::Navigator::default(),
-            panels: Arc::default(),
-            status: None,
-            elapsed: Duration::ZERO,
-            tick_times: Vec::new(),
-            tick_clock: Duration::ZERO,
-
             smooth_preview: false,
-            reduced_motion: false,
-            motion: Motion::default(),
         }
     }
 
@@ -410,7 +436,6 @@ impl Workbench {
         hook: impl Fn(Duration) + Send + Sync + 'static,
     ) -> Self {
         let clamped = interval.max(Duration::from_millis(16));
-        self.tick_times.push((clamped, Duration::ZERO));
         self.registry_mut()
             .tick_hooks
             .push((clamped, Arc::new(hook)));
@@ -442,6 +467,10 @@ impl Workbench {
                 route: None,
             },
             kind,
+            appearance: None,
+            post_effects: None,
+            personal: false,
+            world_motion: forma_render::motion::MotionPolicy::Economy,
         });
         self
     }
@@ -451,12 +480,12 @@ impl Workbench {
         self,
         id: impl Into<String>,
         title: impl Into<String>,
-        builder: impl Fn() -> Node<A> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> Node<A> + Send + Sync + 'static,
         on_action: impl Fn(&mut ActionContext, &A) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         let handler: ActionHandler<A> = Arc::new(on_action);
-        let builder = drawing(
-            move |_| Ok(builder()),
+        let builder = raw_drawing(
+            move |env| Ok(builder(env)),
             move |act| WorkbenchAction::bind(&handler, act),
         );
         self.push_entry(id, title, "Screens", EntryKind::Screen(builder))
@@ -468,10 +497,10 @@ impl Workbench {
         id: impl Into<String>,
         title: impl Into<String>,
         layout: HudPlacement,
-        builder: impl Fn() -> Node<Infallible> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> Node<Infallible> + Send + Sync + 'static,
     ) -> Self {
-        let builder = drawing(
-            move |_| layout.place(builder()),
+        let builder = raw_drawing(
+            move |env| layout.place(builder(env)),
             WorkbenchAction::from_infallible,
         );
         self.push_entry(id, title, "HUD", EntryKind::Hud(builder))
@@ -482,12 +511,15 @@ impl Workbench {
         self,
         id: impl Into<String>,
         title: impl Into<String>,
-        builder: impl Fn() -> Vec<(HudPlacement, Node<Infallible>)> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> Vec<(HudPlacement, Node<Infallible>)>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
-        let builder = drawing(
-            move |_| {
+        let builder = raw_drawing(
+            move |env| {
                 let mut root = Node::stack("hud-stack");
-                for (index, (layout, view)) in builder().into_iter().enumerate() {
+                for (index, (layout, view)) in builder(env).into_iter().enumerate() {
                     let placed = layout.place(view)?;
                     root = root.child(placed.scoped(&format!("hud-{index}")));
                 }
@@ -503,10 +535,17 @@ impl Workbench {
         self,
         id: impl Into<String>,
         title: impl Into<String>,
-        builder: impl Fn() -> NativeDialogSpec<Infallible> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> NativeDialogSpec<Infallible>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
-        let builder = Arc::new(move |_: &Snapshot| {
-            Ok(builder().map_actions(WorkbenchAction::from_infallible))
+        let builder = Arc::new(move |state: &Snapshot| {
+            let mut spec = builder(&state.environment);
+            if state.environment.reduced_motion {
+                spec.root_mut().reduce_motion();
+            }
+            Ok(spec.map_actions(WorkbenchAction::from_infallible))
         });
         self.push_entry(
             id,
@@ -521,12 +560,16 @@ impl Workbench {
         self,
         id: impl Into<String>,
         title: impl Into<String>,
-        builder: impl Fn() -> NativeDialogSpec<A> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> NativeDialogSpec<A> + Send + Sync + 'static,
         on_action: impl Fn(&mut ActionContext, &A) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         let handler: ActionHandler<A> = Arc::new(on_action);
-        let builder = Arc::new(move |_: &Snapshot| {
-            Ok(builder().map_actions(|act| WorkbenchAction::bind(&handler, act)))
+        let builder = Arc::new(move |state: &Snapshot| {
+            let mut spec = builder(&state.environment);
+            if state.environment.reduced_motion {
+                spec.root_mut().reduce_motion();
+            }
+            Ok(spec.map_actions(|act| WorkbenchAction::bind(&handler, act)))
         });
         self.push_entry(
             id,
@@ -542,9 +585,12 @@ impl Workbench {
         id: impl Into<String>,
         title: impl Into<String>,
         profile: Profile,
-        builder: impl Fn() -> Node<Infallible> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> Node<Infallible> + Send + Sync + 'static,
     ) -> Self {
-        let builder = drawing(move |_| Ok(builder()), WorkbenchAction::from_infallible);
+        let builder = raw_drawing(
+            move |env| Ok(builder(env)),
+            WorkbenchAction::from_infallible,
+        );
         self.push_entry(
             id,
             title,
@@ -559,12 +605,12 @@ impl Workbench {
         id: impl Into<String>,
         title: impl Into<String>,
         profile: Profile,
-        builder: impl Fn() -> Node<A> + Send + Sync + 'static,
+        builder: impl Fn(&crate::PreviewEnvironment) -> Node<A> + Send + Sync + 'static,
         on_action: impl Fn(&mut ActionContext, &A) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
         let handler: ActionHandler<A> = Arc::new(on_action);
-        let builder = drawing(
-            move |_| Ok(builder()),
+        let builder = raw_drawing(
+            move |env| Ok(builder(env)),
             move |act| WorkbenchAction::bind(&handler, act),
         );
         self.push_entry(
@@ -593,10 +639,12 @@ impl Workbench {
             EntryKind::NativeForm(Arc::new(move |_| Ok(builder())), Arc::new(on_submit)),
         )
     }
+}
 
+impl Registry {
     fn engine<'a>(&self, text: &'a dyn forma_layout::TextProvider) -> Engine<'a> {
         let mut engine = Engine::new(text);
-        for (&name, &layout) in &self.registry.layouts {
+        for (&name, &layout) in &self.layouts {
             engine.custom.insert(name.into(), layout);
         }
         engine
@@ -606,13 +654,16 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PreviewApp;
+    use crate::{PreviewApp, PreviewState};
 
     #[test]
     fn scheduled_messages_belong_to_one_connection() {
-        let mut live = Workbench::new("Timers");
+        let app = Workbench::new("Timers");
+        let mut live = app.connect(app.initial.viewer);
+        let mut update = app.test_update();
         let delay = Duration::from_millis(20);
         live.input(
+            &mut update,
             WorkbenchAction(Arc::new(move |ctx| {
                 ctx.scheduled.push((
                     delay,
@@ -626,11 +677,10 @@ mod tests {
             Input::Confirm,
         )
         .unwrap();
-        let mut other = live.clone();
-        other.connect(live.viewer().unwrap());
+        let other = app.connect(app.initial.viewer);
         assert_eq!(other.next_timer(), None);
         assert_eq!(live.next_timer(), Some(delay));
-        live.advance(delay);
+        live.advance_local(&mut update, delay);
         assert_eq!(live.status.as_deref(), Some("delivered"));
         assert_eq!(live.next_timer(), None);
     }
@@ -641,13 +691,11 @@ mod tests {
             "first",
             "First",
             Default::default(),
-            || Node::new("a"),
+            |_| Node::new("a"),
         );
-        let mut staged = app.clone();
-        staged.advance(Duration::from_secs(1));
-        assert_eq!(app.elapsed(), Duration::ZERO);
+        let staged = app.clone();
         assert!(Arc::ptr_eq(&app.registry, &staged.registry));
-        let extended = staged.hud("second", "Second", Default::default(), || Node::new("b"));
+        let extended = staged.hud("second", "Second", Default::default(), |_| Node::new("b"));
         assert_eq!(app.entries().len(), 1);
         assert_eq!(extended.entries().len(), 2);
     }

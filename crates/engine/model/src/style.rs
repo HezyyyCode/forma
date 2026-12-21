@@ -145,6 +145,12 @@ pub enum Position {
     Fixed(i16, i16),
     /// Pin the child at the specified top inset while scrolling.
     StickyTop(u16),
+    /// Occupy the measured box of a direct, in-flow sibling. This node
+    /// takes no space and follows scrolling along with the sibling.
+    Cover {
+        /// Qualified key of a flow or relatively positioned sibling.
+        target: String,
+    },
     /// Place the child relative to another node.
     Anchor {
         /// Key of the reference node.
@@ -321,6 +327,21 @@ pub struct Style {
 }
 
 impl Style {
+    /// The allocated content area after logical padding and inline direction.
+    pub fn content_rect(&self, bounds: crate::Rect) -> crate::Rect {
+        let leading = if self.direction.is_some_and(crate::LayoutDirection::is_rtl) {
+            self.padding.right
+        } else {
+            self.padding.left
+        };
+        crate::Rect::new(
+            bounds.left + i32::from(leading),
+            bounds.top + i32::from(self.padding.top),
+            (bounds.width - self.padding.horizontal()).max(0),
+            (bounds.height - self.padding.vertical()).max(0),
+        )
+    }
+
     /// Whether this node occupies space in the parent's normal layout.
     pub fn in_flow(&self) -> bool {
         matches!(

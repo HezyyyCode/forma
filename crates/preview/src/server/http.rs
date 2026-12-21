@@ -1,4 +1,4 @@
-//! One request per connection. The buffer moves to the renderer with its body intact.
+//! One request per connection. Decode each operation before queueing it on the session worker.
 
 use super::{
     Server,
@@ -131,7 +131,7 @@ async fn read_route(
             .map_err(|_| Response::err("400 Bad Request", "truncated body"))?;
     }
     routes::parse(
-        Request {
+        &Request {
             line_end,
             buffer,
             body_start,
@@ -198,7 +198,7 @@ pub(super) async fn respond(
     // Keep permits through the write. Cancelling a socket task releases both the
     // queue slot and any raster it holds, even if the peer stopped reading.
     match route {
-        Route::Events => {
+        Route::Events(client) => {
             let Ok(_event) = server.events.try_acquire() else {
                 return write_response(
                     stream,
@@ -206,7 +206,7 @@ pub(super) async fn respond(
                 )
                 .await;
             };
-            events(stream, boot_id).await
+            events(stream, boot_id, server.renderer.subscribe(client)).await
         }
         Route::Index => {
             let page = Response::new("200 OK", "text/html; charset=utf-8", &server.page.html);
@@ -224,8 +224,10 @@ pub(super) async fn respond(
             write_response(stream, empty).await
         }
         Route::Session(operation) => {
-            let _admission = if matches!(operation, Operation::Pixels { .. } | Operation::Export(_))
-            {
+            let _admission = if matches!(
+                operation,
+                Operation::Pixels { .. } | Operation::Export { .. }
+            ) {
                 let Ok(permit) = server.image_requests.try_acquire() else {
                     return write_response(
                         stream,
@@ -239,13 +241,20 @@ pub(super) async fn respond(
             };
             // Export callbacks produce an owned image on the session worker.
             // Pixel requests capture a drawing and acquire a buffer only to paint it.
-            let _export = if matches!(operation, Operation::Export(_)) {
+            let _export = if matches!(operation, Operation::Export { .. }) {
                 Some(server.images.acquire().await.map_err(io::Error::other)?)
             } else {
                 None
             };
             match server.renderer.render(operation).await? {
                 Reply::Ready(response) => write_response(stream, response).await,
+                Reply::Snapshot(json) => {
+                    write_response(
+                        stream,
+                        Response::new("200 OK", "application/json; charset=utf-8", json.as_bytes()),
+                    )
+                    .await
+                }
                 Reply::Pixels(request) => {
                     let slot = Arc::clone(&server.images)
                         .acquire_owned()
@@ -258,15 +267,38 @@ pub(super) async fn respond(
     }
 }
 
-async fn events(mut stream: impl AsyncRead + AsyncWrite + Unpin, boot_id: u64) -> io::Result<()> {
+async fn events(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    boot_id: u64,
+    mut subscription: super::render::Subscription<'_>,
+) -> io::Result<()> {
+    use super::render::Notification;
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nevent: boot\ndata: {boot_id}\n\n"
     );
     timeout(SOCKET_TIMEOUT, stream.write_all(head.as_bytes())).await??;
     let mut byte = [0];
+    let mut publish = true;
     loop {
+        if publish {
+            publish = false;
+            let current = *subscription.changes.borrow_and_update();
+            let event = match current {
+                Notification::Initial => None,
+                Notification::Revision(revision) => Some(("revision", revision)),
+                Notification::Failed(connection) => Some(("failed", connection)),
+            };
+            if let Some((name, data)) = event {
+                let message = format!("event: {name}\ndata: {data}\n\n");
+                timeout(SOCKET_TIMEOUT, stream.write_all(message.as_bytes())).await??;
+            }
+        }
         tokio::select! {
             _ = stream.read(&mut byte) => return Ok(()),
+            change = subscription.changes.changed() => {
+                if change.is_err() { return Ok(()); }
+                publish = true;
+            }
             _ = sleep(Duration::from_secs(10)) => {
                 timeout(SOCKET_TIMEOUT, stream.write_all(b": ping\n\n")).await??;
             }

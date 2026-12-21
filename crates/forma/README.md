@@ -19,11 +19,11 @@ The links open Rust examples. The last column lists related [Demo pages](../../e
 
 | What you need | Controls and example | Demo key |
 | --- | --- | --- |
-| Send a message or edit a value | [`button`, `switch`, `slider`](guide/model.md#add-the-slider), [`checkbox`, `toggle_button`, `stepper`](guide/components.md#wire-controls-to-an-update) | `buttons` |
+| Send a message or edit a value | [`button`, `switch`, `slider`](guide/model.md#add-the-slider), [`checkbox`, `toggle_button`, `stepper`](guide/components.md#wire-controls-to-an-update), [`toggleable`, `choice_group`, `slider_with`](guide/components.md#compose-custom-controls) | `buttons` |
 | Choose one item or reveal a branch | [`tabs`, `radio_group`, `segmented_control`, `accordion`, `tree`](guide/components.md#choose-by-key-or-by-position) | `selection` |
 | Arrange or group children | [`column`, `row`, `panel`, `grid`, `table`, `spacer`, `divider`](guide/layout.md#allocate-space-from-the-outside-in), [`stack`, `card`](guide/model.md#add-the-slider) | `flex`, `grid` |
 | Adapt to narrow widths | [`flow`, `split_pane`, `at_width`](guide/layout.md#adapt-to-the-width-the-parent-assigns) | `grid` |
-| Show a menu | [`select`, `menu`](guide/overlays.md#open-and-close-a-dropdown), [`popover`, `context_menu`](guide/overlays.md#choose-where-a-popup-appears) | `popover` |
+| Show a menu | [`select`, `menu`, `menu_item`](guide/overlays.md#open-and-close-a-dropdown), [`popover`, `context_menu`](guide/overlays.md#choose-where-a-popup-appears) | `popover` |
 | Confirm an action or report a result | [`modal`, `tooltip`, `alert`, `loading`, `toast`](guide/overlays.md#confirm-a-destructive-action), [`badge`](guide/components.md#compose-custom-controls) | `modal` |
 | Browse data | [`list`](guide/scrolling.md#make-a-roster-scroll), [`virtual_list`, `Selection`](guide/scrolling.md#select-rows-across-a-large-list), [`scroll_view`, `scroll_bar`, `scroll_indicator`](guide/scrolling.md#link-a-scrollbar-to-its-viewport) | `scroll` |
 | Display a number or countdown | [`progress_bar`, `progress_ring`](guide/motion.md#show-a-measurement-or-countdown) | `progress` |

@@ -63,9 +63,15 @@ The threshold uses the allocated width of `roster`, which can be smaller than th
 
 If a control is cut off, inspect the parent’s content box after padding, then the child's bounds and clip. The default overflow clips content. A scrollable child needs a bounded viewport. A canvas needs an explicit size because drawing commands do not contribute to measurement.
 
+## Follow the measured box of a sibling
+
+`Position::Cover { target }` uses the qualified key of a direct sibling with `Flow` or `Relative` positioning. It copies the measured rectangle after relative offsets. The cover consumes no flow space, adds no scroll extent and scrolls together with the sibling. Missing targets, self references, indirect descendants and other positioning modes cause a layout error. A decorative cover should pass pointer input through to its siblings.
+
 ## Style a component
 
 Choose `Theme::dark()` or `Theme::light()` for the program. Use `.primary()` for emphasis, `.tone(...)` for intent and `.selected(...)` for selection. Small, medium and large buttons have minimum heights of 24, 30 and 36 logical pixels. An explicit height takes priority.
+
+`Metrics::control_padding` supplies the shared content insets. Override a component's padding and size class independently. `TabsStyle` and `SegmentedControlStyle` each configure the track, indicator, item paint, gap and insets. `RadioGroupStyle` and `MenuItemStyle` use the same `ChoiceItemStyle` fields. The selected part merges over the common item paint. Each style is resolved at its own component, so changing buttons leaves a menu's geometry and selection unchanged.
 
 The button below uses accent colors at rest. Focus adds a border, hover changes the colors and a press lowers opacity. Each patch changes only the specified properties.
 
@@ -107,6 +113,10 @@ let frame = page.resolve(&theme)?;
 ## Adjust a switch without resizing its label
 
 `.width(...)` sizes the whole row. `SwitchStyle::track_size(width, height)` sizes just the track. Music inherits the theme’s track size. Voice overrides it and places its caption first.
+
+The thumb keeps the `OnAccent` color while the track changes from neutral to `Accent`. It follows the reading direction. A second activation reverses travel from the current position. Use `SwitchStyle::track` and `SwitchStyle::thumb` for custom paint.
+
+Built-in hover, focus and press feedback mixes a color into the current solid fill on each frame. Use `PaintPatch::default().mix_background(Color::Text, 10)` to add 10% of the text color while preserving an ongoing transition. Use `.background(...)` for a fixed replacement. Both set the same `BackgroundPatch` field, so the last call wins. Mixing leaves images, gradients and opacity unchanged.
 
 ```rust
 use forma::prelude::*;

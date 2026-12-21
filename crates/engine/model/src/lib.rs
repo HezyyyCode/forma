@@ -27,8 +27,12 @@ mod interaction;
 mod node;
 mod paint;
 mod painter;
+mod post;
+pub use post::PostEffectId;
 mod progress;
-pub use progress::{Interpolation, Progress, ValueBinding, ValuePaint, ValueShape};
+pub use progress::{
+    Interpolation, Progress, ValueBinding, ValuePaint, ValueSample, ValueShape, ValueTarget,
+};
 mod profile;
 mod selection;
 mod semantics;
@@ -64,8 +68,8 @@ pub use paint::{
 pub use painter::{DisplayList, Painter};
 pub use profile::{CANVAS_HEIGHT, CANVAS_WIDTH, DENSITY, Profile, RenderBudget};
 pub use semantics::{
-    ActionId, Availability, Control, Direction, Focus, HitBehavior, InteractionState, Role, Tone,
-    ZLayer,
+    ActionId, Availability, Control, Direction, Focus, HitBehavior, InteractionState, RangeTrack,
+    RangeValue, Role, Tone, ZLayer,
 };
 pub use style::{
     Align, Appearance, Background, Border, Boundary, Constraints, GridArea, Layout, Overflow,
@@ -76,9 +80,10 @@ pub use text::{
     TextRun, TextSpan,
 };
 pub use theme::{
-    Accessibility, Color, ColorValue, ControlSize, Decoration, Feedback, FillValue, ImagePatch,
-    Metrics, MotionSettings, PaintPatch, Palette, PartStyle, Skin, StyleContext, TextStyle, Theme,
-    ThemeId, ThemeLayer, ThemePreferences, ThemeSource, TypeScale,
+    Accessibility, BackgroundPatch, Color, ColorValue, ControlSize, Decoration, Feedback,
+    FillValue, ImagePatch, Metrics, MotionRole, MotionSettings, PaintPatch, Palette, PartStyle,
+    Skin, StyleContext, TextStyle, Theme, ThemeId, ThemeLayer, ThemePreferences, ThemeSource,
+    TypeScale,
 };
 pub use transform::{Affine2, Layer};
 pub use transition::{

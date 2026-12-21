@@ -61,7 +61,18 @@ impl<M, E> Effects<M, E> {
     where
         M: 'static,
     {
-        let kind = program.surface(source.as_str())?.kind();
+        self.validate_for(program, program.surface(source.as_str())?)
+    }
+
+    pub(crate) fn validate_for<S: 'static>(
+        &self,
+        program: &Program<S, M, E>,
+        surface: &crate::Surface<S, M>,
+    ) -> Result<(), EngineError>
+    where
+        M: 'static,
+    {
+        let kind = surface.kind();
         for (index, command) in self.0.iter().enumerate() {
             if index + 1 < self.0.len()
                 && matches!(
@@ -131,13 +142,27 @@ impl<M, E> Effects<M, E> {
                     return Err(EngineError::Unsupported {
                         feature: "delayed messages",
                         surface: kind.capabilities().name,
-                        node: source.as_str().to_owned(),
+                        node: surface.id().to_string(),
                     });
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Borrow the commands in execution order for host-specific validation.
+    pub fn as_slice(&self) -> &[Command<M, E>] {
+        &self.0
+    }
+
+    /// Whether successful delivery leaves the originating page. Once validated,
+    /// only the final command can navigate.
+    pub fn navigates(&self) -> bool {
+        matches!(
+            self.0.last(),
+            Some(Command::OpenPage(_) | Command::Back | Command::ClosePage)
+        )
     }
 
     /// Return an empty batch for a model-only update.

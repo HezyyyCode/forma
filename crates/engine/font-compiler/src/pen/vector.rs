@@ -4,11 +4,109 @@ use forma_assets::{
     CarrierFont, CarrierSurface, Glyph, GlyphPlacement, Ink, MaterialId, RunFont,
     positioning::flat_carrier_slot,
 };
-use forma_model::{Affine2, EngineError, Rect, VectorGraphic};
+use forma_model::{
+    Affine2, EngineError, FillRule, Fx, Path, Rect, VectorCommand, VectorGraphic, VectorPaint,
+};
 use forma_vector::{
     CellOp, VectorConfig, classify, encode_char, eval_half_plane, opacity_from_level,
     quantize_opacity,
 };
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
+
+// A solid fill's RGB never changes coverage. Keep geometry and alpha in the
+// key, then apply the requested color when emitting cells for either surface.
+#[derive(PartialEq, Eq)]
+struct FillKey {
+    view_box: [Fx; 4],
+    path: Arc<Path>,
+    rule: FillRule,
+    alpha: u8,
+    bounds: Rect,
+    clip: Rect,
+}
+
+struct Cells {
+    ops: Rc<Vec<CellOp>>,
+    tint: Option<u32>,
+}
+
+impl Cells {
+    fn iter(&self) -> impl Iterator<Item = CellOp> {
+        self.ops.iter().cloned().map(|mut op| {
+            if let Some(color) = self.tint {
+                let (CellOp::Solid { rgb, .. } | CellOp::Edge { rgb, .. }) = &mut op;
+                *rgb = color;
+            }
+            op
+        })
+    }
+}
+
+struct CachedFill {
+    key: FillKey,
+    ops: Rc<Vec<CellOp>>,
+}
+
+thread_local! {
+    static FILLS: RefCell<VecDeque<CachedFill>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn cells(graphic: &VectorGraphic, bounds: Rect, clip: Rect, transform: Affine2) -> Cells {
+    let classify = || {
+        Rc::new(classify(
+            graphic,
+            bounds,
+            clip,
+            transform,
+            VectorConfig::default(),
+        ))
+    };
+    let uncached = || Cells {
+        ops: classify(),
+        tint: None,
+    };
+    let [VectorCommand::Fill { path, fill }] = &graphic.commands[..] else {
+        return uncached();
+    };
+    let VectorPaint::Solid(argb) = fill.paint else {
+        return uncached();
+    };
+    if transform != Affine2::IDENTITY || path.0.len() > 32 {
+        return uncached();
+    }
+    let key = FillKey {
+        view_box: graphic.view_box,
+        path: Arc::clone(path),
+        rule: fill.rule,
+        alpha: (argb >> 24) as u8,
+        bounds,
+        clip,
+    };
+    let tint = Some(argb & 0x00ff_ffff);
+    let hit = FILLS.with_borrow(|cache| {
+        cache
+            .iter()
+            .rev()
+            .find(|entry| entry.key == key)
+            .map(|entry| Rc::clone(&entry.ops))
+    });
+    let ops = hit.unwrap_or_else(|| {
+        let ops = classify();
+        if ops.capacity() <= 1024 {
+            FILLS.with_borrow_mut(|cache| {
+                if cache.len() >= 128 {
+                    cache.pop_front();
+                }
+                cache.push_back(CachedFill {
+                    key,
+                    ops: Rc::clone(&ops),
+                });
+            });
+        }
+        ops
+    });
+    Cells { ops, tint }
+}
 
 impl Pen<'_, '_> {
     pub(super) fn prepare_vector_tiles(&mut self, tag: MaterialId) -> Result<(), EngineError> {
@@ -28,13 +126,7 @@ impl Pen<'_, '_> {
         clip: Rect,
         extra_transform: Affine2,
     ) -> Result<(), EngineError> {
-        let ops = classify(
-            graphic,
-            bounds,
-            clip,
-            extra_transform,
-            VectorConfig::default(),
-        );
+        let ops = cells(graphic, bounds, clip, extra_transform);
         if let Some(metrics) = self.flat_metrics {
             self.emit_flat_vector(&ops, clip, metrics.stride())
         } else {
@@ -52,9 +144,9 @@ impl Pen<'_, '_> {
         }
     }
 
-    fn emit_hud_vector(&mut self, ops: &[CellOp], mat: MaterialId) -> Result<(), EngineError> {
-        for op in ops {
-            match *op {
+    fn emit_hud_vector(&mut self, ops: &Cells, mat: MaterialId) -> Result<(), EngineError> {
+        for op in ops.iter() {
+            match op {
                 CellOp::Solid { rect, alpha, rgb } => {
                     let ink = if alpha == 255 {
                         Ink::Solid
@@ -110,14 +202,14 @@ impl Pen<'_, '_> {
 
     fn emit_flat_vector(
         &mut self,
-        ops: &[CellOp],
+        ops: &Cells,
         clip: Rect,
         stride: u16,
     ) -> Result<(), EngineError> {
         let max_width = i32::from(self.output.profile.width);
         let s_i32 = i32::from(stride);
-        for op in ops {
-            match *op {
+        for op in ops.iter() {
+            match op {
                 CellOp::Solid { rect, alpha, rgb } => {
                     let ink = if alpha == 255 {
                         Ink::Solid
@@ -272,5 +364,42 @@ impl super::Output<'_> {
             });
         }
         self.flat_rows.push(row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forma_model::{Corners, Fill};
+
+    #[test]
+    fn solid_fill_reuses_coverage_without_leaking_color_alpha_or_clip() {
+        let bounds = Rect::new(0, 0, 48, 24);
+        let path = Arc::new(Path::rounded_rect(bounds, Corners::uniform(7)));
+        let sample = |color, alpha, clip| {
+            let mut graphic = VectorGraphic::new(48., 24.);
+            graphic.fill(Arc::clone(&path), Fill::alpha(color, alpha));
+            let batch = cells(&graphic, bounds, clip, Affine2::IDENTITY);
+            assert_eq!(
+                batch.iter().collect::<Vec<_>>(),
+                classify(
+                    &graphic,
+                    bounds,
+                    clip,
+                    Affine2::IDENTITY,
+                    VectorConfig::default()
+                )
+            );
+            batch.ops
+        };
+        let red = sample(0xff0000, 120, bounds);
+        let blue = sample(0x0000ff, 120, bounds);
+        assert!(Rc::ptr_eq(&red, &blue));
+        assert!(!Rc::ptr_eq(&blue, &sample(0x0000ff, 255, bounds)));
+        assert!(!Rc::ptr_eq(
+            &blue,
+            &sample(0x0000ff, 120, Rect::new(8, 4, 20, 16))
+        ));
+        assert!(sample(0xff0000, 0, bounds).is_empty());
     }
 }

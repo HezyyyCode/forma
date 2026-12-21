@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+base64.workspace = true
+wasmparser.workspace = true
 forma-native-fonts.workspace = true
 forma-preview = { workspace = true, features = ["build"] }
 anyhow.workspace = true

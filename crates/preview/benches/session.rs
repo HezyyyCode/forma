@@ -39,7 +39,7 @@ mod native {
         let mut app = Workbench::new("Bench").screen(
             "grid",
             "Grid",
-            move || grid(count, layered),
+            move |_| grid(count, layered),
             |_, _| Ok(()),
         );
         if with_assets {
@@ -89,6 +89,52 @@ mod native {
         });
     }
 
+    fn measure_connections(criterion: &mut Criterion) -> Result<()> {
+        for players in [1, 32, 128, 512] {
+            let program = Program::<_, ()>::with_model(
+                || vec![0u8; 1024 * 1024],
+                |model, (), _| {
+                    black_box(model.read());
+                    Effects::none()
+                },
+            )
+            .screen("start", |_| {
+                View::from_node(Node::new("control").size(36, 36).on_click(()))
+            });
+            let mut session = Workbench::program("Connections", program)?
+                .players(players)
+                .into_session()?;
+            for slot in 0..players {
+                session.switch_player(slot)?;
+                session.render()?;
+            }
+            let mut frame = session.render()?;
+            criterion.bench_function(
+                &format!("read-only action with {players} connections"),
+                |b| {
+                    b.iter(|| {
+                        let result = (|| -> Result<()> {
+                            let mut snapshot: serde_json::Value = serde_json::from_str(&frame)?;
+                            session.dispatch(
+                                serde_json::from_value(snapshot["generation"].take())?,
+                                0,
+                            )?;
+                            frame = session.render()?;
+                            Ok(())
+                        })();
+                        assert!(result.is_ok(), "dispatch failed: {result:?}");
+                    });
+                },
+            );
+            measure_frame(
+                criterion,
+                &format!("idle with {players} connections"),
+                session,
+            );
+        }
+        Ok(())
+    }
+
     fn measure_preview(criterion: &mut Criterion) -> Result<()> {
         let source = ImageRef::owned("tiles", 192, 128);
         let rgba = (0..192 * 128)
@@ -96,7 +142,7 @@ mod native {
             .collect();
         let app = Workbench::new("Bench")
             .image(&source, Image::from_rgba(192, 128, rgba)?)?
-            .hud("layers", "Layers", Default::default(), move || {
+            .hud("layers", "Layers", Default::default(), move |_| {
                 Node::stack("page")
                     .size(960, 540)
                     .bg_rgb(0x1b2233)
@@ -350,6 +396,79 @@ mod native {
                     black_box(update)
                 });
             });
+        }
+        group.finish();
+        Ok(())
+    }
+
+    fn measure_controls(criterion: &mut Criterion) -> Result<()> {
+        use forma_model::{Font, Theme};
+        use forma_render::motion::Tracks;
+        use forma_widgets::{checkbox, column, switch, tabs, text};
+        let theme = Theme::dark().with_font(Font::Native);
+        let view = |on| {
+            column([
+                switch("Music", on, |v| v).key("music"),
+                checkbox("Loop", on, |v| v).key("loop"),
+                tabs(
+                    [(false, text("All")), (true, text("Saved trails"))],
+                    on,
+                    |v| v,
+                )
+                .key("tabs"),
+            ])
+            .resolve(&theme)
+        };
+        let mut atlas = Atlas::default();
+        let engine = Engine::default();
+        let start = view(false)?;
+        let initial = CanvasFrame::compile(&engine, &mut atlas, start.clone())?;
+        CanvasFrame::compile(&engine, &mut atlas, view(true)?)?;
+        atlas.seal();
+        let mut group = criterion.benchmark_group("controls");
+        for (name, incremental) in [("rebuild", false), ("patch", true)] {
+            let mut tracks = Tracks::default().retarget(start.tree(), Duration::ZERO, false)?;
+            let mut frame = initial.clone();
+            frame.bind_layout(atlas.index(), &mut tracks, Duration::ZERO)?;
+            let mut tick = 0_u64;
+            // Both paths reverse the same three controls every 75 ms. Only
+            // the two samples between model updates can reuse the layout.
+            let mut sample = || -> Result<_> {
+                let now = Duration::from_millis(tick * 25);
+                let changed = tick.is_multiple_of(3);
+                if incremental && !changed {
+                    let patch = tracks.patch(now)?.ok_or("expected a control patch")?;
+                    assert!(frame.accepts(&patch));
+                    frame = frame.patched(atlas.index(), patch)?;
+                } else {
+                    let mut next = view(tick % 6 < 3)?;
+                    if changed {
+                        tracks = tracks.retarget(next.tree(), now, false)?;
+                    }
+                    tracks.sample(next.tree_mut(), now)?;
+                    frame = frame.reconcile(&engine, atlas.index(), next)?;
+                    frame.bind_layout(atlas.index(), &mut tracks, now)?;
+                }
+                frame.set_interaction(
+                    atlas.index(),
+                    now,
+                    Some(0),
+                    Some(1),
+                    changed.then_some(0),
+                )?;
+                tick += 1;
+                Ok(frame.stream().glyphs)
+            };
+            group.bench_function(
+                format!("{name} interrupted switch checkbox and tabs"),
+                |b| {
+                    b.iter(|| {
+                        let result = sample();
+                        assert!(result.is_ok(), "{result:?}");
+                        black_box(result)
+                    });
+                },
+            );
         }
         group.finish();
         Ok(())
@@ -620,6 +739,8 @@ mod native {
         measure_input(&mut criterion)?;
         measure_feedback(&mut criterion)?;
         measure_themed_feedback(&mut criterion)?;
+        measure_controls(&mut criterion)?;
+        measure_connections(&mut criterion)?;
         measure_preview(&mut criterion)?;
         measure_timers(&mut criterion);
         measure_lists(&mut criterion)?;

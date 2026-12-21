@@ -6,7 +6,14 @@ use forma::{
 
 #[test]
 fn selection_follows_keys_across_reordering_relabeling_and_new_messages() {
-    for role in [Role::Tab, Role::Radio] {
+    for (role, custom_fill) in [(Role::Tab, false), (Role::Tab, true), (Role::Radio, false)] {
+        let mut theme = Theme::dark().with_font(Font::Native);
+        if custom_fill {
+            use forma::theme::{ButtonStyle, PaintPatch};
+            theme = theme.with_style(
+                ButtonStyle::default().base(PaintPatch::default().background(Color::Accent)),
+            );
+        }
         let group = |active, reordered, title: &'static str| {
             let mut items = [("audio", text(title)), ("video", text("Video"))];
             if reordered {
@@ -26,7 +33,7 @@ fn selection_follows_keys_across_reordering_relabeling_and_new_messages() {
             };
             stack([view.key("mode")])
                 .key("prefs")
-                .resolve(&Theme::dark().with_font(forma_model::Font::Native))
+                .resolve(&theme)
                 .unwrap()
         };
         let mut atlas = Atlas::default();
@@ -63,6 +70,85 @@ fn selection_follows_keys_across_reordering_relabeling_and_new_messages() {
                     .unwrap();
             assert_eq!(frame.stream(), fresh.stream());
             assert_eq!(frame.targets(), fresh.targets());
+        }
+    }
+}
+
+#[test]
+fn choice_indicators_cross_buttons_and_reverse_without_moving_the_targets() {
+    use forma::motion::Tracks;
+    use std::time::Duration;
+
+    let theme = Theme::dark().with_font(Font::Native);
+    let engine = Engine::default();
+    for segmented in [false, true] {
+        for width in [67, 91] {
+            let view = |selected| {
+                let items = [(0, text("One").width(67)), (1, text("Two").width(width))];
+                let strip = if segmented {
+                    segmented_control(items, selected, |v| v)
+                } else {
+                    tabs(items, selected, |v| v)
+                };
+                strip.key("mode").resolve(&theme).unwrap()
+            };
+            let mut atlas = Atlas::default();
+            let start = view(0);
+            let mut tracks = Tracks::default()
+                .retarget(start.tree(), Duration::ZERO, false)
+                .unwrap();
+            let mut frame = CanvasFrame::compile(&engine, &mut atlas, start).unwrap();
+            atlas.seal();
+            frame
+                .bind_layout(atlas.index(), &mut tracks, Duration::ZERO)
+                .unwrap();
+            let targets = [frame.bounds(0).unwrap(), frame.bounds(1).unwrap()];
+            #[cfg(feature = "preview")]
+            let bundle = forma::preview::PreviewBundle::from_atlas(&atlas).unwrap();
+            let mut sample = |ms, selected| {
+                let now = Duration::from_millis(ms);
+                let mut next = view(selected);
+                tracks = tracks.retarget(next.tree(), now, false).unwrap();
+                tracks.sample(next.tree_mut(), now).unwrap();
+                frame = frame.reconcile(&engine, atlas.index(), next).unwrap();
+                frame.bind_layout(atlas.index(), &mut tracks, now).unwrap();
+                assert_eq!(
+                    [frame.bounds(0).unwrap(), frame.bounds(1).unwrap()],
+                    targets
+                );
+                let bounds = frame
+                    .layout_boxes()
+                    .iter()
+                    .find(|b| b.key == "mode/@:indicator")
+                    .unwrap()
+                    .bounds;
+                #[cfg(feature = "preview")]
+                if width == 67 {
+                    use forma::preview::{RasterOptions, Rasterizer};
+                    let pixels = Rasterizer::new(&bundle)
+                        .rasterize_canvas(&frame, bounds, RasterOptions::default())
+                        .unwrap();
+                    let [_, r, g, b] = theme.color(Color::Accent).to_be_bytes();
+                    let (pixels, rest) = pixels.as_chunks::<4>();
+                    assert!(rest.is_empty() && !pixels.is_empty());
+                    assert!(pixels.contains(&[r, g, b, 255]));
+                }
+                bounds
+            };
+            let start = sample(0, 1);
+            let mid = sample(50, 1);
+            let end = sample(200, 1);
+            assert!(start.left < mid.left && mid.left < end.left);
+            assert_eq!(start, targets[0]);
+            assert_eq!(end, targets[1]);
+            assert_eq!(sample(200, 0), end);
+            let returning = sample(250, 0);
+            assert!(mid.left < returning.left && returning.left < end.left);
+            assert_eq!(sample(250, 1), returning);
+            assert_eq!(sample(450, 1), end);
+            if width == 67 {
+                assert_eq!((mid.width, returning.width), (start.width, end.width));
+            }
         }
     }
 }

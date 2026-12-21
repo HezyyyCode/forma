@@ -62,12 +62,22 @@ pub enum SessionDiagnostic {
     /// The focus target was absent or inactive.
     MissingFocus(NodeId),
 }
+/// Requests observed when a host builds a declaration. Keep this token with
+/// the declaration, separate from any reusable drawing or animation frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionSample {
+    session: forma_model::SessionId,
+    publication: u64,
+    through: u64,
+}
+
 /// Local state for one mounted surface.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Session {
     pub(crate) sampling: bool,
     identity: Identity,
     request_sequence: u64,
+    publication: u64,
     /// Last published canvas focus and modal stack, retained while a child is open.
     navigation: Option<Box<FocusState>>,
     /// Retained scroll offsets and anchors keyed by viewport path.
@@ -116,7 +126,7 @@ impl Session {
             && self.pending_focus == other.pending_focus
             && self.animation_requests == other.animation_requests
     }
-    /// Whether successful publication needs to consume a focus or scroll request.
+    /// Whether successful publication needs to consume a focus, scroll or animation request.
     pub fn has_pending_requests(&self) -> bool {
         self.pending_focus.is_some()
             || !self.viewports.commands.is_empty()
@@ -171,17 +181,32 @@ impl Session {
     pub fn diagnostics(&self) -> &[SessionDiagnostic] {
         &self.diagnostics
     }
-    /// Sequence included in the declaration being prepared.
-    pub fn sequence(&self) -> u64 {
-        self.request_sequence
+    /// Capture before composing the declaration, even if no requests are pending.
+    pub fn sample_requests(&self) -> SessionSample {
+        SessionSample {
+            session: self.id(),
+            publication: self.publication,
+            through: self.request_sequence,
+        }
     }
-    /// Commit just the requests covered by a successful frame.
+    /// Commit the requests covered by one successfully published declaration.
+    /// Later requests stay pending. Returns false without changing state if the
+    /// sample belongs to another session or has already been superseded.
+    /// A cache hit still publishes a declaration. A visual tick does not.
     pub fn publish(
         &mut self,
+        sample: SessionSample,
         regions: &[forma_render::ScrollRegion],
-        sequence: u64,
         focus: Option<&str>,
-    ) {
+    ) -> bool {
+        if sample.session != self.id()
+            || sample.publication != self.publication
+            || sample.through > self.request_sequence
+        {
+            return false;
+        }
+        self.publication = self.publication.wrapping_add(1);
+        let sequence = sample.through;
         self.diagnostics.clear();
         self.animation_requests
             .retain(|(_, seq, _)| *seq > sequence);
@@ -237,6 +262,7 @@ impl Session {
         for region in regions {
             self.record_region(region);
         }
+        true
     }
 
     /// Synchronize a retained wheel movement without consuming requests queued
@@ -494,6 +520,57 @@ impl FocusMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declaration_acknowledgement_does_not_consume_newer_or_foreign_requests() {
+        use forma_model::{AnimationCommand, AnimationId};
+        let mut session = Session::default();
+        let old = NodeId::new("old");
+        session.request_focus(old.clone());
+        session.animate(AnimationId(old.clone()), AnimationCommand::Replay);
+        session.scroll_by(old.clone(), [0, 10]);
+        let sample = session.sample_requests();
+        let newer = NodeId::new("next");
+        session.animate(AnimationId(newer.clone()), AnimationCommand::Replay);
+        session.scroll_by(newer.clone(), [0, 20]);
+        session.request_focus(newer.clone());
+        let pending = session.clone();
+        assert!(!session.publish(Session::default().sample_requests(), &[], None));
+        assert_eq!(session, pending);
+        assert!(session.publish(sample, &[], None));
+        assert_eq!(
+            session.diagnostics(),
+            &[SessionDiagnostic::MissingViewport(old)]
+        );
+        assert_eq!(session.animation_requests.len(), 1);
+        assert_eq!(session.animation_requests[0].0.0, newer);
+        assert_eq!(session.pending_focus.as_ref().unwrap().0, newer);
+        let after = session.clone();
+        assert!(!session.publish(sample, &[], None));
+        assert_eq!(session, after);
+        assert!(session.publish(session.sample_requests(), &[], Some(newer.as_str())));
+        assert_eq!(
+            session.diagnostics(),
+            &[SessionDiagnostic::MissingViewport(newer)]
+        );
+        assert!(!session.has_pending_requests());
+    }
+
+    #[test]
+    fn a_superseded_sample_cannot_change_viewport_retention_or_diagnostics() {
+        let mut session = Session::default();
+        session.set_retention(0);
+        let stale = session.sample_requests();
+        session.request_focus(NodeId::new("not-present"));
+        assert!(session.publish(session.sample_requests(), &[], None));
+        session.set_position(
+            NodeId::new("new"),
+            forma_model::ScrollPosition::new([10, 0]),
+        );
+        let accepted = session.clone();
+        assert!(!session.publish(stale, &[], None));
+        assert_eq!(session, accepted);
+    }
 
     #[test]
     fn only_local_writes_detach_the_mounted_session() {

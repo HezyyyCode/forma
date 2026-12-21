@@ -1,5 +1,6 @@
 use crate::{cargo, root, run};
 use anyhow::{Context, Result, ensure};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::Deserialize;
 
 use std::{
@@ -94,6 +95,51 @@ pub(super) enum Task<'a> {
     Dist(Option<&'a str>),
 }
 
+fn offline_bundle(html: &str) -> Result<Vec<u8>> {
+    let (_, data) = html
+        .split_once(r#"data-module="data:application/wasm;base64,"#)
+        .context("missing embedded WASM module")?;
+    let (encoded, _) = data.split_once('"').context("unterminated WASM data URL")?;
+    let bytes = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|error| anyhow::anyhow!("invalid WASM base64: {error}"))?;
+    use wasmparser::types::EntityType;
+    let module = wasmparser::validate(&bytes)?;
+    let exports: std::collections::BTreeMap<_, _> = module
+        .as_ref()
+        .core_exports()
+        .context("expected a core WebAssembly module")?
+        .collect();
+    if !matches!(exports.get("memory"), Some(EntityType::Memory(_))) {
+        anyhow::bail!("missing exported player memory");
+    }
+    for name in [
+        "__wbindgen_start",
+        "previewwasm_new",
+        "previewwasm_info",
+        "previewwasm_render",
+        "previewwasm_request",
+        "previewwasm_pixels_hd",
+    ] {
+        if !matches!(
+            exports.get(name),
+            Some(EntityType::Func(_) | EntityType::FuncExact(_))
+        ) {
+            anyhow::bail!("missing player function {name}");
+        }
+    }
+    let (_, resources) = html
+        .split_once(r#"id="resources""#)
+        .context("missing resources")?;
+    let (_, body) = resources
+        .split_once('>')
+        .context("missing resources body")?;
+    let (encoded, _) = body.split_once('<').context("unterminated resources")?;
+    BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|error| anyhow::anyhow!("invalid resources base64: {error}"))
+}
+
 pub(super) fn verify(task: Task<'_>) -> Result<()> {
     let mut workspace = discover()?;
     if let Task::Dist(Some(example)) = task {
@@ -126,8 +172,7 @@ pub(super) fn verify(task: Task<'_>) -> Result<()> {
         let mut build = cargo();
         build.args(["run", "--locked", "--quiet", "-p", &package.name, "--"]);
         let mut test = cargo();
-        test.args(["test", "--locked", "-p", &package.name, "--test", "offline"])
-            .env("FORMA_PREVIEW_HTML", dir.join("index.html"));
+        test.args(["test", "--locked", "-p", &package.name, "--test", "offline"]);
         match task {
             Task::Parity => run(build.arg("export-html").arg(&dir))?,
             Task::Dist(_) => {
@@ -157,7 +202,11 @@ pub(super) fn verify(task: Task<'_>) -> Result<()> {
                 }
             }
         }
-        run(&mut test)?;
+        let bundle = offline_bundle(&fs::read_to_string(dir.join("index.html"))?)
+            .with_context(|| format!("invalid offline player for {name}"))?;
+        let file = tempfile::NamedTempFile::new_in(&target)?;
+        fs::write(file.path(), bundle)?;
+        run(test.env("FORMA_PREVIEW_BUNDLE", file.path()))?;
         if let Task::Dist(_) = task {
             let dest = Path::new("dist").join(name);
             forma_assets::verify::check_plugins(&dest, |p| {

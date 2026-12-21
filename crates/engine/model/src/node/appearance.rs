@@ -221,14 +221,17 @@ impl<A> Node<A> {
         self
     }
     /// Set this layer's drawing to a continuous value primitive.
-    pub fn value_paint(mut self, paint: crate::ValuePaint, value: crate::Progress) -> Self {
+    pub fn value_paint(self, paint: crate::ValuePaint, value: crate::Progress) -> Self {
+        self.value_target(crate::ValueTarget::Fixed(paint), value)
+    }
+    /// Bind a value primitive to a fixed or content-relative drawing area.
+    pub fn value_target(mut self, target: crate::ValueTarget, value: crate::Progress) -> Self {
         self.motion_spec().value = Some(std::sync::Arc::new(crate::ValueBinding {
-            paint: Some(paint),
+            paint: Some(target),
             progress: value,
         }));
-        self.dynamic().display_list(crate::DisplayList::record(|p| {
-            p.value(paint, value.sample(std::time::Duration::ZERO))
-        }))
+        self.dynamic()
+            .display_list(target.record(value.sample(std::time::Duration::ZERO)))
     }
     /// Animate changes to this layer's resolved layout bounds.
     pub fn animate_layout(mut self, motion: crate::Motion) -> Self {

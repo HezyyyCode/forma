@@ -10,7 +10,7 @@ Pass each control its current value and decide how to handle the next one in `up
 | `tabs`, `radio_group`, `segmented_control` | Keyed labels, selected key and a message constructor | The chosen key |
 | `accordion` | Header, expanded flag, body and a message constructor | The next expanded flag |
 
-A slider defaults to 128 logical pixels. Set `.width(180)`, `.width(Size::Percent(75))` or `.width(Size::Fr(1))` to resize the track and its hit region together. A fixed world panel accepts clicks. A screen also accepts drags and directional keys. Use a stepper in a native dialog.
+A slider defaults to 128 logical pixels. Set `.width(180)`, `.width(Size::Percent(75))` or `.width(Size::Fr(1))` to resize the track and its hit region together. An optional `SliderStyle::thumb` travels inside the content box. Grabbing its edge preserves the distance to its center as the model updates. A track with no remaining travel ignores pointer adjustments. A fixed world panel accepts clicks. A screen also accepts drags and directional keys. Use a stepper in a native dialog.
 
 Set `.enabled(false)` to disable a subtree or `.loading(true)` to mark it busy. `.selected(true)` marks a selected control. `.visible(false)` hides content while retaining its layout. Omit the view from the child iterator to reclaim its space.
 
@@ -99,6 +99,57 @@ assert!(matches!(action.map(|b| b.dispatch(&Input::Confirm)),
 
 ## Compose custom controls
 
+Use `.customize::<SwitchStyle>(...)` or another widget style to change the built-in artwork. Use a behavior adapter when the control needs its own drawing or layout. Give the adapter a root view with a semantic label. The adapter owns primary activation and leaves the root’s geometry and child controls intact.
+
+- `toggleable` takes a `ToggleRole` and a boolean. Its root keeps its key and reads the effective value through `ctx.control.checked`.
+- `choice_group` takes a `ChoiceRole`, keyed views and the current key. Each key identifies the corresponding view root across reorders. The root reads `ctx.control.selected`. The group handles keyboard focus when the host supports it. Add your own spacing and selection artwork.
+- `slider_with` keeps its root key and also owns drag input and the horizontal adjustment shortcuts.
+
+A slider receives a clamped fraction, follows the resolved reading direction and disables a single-value range. By default `slider_with` maps the full content width to the range. Use `.range_insets(leading, trailing)` to align the endpoints with custom artwork. Insets are measured after padding and swap sides in right-to-left layouts. It replaces the root’s left and right bindings even at the end of the range. Other shortcuts, including shifted arrows, stay available. The numeric value and limits are exposed through `Semantics::range` independently of the label.
+
+```rust
+use forma::prelude::*;
+
+let lamp = View::compose(|ctx| {
+    let ink = if ctx.control.checked { Color::Accent } else { Color::Control };
+    Ok(ctx.node().size(28, 16).rounded(8).bg_rgb(ctx.theme.color(ink)))
+});
+let pin = toggleable(ToggleRole::Switch, lamp.key("pin"), false, |on| on)
+    .label("Pin trail").checked(true).resolve(&Theme::dark())?;
+assert_eq!(pin.tree().role, Role::Switch);
+assert_eq!(pin.tree().key, "pin");
+assert!(pin.tree().state.checked);
+
+let pages = choice_group(ChoiceRole::MenuItem, [
+    ("all", menu_item("All trails")),
+    ("saved", menu_item("Saved trails")),
+], "saved", |page| page).gap(8).resolve(&Theme::dark())?;
+assert!(pages.tree().children[1].state.selected);
+
+let level = slider_with(10..=90, 50, |value| value, |fraction| {
+    stack([progress_bar(fraction).size(180, 6)])
+        .justify(Align::Center).size(180, 34)
+}).label("Volume");
+assert_eq!(level.resolve(&Theme::dark())?.tree().role, Role::Slider);
+# Ok::<(), EngineError>(())
+```
+
+A width alternative replaces the entire view at that slot, including its bindings. To vary only the artwork, place the alternative inside a stable interactive root, for example `toggleable(ToggleRole::Checkbox, row([compact.at_width(180, wide)]), checked, change)`. To switch between different controls, declare each branch with its own behavior as in the [responsive picker](#choose-by-key-or-by-position).
+
+The role identifies what the user can do. The model supplies persistent values, while the frame tracks hover, focus and press.
+
+| Widget | Role | Persistent state |
+| --- | --- | --- |
+| `switch`, `checkbox` | `Switch`, `Checkbox` | `checked` |
+| `toggle_button` | `Toggle` | `checked` |
+| `toggleable` | `Toggle`, `Switch` or `Checkbox` | `checked` |
+| `tabs`, `menu_item` | `Tab`, `MenuItem` | `selected` |
+| `segmented_control`, `radio_group` | `Radio` in a `RadioGroup` | `checked` identifies the current value. The built-in choices also set `selected` for styling. |
+| `choice_group` | `Tab`, `Radio` or `MenuItem` | `selected` for each role and `checked` for radio and segment choices |
+| `slider`, `slider_with` | `Slider` | `range` carries `min`, `max` and `value`. |
+
+Use `View::try_modify_with` for custom behavior that needs the resolved control state, capabilities or layout direction.
+
 A label can itself be a view. The row and count badge below form one button. The explicit label includes the current unread count.
 
 ```rust
@@ -134,7 +185,7 @@ Use `Visual<'_>` for decorations and HUD content. Embed it in an interactive par
 
 ## Choose by key or by position
 
-`tabs`, `radio_group` and `segmented_control` receive pairs of keys and views, the selected key and a message constructor. Keys can be any owned, comparable, cloneable value that implements `Display` and is safe to share between threads. Ensure their displayed forms are unique. Use numeric positions when order is fixed.
+`tabs`, `radio_group`, `segmented_control` and `choice_group` receive pairs of keys and views, the selected key and a message constructor. Keys can be any owned, comparable, cloneable value that implements `Display` and is safe to share between threads. Ensure their displayed forms are unique. Use numeric positions when order is fixed.
 
 ```rust
 use forma::prelude::*;

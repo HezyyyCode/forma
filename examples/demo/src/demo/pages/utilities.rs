@@ -95,7 +95,7 @@ impl Ui {
             ));
             for (i, (label, command, selected)) in choices.into_iter().enumerate() {
                 board = board.child(at(
-                    self.choice(
+                    self.radio_option(
                         format!("{key}-{i}"),
                         label,
                         Action::Display(command),
@@ -312,7 +312,7 @@ impl Ui {
             ));
         for (i, volume) in music::Volume::ALL.into_iter().enumerate() {
             let label = self.locale.percent(f64::from(volume.percent()) / 100.);
-            let button = self.choice(
+            let button = self.radio_option(
                 format!("volume-{i}"),
                 label,
                 Action::Music(Music::Volume(volume)),
@@ -337,6 +337,7 @@ impl Ui {
                     Action::Music(Music::Select(track)),
                     menu::MenuStyle::Plain,
                 )
+                .role(Role::MenuItem)
                 .state(selected(active))
                 .child(placed(
                     self.icon(

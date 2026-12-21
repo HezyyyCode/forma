@@ -186,7 +186,8 @@ pub(crate) struct Demo {
     pub(crate) player: String,
     pub(crate) online: usize,
     pub(crate) high_contrast: bool,
-    pub(crate) reduced_motion: bool,
+    pub(crate) player_reduced_motion: bool,
+    pub(crate) host_reduced_motion: bool,
     pub(crate) locale: Localizer,
     pub(crate) client_locale: Localizer,
     pub(crate) preference: LocalePreference,
@@ -201,6 +202,10 @@ impl Default for Demo {
 }
 
 impl Demo {
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.host_reduced_motion || self.player_reduced_motion
+    }
+
     pub(crate) fn new(page: DemoPage) -> Self {
         let mut demo = Self {
             score: Default::default(),
@@ -216,7 +221,8 @@ impl Demo {
             player: "Alex".into(),
             online: 24,
             high_contrast: false,
-            reduced_motion: false,
+            player_reduced_motion: false,
+            host_reduced_motion: false,
             locale: msg::CATALOG.default_locale(),
             client_locale: msg::CATALOG.default_locale(),
             preference: LocalePreference::Auto,
@@ -353,7 +359,7 @@ impl Demo {
             Activate | Undo | Redo | Clear | Direction(_) if page == DemoPage::IconEditor => {
                 return self.edit(action, local);
             }
-            Step if self.reduced_motion && matches!(page, DemoPage::Tempo | DemoPage::Motion) => {
+            Step if self.reduced_motion() && matches!(page, DemoPage::Tempo | DemoPage::Motion) => {
                 let step = if page == DemoPage::Tempo {
                     simulation::TEMPO_BEAT
                 } else {
@@ -449,8 +455,11 @@ impl Demo {
             Contrast if self.overlay == Overlay::Preferences || showcase => {
                 self.high_contrast = !self.high_contrast
             }
-            Motion if self.overlay == Overlay::Preferences || showcase => {
-                self.reduced_motion = !self.reduced_motion
+            Motion
+                if !self.host_reduced_motion
+                    && (self.overlay == Overlay::Preferences || showcase) =>
+            {
+                self.player_reduced_motion = !self.player_reduced_motion
             }
             Set(0, value) if page == DemoPage::Themes && usize::from(value) < THEMES.len() => {
                 self.theme = value
@@ -511,6 +520,20 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_motion_rejects_stale_toggles_and_preserves_personal_choices() {
+        let mut demo = Demo::default();
+        demo.apply(Action::Preferences).unwrap();
+        for personal in [false, true] {
+            demo.host_reduced_motion = true;
+            assert!(demo.reduced_motion());
+            assert!(demo.apply(Action::Motion).is_err());
+            demo.host_reduced_motion = false;
+            assert_eq!(demo.reduced_motion(), personal);
+            demo.apply(Action::Motion).unwrap();
+        }
+    }
 
     #[test]
     fn dashboard_opens_each_card_directly_and_respects_modal_focus() {

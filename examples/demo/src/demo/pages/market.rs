@@ -50,16 +50,20 @@ impl Ui {
                 let tip = tooltip(
                     column([text(chinese.text(label)).title(), text(english.text(label))]).gap(2),
                 );
+                let active = usize::from(selected) == index;
                 item_slot(NativeAsset::item(resource), count)
+                    .role(Role::Radio)
+                    .label(format!("{} ×{count}", item_locale.text(label)))
+                    .checked(active)
                     .key(key)
                     .size(56, 56)
                     .customize::<ItemSlotStyle>(move |style| {
-                        if usize::from(selected) != index {
+                        if !active {
                             style.body = PartStyle::default()
                                 .base(PaintPatch::default().border(0, Rgba::TRANSPARENT));
                         }
                     })
-                    .selected(usize::from(selected) == index)
+                    .selected(active)
                     .on_press(Action::Set(0, index as u8))
                     .on_secondary(Action::Set(1, 1 - locale))
                     .tooltip(tip)
@@ -78,10 +82,11 @@ impl Ui {
                 let entry = self
                     .surface(
                         &key,
-                        super::selected(active),
+                        radio_state(active),
                         false,
                         Action::Set(0, index as u8),
                     )
+                    .role(Role::Radio)
                     .named(name)
                     .draw(|p| {
                         let symbol = ["gem", "star", "drop", "compass"][index];
@@ -109,6 +114,7 @@ impl Ui {
             row([
                 column(stock)
                     .key("items")
+                    .role(Role::RadioGroup)
                     .size(460, 196)
                     .gap(10)
                     .scrollable(ScrollAxis::Vertical),
@@ -149,7 +155,10 @@ impl Ui {
                 34,
             ));
         let inventory = controls(
-            grid([Size::Fr(1); 4], items).gap(8).key("inventory"),
+            grid([Size::Fr(1); 4], items)
+                .gap(8)
+                .key("inventory")
+                .role(Role::RadioGroup),
             &theme,
         )?;
         let merchant = controls(

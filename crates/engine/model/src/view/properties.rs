@@ -35,6 +35,14 @@ impl<'a, M: 'static> View<'a, M> {
         let v = v.into();
         self.modify(move |n| n.padding(v))
     }
+    /// Inset a custom slider's selectable endpoints from its content edges.
+    /// Values follow the inline direction, including right-to-left layouts.
+    pub fn range_insets(self, leading: u16, trailing: u16) -> Self {
+        self.modify(move |mut node| {
+            node.range_track = Some(Box::new(crate::RangeTrack::Insets(leading, trailing)));
+            node
+        })
+    }
     /// Set outer spacing.
     pub fn margin(self, v: impl Into<Insets>) -> Self {
         let v = v.into();
@@ -89,10 +97,8 @@ impl<'a, M: 'static> View<'a, M> {
         self
     }
     /// Apply a local style edit with the nearest theme.
-    pub fn style_with(mut self, edit: impl FnOnce(&crate::Theme, &mut Style) + 'a) -> Self {
-        let resolve = self.resolve;
-        self.resolve = Box::new(move |ctx| Ok(resolve(ctx)?.with_style(|s| edit(ctx.theme, s))));
-        self
+    pub fn style_with(self, edit: impl FnOnce(&crate::Theme, &mut Style) + 'a) -> Self {
+        self.try_modify_with(move |ctx, node| Ok(node.with_style(|s| edit(ctx.theme, s))))
     }
     /// Set the inherited text color for this content.
     pub fn foreground(mut self, color: impl Into<crate::ColorValue>) -> Self {
@@ -344,6 +350,10 @@ impl<'a, M: 'static> View<'a, M> {
     pub fn value_paint(self, paint: crate::ValuePaint, value: crate::Progress) -> Self {
         self.modify(move |n| n.value_paint(paint, value))
     }
+    /// Bind a value primitive to a fixed or content-relative drawing area.
+    pub fn value_target(self, target: crate::ValueTarget, value: crate::Progress) -> Self {
+        self.modify(move |n| n.value_target(target, value))
+    }
     /// Choose how this layer presents continuous values.
     pub fn interpolation(self, preference: crate::Interpolation) -> Self {
         self.modify(move |n| n.interpolation(preference))
@@ -372,15 +382,17 @@ impl<'a, M: 'static> View<'a, M> {
     pub fn transition_for(self, key: crate::MotionProperty, motion: Motion) -> Self {
         self.modify(move |n| n.transition_for(key, motion))
     }
-    /// Crossfade keyed content using the current theme's navigation timing.
+    /// Crossfade keyed content using the current theme's presentation timing.
     /// Give each destination a distinct key within a stable parent.
     pub fn crossfade(mut self) -> Self {
         let resolve = self.resolve;
         self.resolve = Box::new(move |ctx| {
             let node = resolve(ctx)?;
             Ok(
-                if ctx.capabilities.local_effects && !ctx.theme.motion.reduced {
-                    node.crossfade(ctx.theme.motion.navigation)
+                if ctx.capabilities.local_effects
+                    && let Some(timing) = ctx.theme.motion_for(crate::MotionRole::Presentation)
+                {
+                    node.crossfade(timing)
                 } else {
                     node
                 },

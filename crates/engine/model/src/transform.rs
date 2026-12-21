@@ -154,6 +154,9 @@ impl Affine2 {
 pub struct Layer {
     /// Transform around the chosen pivot.
     pub transform: Affine2,
+    /// Round pure translations to logical pixels when composing this layer.
+    /// The stored transform and animation samples retain their full precision.
+    pub snap_translation: bool,
     /// Local pivot in pixels, defaulting to the center of the box.
     pub pivot: Option<[i32; 2]>,
     /// Opacity from 0 (transparent) to 255 (opaque).
@@ -168,6 +171,7 @@ impl Default for Layer {
     fn default() -> Self {
         Self {
             transform: Affine2::IDENTITY,
+            snap_translation: false,
             pivot: None,
             opacity: 255,
             visible: true,
@@ -183,8 +187,17 @@ impl Layer {
     ///
     /// Rejects composed coefficients outside the limits of [`Affine2`].
     pub fn matrix(self, rect: Rect) -> Result<Affine2, EngineError> {
-        if self.transform.offset().is_some() {
-            return Ok(self.transform);
+        if let [1., 0., 0., 1., x, y] = self.transform.0 {
+            return Ok(if self.snap_translation {
+                // Snap the displayed origin. Opposite relative offsets must
+                // agree when retargeting exactly halfway between pixels.
+                let snap = |origin: i32, delta: f64| {
+                    (f64::from(origin) + delta).round() - f64::from(origin)
+                };
+                Affine2([1., 0., 0., 1., snap(rect.left, x), snap(rect.top, y)])
+            } else {
+                self.transform
+            });
         }
         let [horizontal, vertical] = self
             .pivot

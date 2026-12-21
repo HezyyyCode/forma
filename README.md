@@ -4,47 +4,21 @@
 
 Forma is a Rust UI library for [Pumpkin plugins](docs/plugin.md) targeting **Minecraft Java Edition 26.4**. Build screens, HUDs, world panels, native dialogs and forms. Players use the standard client with a resource pack. No client mod is required.
 
-[![Forma Demo dashboard in the browser preview, with a world map, skill tree, market, Snake, icon editor and match controls](docs/demo.png)](#try-the-demo)
+[Getting started](docs/first-project.md) · [UI architecture](docs/architecture.md) · [Documentation](docs/README.md) · [Rust API](docs/README.md#api-reference)
 
-[Try the Demo](#try-the-demo) · [Run on Pumpkin](#run-on-pumpkin) · [Explore the UI architecture](docs/architecture.md)
+## Examples
 
-## Try the Demo
+You can [run all seven examples in a browser](examples/README.md) without Minecraft or Pumpkin. The [preview workbench](docs/preview.md) supplies the backgrounds behind transparent menus.
 
-Run the browser preview from the repository root with [rustup](https://rustup.rs/). The [workspace toolchain](rust-toolchain.toml) includes the WebAssembly target. The preview runs without Minecraft or Pumpkin.
-
-```sh
-cargo run -p forma-demo -- preview
-```
-
-Open the [Demo dashboard](http://127.0.0.1:4173).
-
-| Capability | Try it in the Demo |
+| Preview | Example |
 | --- | --- |
-| Interactive screens | Open **World map**, pan with **WASD** and place two pins to measure the distance in blocks. |
-| Custom drawing and pointer input | In **Icon editor**, drag across the pixel grid. Leave the editor and come back to see your drawing. |
-| World panels and HUDs | Open **World panel settings** from the layers icon. Pin **Score HUD**, edit the shared score and compare **Matchday panel** and **Score HUD** in **Views**. |
-| Native dialogs and forms | In **Views**, open **Guild Form** to enter a name, set a level and select a region. Open **Tempo** to see a live dialog. |
-| Per-player settings | Use the globe to switch to Simplified Chinese, then switch players in the workbench to compare their language choices. |
-
-The [workbench](docs/preview.md#inspect-a-frame) shows layout, hit regions and focus. It simulates player connections and world placement. Native text uses a bitmap font. Items and player skins use placeholders.
-
-## Run on Pumpkin
-
-Use the [pinned Pumpkin revision](docs/plugin.md#build-requirements). Match the server’s Rust toolchain, operating system and architecture. With Rust installed, build from the repository root.
-
-```sh
-cargo xtask dist demo
-```
-
-[Install the plugin and matching resource pack](examples/demo/README.md#install-on-pumpkin) from `dist/demo/`. Players can enable `forma.zip` locally or [download it from the server](docs/plugin.md#deliver-the-resource-pack). Join the server and run `/forma` to open the dashboard.
-
-To test multiplayer behavior, run `/forma demo match` to change the shared score. Each player can pin that score to their own HUD. The dashboard’s **Match control** card keeps a separate personal score.
-
-## Documentation
-
-[Documentation](docs/README.md) · [Examples](examples/README.md) · [Demo walkthrough](examples/demo/README.md#preview-the-demo-in-a-browser) · [Control index](crates/forma/README.md#find-a-control) · [Rust API](docs/README.md#api-reference)
-
-[Create a preview project](docs/first-project.md) or [add a UI to your plugin](docs/plugin.md).
+| [<img src="docs/screenshots/demo.png" width="460" alt="Dashboard with a world map, skill tree, market, games and drawing tools">](docs/screenshots/demo.png) | [**Demo**](examples/demo/README.md)<br>A dashboard with an interactive map, skill tree, market, pixel editor and multiplayer score controls. |
+| [<img src="docs/screenshots/material.png" width="460" alt="Wayfinder navigation rail and the selected Sunrise Ridge trail">](docs/screenshots/material.png) | [**Material**](examples/material/README.md)<br>A Material 3 trail browser with a navigation rail, saved routes and light and dark themes. |
+| [<img src="docs/screenshots/liquid-glass.png" width="460" alt="Translucent trail picker over a mountain scene">](docs/screenshots/liquid-glass.png) | [**Liquid Glass**](examples/liquid-glass/README.md)<br>A translucent menu with sliding tabs, interruptible switch animations and adjustable contrast. |
+| [<img src="docs/screenshots/post-effects.png" width="460" alt="Frosted controls with distant hills blurred by depth of field">](docs/screenshots/post-effects.png) | [**Post effects**](examples/post-effects/README.md)<br>A scene with layered effects for frosted glass, depth of field and motion trails. |
+| [<img src="docs/screenshots/quickstart.png" width="460" alt="Audio panel with a Mute music switch and Reset button">](docs/screenshots/quickstart.png) | [**Quickstart**](examples/quickstart/README.md)<br>A small audio panel that shows how a switch and a reset button update the same model. |
+| [<img src="docs/screenshots/themes.png" width="460" alt="Appearance panel with a custom meter and four color swatches">](docs/screenshots/themes.png) | [**Themes**](examples/themes/README.md)<br>A custom meter and color palette that follow each player’s theme preference. |
+| [<img src="docs/screenshots/localization.png" width="460" alt="Right-to-left Arabic party panel with an explorer count and language controls">](docs/screenshots/localization.png) | [**Localization**](examples/localization/README.md)<br>A shared party panel with English and Arabic layouts, right-to-left text and localized plural forms. |
 
 ## Contributing
 

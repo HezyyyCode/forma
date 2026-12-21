@@ -634,9 +634,23 @@ fn owned_feedback_reuses_semantics_and_preserves_published_frames() {
             .unwrap()
     );
     assert_eq!(frame.semantics, expected.semantics);
-    assert!(old.semantics.iter().any(|node| node.interaction.focused));
-    assert!(!frame.semantics.iter().any(|node| node.interaction.focused));
-    assert!(frame.semantics.iter().any(|node| node.interaction.pressed));
+    assert!(
+        old.semantics
+            .iter()
+            .any(|node| old.interaction(&node.key).focused)
+    );
+    assert!(
+        !frame
+            .semantics
+            .iter()
+            .any(|node| frame.interaction(&node.key).focused)
+    );
+    assert!(
+        frame
+            .semantics
+            .iter()
+            .any(|node| frame.interaction(&node.key).pressed)
+    );
 }
 
 #[test]
@@ -747,7 +761,9 @@ fn scroll_targets_accumulate_and_reduced_motion_settles() {
     let mut half = first.clone();
     half.advance_scroll(atlas.index(), &first, ms(50), false)
         .unwrap();
-    assert_eq!(half.declared_scroll_regions()[0].offset, [0, 20]);
+    let region = &half.declared_scroll_regions()[0];
+    assert_eq!(region.offset, [0, 20]);
+    assert_eq!(region.scroll_input([0, 40]).offset, [0, 40]);
     let second = half
         .scrolled_at(atlas.index(), [10, 10], [0, 40], Some(ms(50)))
         .unwrap()

@@ -12,6 +12,7 @@ fn each_configuration_reaches_the_runtime_without_losing_its_budget() {
     };
     let inbox = Arc::new(Inbox::default());
     let canvas: Page = Page::screen(PassiveNode::new("page"))
+        .post_effects([forma_model::PostEffectId::new("demo:glass")])
         .motion(forma_model::MotionSettings {
             focus_ms: 0,
             ..Default::default()
@@ -22,11 +23,13 @@ fn each_configuration_reaches_the_runtime_without_losing_its_budget() {
     let Surface::Screen {
         motion,
         budget: actual,
+        post_effects,
         ..
     } = surface
     else {
         panic!("expected canvas")
     };
+    assert_eq!(post_effects.as_slice()[0].as_str(), "demo:glass");
     assert_eq!(motion.focus_ms, 0);
     assert!(!motion.reduced);
     assert_eq!(actual, budget);

@@ -49,6 +49,7 @@ pub(crate) struct Texture {
 /// Decoded glyph index and sample textures for offline or native rasterization.
 #[derive(Debug)]
 pub struct PreviewBundle {
+    pub(crate) post: Arc<crate::post::Resources>,
     index: Arc<GlyphIndex>,
     textures: Vec<Texture>,
     tiles: std::collections::BTreeMap<usize, Texture>,
@@ -62,22 +63,62 @@ impl PreviewBundle {
     /// Returns an error if serialization or compression fails, or if the
     /// uncompressed records exceed the decoder's 128 MiB limit.
     pub fn encode(atlas: &Atlas) -> Result<Vec<u8>, EngineError> {
-        let index = atlas.index().encode()?;
-        Self::encode_index(atlas, &index)
+        Self::encode_with_post(atlas, &Default::default())
+    }
+
+    /// Attach a precompiled effect library to a live preview.
+    #[must_use]
+    pub fn with_post(mut self, resources: crate::post::Resources) -> Self {
+        self.post = Arc::new(resources);
+        self
+    }
+
+    /// Encode an atlas with the same library used for live playback.
+    /// # Errors
+    /// Rejects resources exceeding the bundle budget.
+    pub fn encode_with_post(
+        atlas: &Atlas,
+        post: &crate::post::Resources,
+    ) -> Result<Vec<u8>, EngineError> {
+        Self::encode_index(atlas, &atlas.index().encode()?, post)
     }
     /// Encode a staged pack without serializing its index a second time.
     /// # Errors
     /// Reports bundle size or compression errors.
     #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
     pub fn prepared(pack: &forma_assets::PreparedPack<'_>) -> Result<Vec<u8>, EngineError> {
-        Self::encode_index(pack.atlas(), pack.index_bytes())
+        Self::prepared_with_post(pack, &Default::default())
     }
-    fn encode_index(atlas: &Atlas, index: &[u8]) -> Result<Vec<u8>, EngineError> {
+
+    /// Encode the staged index and effect library together.
+    /// # Errors
+    /// Rejects resources exceeding the bundle budget.
+    #[cfg(all(feature = "build", not(target_arch = "wasm32")))]
+    pub fn prepared_with_post(
+        pack: &forma_assets::PreparedPack<'_>,
+        post: &crate::post::Resources,
+    ) -> Result<Vec<u8>, EngineError> {
+        Self::encode_index(pack.atlas(), pack.index_bytes(), post)
+    }
+    fn encode_index(
+        atlas: &Atlas,
+        index: &[u8],
+        post: &crate::post::Resources,
+    ) -> Result<Vec<u8>, EngineError> {
         let mut encoder = codec::Encoder::new();
         let len = u32::try_from(index.len())
             .map_err(|_| EngineError::Unavailable("preview index size overflow"))?;
         encoder.write(&len.to_le_bytes())?;
         encoder.write(index)?;
+        let library = if post.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(post).map_err(|e| EngineError::Field(e.to_string()))?
+        };
+        let len = u32::try_from(library.len())
+            .map_err(|_| EngineError::Unavailable("post library size overflow"))?;
+        encoder.write(&len.to_le_bytes())?;
+        encoder.write(&library)?;
         let mut fill = Vec::new();
         for glyph in atlas.glyphs() {
             let density = atlas.density(glyph);
@@ -158,6 +199,7 @@ impl PreviewBundle {
             index,
             textures,
             tiles,
+            post: Arc::default(),
         })
     }
     /// Load a compressed bundle without retaining the raw archive.
@@ -211,12 +253,19 @@ impl PreviewBundle {
     }
     fn decode_checked(bundle: &[u8], expected: Option<&[u8]>) -> Result<Self, PreviewError> {
         let mut decoder = codec::Decoder::new(bundle);
-        let raw = decoder.index()?;
+        let raw = decoder.record()?;
         if expected.is_some_and(|want| want != raw) {
             return Err(PreviewError::InvalidBundle);
         }
         let index = Arc::new(GlyphIndex::decode(&raw)?);
         drop(raw);
+        let library = decoder.record()?;
+        let post = if library.is_empty() {
+            Default::default()
+        } else {
+            serde_json::from_slice(&library).map_err(|_| PreviewError::InvalidBundle)?
+        };
+        drop(library);
         let mut scratch = Vec::new();
         let ordered = index.ordered();
         let mut textures = Vec::with_capacity(ordered.len());
@@ -257,7 +306,7 @@ impl PreviewBundle {
             });
         }
         decoder.finish()?;
-        Self::with_tiles(index, textures)
+        Ok(Self::with_tiles(index, textures)?.with_post(post))
     }
 
     /// Borrow the glyph and text index used to render this bundle.
@@ -422,7 +471,7 @@ mod tests {
         for broken in ["AGFzbQEAAAA", "await wasm_bindgen(", "id=\"wasm\""] {
             assert!(PreviewBundle::verify_html(&page.replace(broken, ""), &index, None).is_err());
         }
-        let end = 4 + index.len();
+        let end = 8 + index.len();
         assert!(verify(&raw[..end]).is_err());
         raw[end + 1] ^= 1;
         let changed = miniz_oxide::deflate::compress_to_vec(&raw, 6);

@@ -159,7 +159,7 @@ fn dev_server_serves_the_workbench_module_over_tcp() {
     use std::net::TcpStream;
 
     let preview =
-        Workbench::new("Server Test").world_panel("board", "Board", Profile::new(120, 80), || {
+        Workbench::new("Server Test").world_panel("board", "Board", Profile::new(120, 80), |_| {
             Node::new("tile").size(60, 24).bg_rgb(0x203040)
         });
     let session = preview.into_session().expect("session");
@@ -237,7 +237,7 @@ fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
             {
                 let count = Arc::clone(&count);
                 let shared = Arc::clone(&shared);
-                move || {
+                move |_| {
                     let moved = *shared.lock().expect("lock");
                     let value = *count.lock().expect("lock");
                     let mover = Node::new("mover")
@@ -268,7 +268,7 @@ fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
             "board",
             "Board",
             Profile::new(120, 80),
-            || {
+            |_| {
                 Node::stack("root").size(120, 80).child(
                     Node::new("open-counter")
                         .at(10, 10)
@@ -284,7 +284,7 @@ fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
                 Ok(())
             },
         )
-        .hud_stack("hud", "Multi HUD", || {
+        .hud_stack("hud", "Multi HUD", |_| {
             vec![
                 (
                     HudPlacement {
@@ -418,7 +418,7 @@ fn workbench_routes_actions_across_surfaces_and_tracks_motion() {
             margin: 2000,
             offset: [0, 0],
         },
-        || Node::new("oversized-margin").size(20, 10),
+        |_| Node::new("oversized-margin").size(20, 10),
     );
     assert!(invalid.build_atlas().is_err());
 }
@@ -1020,7 +1020,7 @@ fn animated_sheets_replay_multiple_precompiled_frames() {
                 anchor: forma_render::Anchor::TopLeft,
                 ..Default::default()
             },
-            move || {
+            move |_| {
                 Node::new("sheet").size(20, 20).paint(Paint::Image(
                     forma_model::ImageSpec::new(
                         forma_model::PixelSheet::new(sheet.clone(), 2, 1)
@@ -1060,7 +1060,7 @@ fn only_displayed_motion_schedules_preview_redraws() {
         let workbench = forma_preview::Workbench::new("Motion").screen(
             "page",
             "Page",
-            move || {
+            move |_| {
                 let base = Node::<()>::new("root").size(40, 40).bg_rgb(0xaabbcc);
                 match case {
                     0 => base.draw(|p| p.pulse(|p| p.fill(Rect::new(0, 0, 12, 12), 0xffffff))),
@@ -1096,7 +1096,7 @@ fn finished_clip_posts_one_message_after_publication() {
         .screen(
             "page",
             "Page",
-            || {
+            |_| {
                 Node::new("root")
                     .size(40, 40)
                     .bg_rgb(0xaabbcc)

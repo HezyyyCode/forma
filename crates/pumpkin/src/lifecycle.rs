@@ -52,6 +52,17 @@ pub(crate) struct Interaction {
     pub player: Weak<Player>,
     pub key: Key,
     pub generation: u64,
-    pub input: forma_model::Input,
-    pub action: usize,
+    pub event: InteractionEvent,
+}
+
+pub(crate) enum InteractionEvent {
+    Action {
+        action: usize,
+        input: forma_model::Input,
+    },
+    Wheel {
+        target: usize,
+        point: [i32; 2],
+        deltas: smallvec::SmallVec<[[i32; 2]; 1]>,
+    },
 }

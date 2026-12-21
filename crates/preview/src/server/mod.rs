@@ -42,6 +42,8 @@ impl Server {
     ) -> (Arc<Self>, tokio::task::JoinHandle<()>)
     where
         A: PreviewApp + Send,
+        A::Local: Send,
+        A::Shared: Send,
         A::Action: Send + Sync,
     {
         let (renderer, worker) = Renderer::start(session);
@@ -114,6 +116,8 @@ impl Drop for RunningServer {
 pub fn serve<A>(session: PreviewSession<A>, config: ServerConfig) -> Result<(), PreviewError>
 where
     A: PreviewApp + Send,
+    A::Local: Send,
+    A::Shared: Send,
     A::Action: Send + Sync,
 {
     let mut server = spawn(session, config)?;
@@ -133,6 +137,8 @@ pub fn spawn<A>(
 ) -> Result<RunningServer, PreviewError>
 where
     A: PreviewApp + Send,
+    A::Local: Send,
+    A::Shared: Send,
     A::Action: Send + Sync,
 {
     let page = crate::web::live_page()?;

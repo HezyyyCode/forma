@@ -4,6 +4,7 @@ mod input;
 mod scroll;
 mod value;
 pub use input::CanvasFeedback;
+pub(crate) use input::Interaction;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ pub use forma_model::{CANVAS_HEIGHT, CANVAS_WIDTH};
 pub struct CanvasFrame<Action> {
     modal_node: Option<usize>,
     hovered_tooltip: Option<String>,
+    interaction: crate::canvas::Interaction,
     declaration: Option<Arc<Node>>,
     stream: Arc<GlyphStream>,
     plan: Option<RenderPlan>,
@@ -33,7 +35,7 @@ pub struct CanvasFrame<Action> {
     routes: input::Shortcuts,
     targets: Arc<crate::bindings::Targets>,
     boxes: Arc<[forma_scene::BoxInfo]>,
-    /// Labels, roles and interaction state for projected controls.
+    /// Labels, roles and model state for projected controls.
     pub semantics: Arc<[forma_scene::Semantics]>,
     /// Canvas motion settings used for focus and retained scrolling.
     pub motion: Arc<forma_model::MotionSettings>,
@@ -279,6 +281,7 @@ impl<Action> CanvasFrame<Action> {
             static_effects,
             modal_node,
             hovered_tooltip: None,
+            interaction: Default::default(),
             declaration: plan.as_ref().map(|_| tree),
             plan,
             budget: profile.budget,

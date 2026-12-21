@@ -67,6 +67,7 @@ fn primary_drag_and_shortcuts_are_independent_of_modifier_order() {
         assert_eq!(press.dispatch(&Input::Confirm), Response::Message(1));
         assert_eq!(
             binding(tree.tree().drag_action.unwrap()).dispatch(&Input::Drag(DragEvent {
+                thumb_value: None,
                 phase: DragPhase::End,
                 size: [60, 40],
                 start: [0, 0],
@@ -521,6 +522,18 @@ fn controlled_rows_propose_anchors_and_are_not_moved_locally() {
     assert_eq!(request.proposed.anchor.as_ref().unwrap().key, "5");
     assert_eq!(request.session, session.id());
     assert_eq!(request.viewport, NodeId::new("users"));
+    let batch = frame
+        .scrolled_batch_at(atlas.index(), [5, 5], &[[0, 500], [0, -24]], None)
+        .unwrap();
+    let requests: Vec<_> = batch
+        .actions
+        .into_iter()
+        .map(|(binding, scroll)| {
+            let request = session.input(&binding, &Input::Scroll(scroll)).unwrap();
+            (request.current.offset[1], request.proposed.offset[1])
+        })
+        .collect();
+    assert_eq!(requests, [(83, 340), (340, 316)]);
     assert!(session.viewports().is_empty());
 }
 
@@ -584,7 +597,11 @@ fn a_position_command_wins_once_even_when_it_repeats_the_initial_offset() {
             .unwrap();
         assert_eq!(frame.scroll_regions().next().unwrap().1.offset, [0, 0]);
         let mut sample = frame.clone();
-        session.publish(frame.declared_scroll_regions(), session.sequence(), None);
+        session.publish(
+            session.sample_requests(),
+            frame.declared_scroll_regions(),
+            None,
+        );
         let moved = frame
             .scrolled(atlas.index(), [5, 5], [0, 24])
             .unwrap()
@@ -604,15 +621,15 @@ fn published_requests_are_generation_scoped_and_inactive_history_is_bounded() {
     let mut session = Session::default();
     let key = NodeId::new("rows");
     session.scroll_by(key.clone(), [0, 1]);
-    let older = session.sequence();
+    let older = session.sample_requests();
     session.scroll_to(key, ScrollTarget::End);
-    session.publish(&[], older, None);
+    session.publish(older, &[], None);
     assert!(session.has_pending_requests());
-    session.publish(&[], session.sequence(), None);
+    session.publish(session.sample_requests(), &[], None);
     assert!(!session.has_pending_requests());
     for i in 0..10_000 {
         session.set_position(NodeId::new(i), ScrollPosition::new([0, 10]));
-        session.publish(&[], session.sequence(), None);
+        session.publish(session.sample_requests(), &[], None);
     }
     assert_eq!(session.viewports().len(), 32);
     session.set_retention(2);
@@ -688,7 +705,11 @@ fn retained_wheel_updates_the_bar_and_suspends_follow_before_another_action() {
     let frame =
         CanvasFrame::compile(&Engine::new(&crate::support::fonts()), &mut atlas, view).unwrap();
     atlas.seal();
-    session.publish(frame.declared_scroll_regions(), session.sequence(), None);
+    session.publish(
+        session.sample_requests(),
+        frame.declared_scroll_regions(),
+        None,
+    );
     assert!(session.viewports().at_end.contains(&id));
     let moved = frame
         .scrolled(atlas.index(), [5, 5], [0, -24])

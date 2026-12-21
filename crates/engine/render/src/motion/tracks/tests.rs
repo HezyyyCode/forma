@@ -3,7 +3,7 @@ use forma_model::{Easing, Motion};
 use std::convert::Infallible;
 
 #[test]
-fn layer_patches_match_full_sampling_and_reject_color_changes() {
+fn layer_patches_match_full_sampling_for_pose_and_opaque_color() {
     use crate::{Atlas, CanvasFrame, Engine};
     let spec = Motion::new().duration_ms(100).easing(Easing::Linear);
     let view = |x, opacity, color| {
@@ -19,7 +19,7 @@ fn layer_patches_match_full_sampling_and_reject_color_changes() {
         )
     };
     let start = view(0, 255, 0xff0077);
-    let end = view(40, 127, 0xff0077);
+    let end = view(40, 127, 0x335577);
     let first = Tracks::default()
         .retarget(&start, Duration::ZERO, false)
         .unwrap();
@@ -39,10 +39,11 @@ fn layer_patches_match_full_sampling_and_reject_color_changes() {
         assert_eq!(frame.layout_boxes(), full.layout_boxes());
         assert!(frame.same_input_map(&full));
     }
-    let color = first
-        .retarget(&view(0, 255, 0x335577), Duration::ZERO, false)
-        .unwrap();
-    assert!(color.patch(Duration::from_millis(50)).unwrap().is_none());
+    let mut translucent = view(0, 255, 0x335577);
+    translucent.children[0].style.appearance.background =
+        Some(forma_model::Rgba::rgba(0x335577, 128).into());
+    let alpha = first.retarget(&translucent, Duration::ZERO, false).unwrap();
+    assert!(alpha.patch(Duration::from_millis(50)).unwrap().is_none());
 }
 
 #[test]
@@ -377,4 +378,130 @@ fn flexible_slots_bind_only_the_measured_branch() {
             .unwrap();
         assert_eq!(tracks.playing(Duration::ZERO), playing);
     }
+}
+
+#[test]
+fn travel_sheet_reverses_from_its_current_cell_and_reuses_the_atlas() -> Result<(), EngineError> {
+    use crate::{Atlas, CanvasFrame, Engine};
+    use forma_model::{ImageRef, ImageSpec, PixelSheet};
+    let asset = ImageRef::new("test:travel", 1, 4);
+    let mut atlas = Atlas::default();
+    let pixels = [0, 80, 160, 240]
+        .into_iter()
+        .flat_map(|v| [v, 0, 0, 255])
+        .collect();
+    atlas.register_image(&asset, forma_assets::Image::from_rgba(1, 4, pixels)?)?;
+    let sheet = PixelSheet::new(asset, 1, 4).travel()?;
+    assert!(sheet.animation().is_none());
+    let view = |x| {
+        Node::<()>::new("knob")
+            .size(8, 8)
+            .background(Background::Image(ImageSpec::new(sheet.clone())))
+            .with_layer(|l| {
+                l.transform = Affine2::translation(x, 0);
+                l.snap_translation = true;
+            })
+            .transition(Motion::new().duration_ms(200).easing(Easing::Linear))
+    };
+    let engine = Engine::default();
+    let mut frame = CanvasFrame::compile(&engine, &mut atlas, view(0))?;
+    atlas.seal();
+    let ms = Duration::from_millis;
+    let opening = Tracks::default()
+        .retarget(&view(0), ms(0), false)?
+        .retarget(&view(20), ms(0), false)?;
+    let closing = opening.retarget(&view(0), ms(80), false)?;
+    let reduced = opening.retarget(&view(0), ms(80), true)?;
+    for (tracks, x, time, cell) in [
+        (&opening, 20, 0, 0),
+        (&opening, 20, 80, 3),
+        (&closing, 0, 80, 3),
+        (&closing, 0, 230, 2),
+        (&closing, 0, 280, 0),
+    ] {
+        let mut node = view(x);
+        tracks.sample(&mut node, ms(time))?;
+        let Some(Background::Image(image)) = &node.style.appearance.background else {
+            unreachable!()
+        };
+        assert_eq!(image.source().pixels().unwrap().region().unwrap().top, cell);
+        if time == 80 {
+            assert_eq!(node.layer.unwrap().transform, Affine2::translation(8, 0));
+        }
+        let full = CanvasFrame::render(&engine, atlas.index(), node)?;
+        let patch = tracks.patch(ms(time))?.unwrap();
+        assert!(frame.accepts(&patch));
+        frame = frame.patched(atlas.index(), patch)?;
+        assert_eq!(frame.stream(), full.stream());
+    }
+    let mut settled = view(0);
+    reduced.sample(&mut settled, ms(80))?;
+    assert_eq!(settled.style.appearance, view(0).style.appearance);
+    assert_eq!(settled.layer, view(0).layer);
+    assert!(!closing.playing(ms(280)));
+    Ok(())
+}
+
+#[test]
+fn value_timing_changes_retarget_in_flight_without_restarting_clocks() {
+    let ms = Duration::from_millis;
+    let motion = |duration| Motion::new().duration_ms(duration).easing(Easing::Linear);
+    let meter = |value, timing| {
+        Node::<()>::new("meter")
+            .relative_width(value)
+            .transition_for(P::Value, timing)
+    };
+    let value = |n| forma_model::Progress::ratio(n, 100);
+    let first = meter(value(0), motion(100));
+    let target = meter(value(100), motion(100));
+    let mut tracks = Tracks::default()
+        .retarget(&first, ms(0), false)
+        .unwrap()
+        .retarget(&target, ms(0), false)
+        .unwrap();
+    for (time, duration, expected) in [(25, 50, 2500), (50, 50, 6250), (55, 0, 10000)] {
+        let mut node = meter(value(100), motion(duration));
+        tracks = tracks.retarget(&node, ms(time), false).unwrap();
+        tracks.sample(&mut node, ms(time)).unwrap();
+        assert_eq!(node.style.width, Size::BasisPoints(expected));
+    }
+    assert!(!tracks.playing(ms(55)));
+    let clock = forma_model::Progress::playback(ms(0), ms(100));
+    let mut node = meter(clock, Motion::immediate());
+    tracks = tracks
+        .retarget(&meter(clock, motion(400)), ms(100), false)
+        .unwrap()
+        .retarget(&node, ms(135), true)
+        .unwrap();
+    tracks.sample(&mut node, ms(135)).unwrap();
+    assert_eq!(node.style.width, Size::BasisPoints(3500));
+}
+
+#[test]
+fn layout_timing_changes_take_effect_even_when_the_target_is_unchanged() {
+    use crate::{Atlas, CanvasFrame, Engine};
+    let mut atlas = Atlas::default();
+    let mut tracks = Tracks::default();
+    let mut sample = |at, x, duration| {
+        let now = Duration::from_millis(at);
+        let mut node = Node::stack("root").child(
+            Node::new("box")
+                .at(x, 10)
+                .size(20, 20)
+                .bg_rgb(0x112233)
+                .on_click(1)
+                .animate_layout(Motion::new().duration_ms(duration).easing(Easing::Linear)),
+        );
+        tracks = tracks.retarget(&node, now, false).unwrap();
+        tracks.sample(&mut node, now).unwrap();
+        let mut frame = CanvasFrame::compile(&Engine::default(), &mut atlas, node).unwrap();
+        frame.bind_layout(atlas.index(), &mut tracks, now).unwrap();
+        frame.layout_boxes()[1].bounds.left
+    };
+    assert_eq!(sample(0, 10, 100), 10);
+    assert_eq!(sample(10, 110, 100), 10);
+    assert_eq!(sample(30, 110, 40), 30);
+    assert_eq!(sample(50, 110, 40), 70);
+    assert_eq!(sample(60, 110, 0), 110);
+    assert!(!tracks.playing(Duration::from_millis(60)));
 }

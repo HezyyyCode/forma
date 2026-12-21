@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+smallvec.workspace = true
 forma-i18n.workspace = true
 forma-model.workspace = true
+forma-post.workspace = true
 forma-render.workspace = true

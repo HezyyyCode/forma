@@ -37,22 +37,33 @@ impl<T> State<T> {
         drop(old);
         self.notify();
     }
-    // Build outside the lock. Never overwrite a newer snapshot with a stale event.
+    // Check the snapshot even for read-only actions. A navigation command can
+    // depend on a shared value that changed while the reducer was running.
     pub(crate) fn try_update<R>(
         &self,
-        update: impl FnOnce(&mut T) -> Result<R, crate::Error>,
-    ) -> Result<R, crate::Error>
-    where
-        T: Clone,
-    {
+        update: impl FnOnce(&T) -> Result<(Option<T>, R), crate::Error>,
+    ) -> Result<R, crate::Error> {
+        self.try_update_checked(update, || Ok(()))
+    }
+
+    // Admission may check the route or publish an already prepared retained
+    // frame. Reducers, bindings and external handlers always run outside this lock.
+    pub(crate) fn try_update_checked<R>(
+        &self,
+        update: impl FnOnce(&T) -> Result<(Option<T>, R), crate::Error>,
+        admit: impl FnOnce() -> Result<(), crate::Error>,
+    ) -> Result<R, crate::Error> {
         let before = Arc::clone(&lock(&self.value));
-        let mut next = (*before).clone();
-        let result = update(&mut next)?;
+        let (next, result) = update(&before)?;
         {
             let mut current = lock(&self.value);
             if !Arc::ptr_eq(&current, &before) {
                 return Err(crate::Error::Expired);
             }
+            admit()?;
+            let Some(next) = next else {
+                return Ok(result);
+            };
             *current = Arc::new(next);
         }
         self.notify();
@@ -154,6 +165,32 @@ mod tests {
     use super::*;
     use crate::{PageId, schedule::Task};
     use std::time::Instant;
+
+    #[test]
+    fn a_rejected_frame_never_commits_a_model_replacement() {
+        let state = State::new(1);
+        let result = state.try_update_checked(|_| Ok((Some(2), ())), || Err(crate::Error::Expired));
+        assert!(matches!(result, Err(crate::Error::Expired)));
+        assert_eq!(state.read(|s| *s), 1);
+    }
+
+    #[test]
+    fn concurrent_writes_reject_stale_commands_and_replacements() {
+        for replacement in [None, Some(2)] {
+            let state = State::new(1);
+            let update = state.try_update_checked(
+                |snapshot| {
+                    assert!(state.value.try_lock().is_ok());
+                    state.set(3);
+                    assert_eq!(*snapshot, 1);
+                    Ok((replacement, "command based on 1"))
+                },
+                || panic!("stale update must not publish a frame"),
+            );
+            assert!(matches!(update, Err(crate::Error::Expired)));
+            assert_eq!(state.read(|s| *s), 3);
+        }
+    }
 
     #[test]
     fn writes_coalesce_per_inbox_and_private_refresh_stays_local() {

@@ -26,6 +26,8 @@ let board = ui.place_world_panel(host.world_panel("board", &player.world(), cent
 
 The page belongs to a player. The board belongs to a world and its position is the center of the panel. Configure rotation, audience and operator access before placement. See [world placement](../examples/demo/src/plugin/surfaces.rs) and [world interaction rules](rendering.md#world-panels).
 
+The match uses `Program::with_model` so opening or closing the editor leaves other players’ HUDs idle. A score change calls `write()` and the host schedules subscribed views after validating the commands. Use `read()` when a decision depends on the score. Repeated writes within one update share a single working copy.
+
 Use `ui.program_with(program, handler)?` for server-specific effects. The handler receives an `EventContext` and the typed effect. Use `Workbench::program_with` to simulate the same operation in a preview.
 
 Use `ProgramHost::filter_messages` before creating any mounts to check player permissions on each message. Returning `false` skips the update and its effects. This covers actions reached from panels, screens, forms and timers. Visibility, panel input and modifying the underlying model are independent decisions. `WorldPanelHandle::set_access` changes visibility and panel operators in one update.

@@ -18,8 +18,8 @@ mod projection;
 mod text;
 
 pub use input::{
-    CursorRegion, Hit, HitBox, HitRegions, HitSource, ResolvedHits, Semantics, ShortcutRoute,
-    ShortcutScope, TargetId,
+    CursorRegion, Hit, HitBox, HitRegions, HitSource, RangeAxis, ResolvedHits, Semantics,
+    ShortcutRoute, ShortcutScope, TargetId,
 };
 pub use paint::{DrawOp, PaintKind, PaintScope, PaintSpan, Primitive, StatePaint};
 pub use projection::{

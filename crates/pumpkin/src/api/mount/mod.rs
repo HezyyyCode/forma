@@ -148,9 +148,7 @@ impl Mount {
             }
             (
                 Key::WorldPanel(id),
-                Surface::WorldPanel {
-                    options, session, ..
-                },
+                Surface::WorldPanel { options, .. },
                 Frame::WorldPanel(frame),
             ) => {
                 if live {
@@ -158,11 +156,6 @@ impl Mount {
                 } else {
                     rt.panels
                         .mount(id, options.clone(), Arc::clone(frame), rt.route(self.key)?)?;
-                }
-                if options.scope == forma_runtime::ScrollScope::Shared
-                    && let Some(session) = session
-                {
-                    rt.panels.published(id, &mut crate::lock(session))?;
                 }
             }
             (Key::Page(id), surface, frame) => {
@@ -188,52 +181,72 @@ impl Mount {
                         (Frame::NativeDialog(frame), _) => {
                             Prepared::NativeDialog(Arc::clone(frame))
                         }
-                        (Frame::NativeForm, Surface::NativeForm(input)) => {
-                            Prepared::NativeForm(input.clone())
-                        }
+                        (
+                            Frame::NativeForm,
+                            Surface::NativeForm(super::spec::FormSource::Ready(input)),
+                        ) => Prepared::NativeForm(input.clone()),
                         _ => return Err(Error::InvalidInput("invalid page content")),
                     };
                     rt.show(&player, id, expected, prepared)?;
                 }
-                if let Surface::Screen {
-                    session,
-                    paging_keys,
-                    pointer,
-                    ..
-                } = surface
-                {
-                    let mut session = session.as_ref().map(|session| crate::lock(session));
-                    rt.pages.with_frame(Connection::of(&player)?, |current| {
-                        if current.id != id {
-                            return Err(Error::Expired);
-                        }
-                        let crate::runtime::PageState::Screen(hud) = &mut current.state else {
-                            return Ok(());
-                        };
-                        hud.configure_controls(*paging_keys, *pointer);
-                        if let Some(session) = session.as_mut()
-                            && (session.has_pending_requests()
-                                || (!live && session.navigation().is_some())
-                                || !session.viewports().is_empty()
-                                || hud.frame.declared_scroll_regions().iter().any(|r| {
-                                    r.follow
-                                        || !r.thumbs.is_empty()
-                                        || r.anchor.is_some()
-                                        || !r.controlled
-                                            && session
-                                                .viewports()
-                                                .get(r.key.as_str())
-                                                .map_or([0, 0], |p| p.offset)
-                                                != r.extent(r.offset).offset
-                                }))
-                        {
-                            hud.published(&player, Arc::make_mut(session), !live);
-                        }
-                        Ok(())
-                    })?;
-                }
             }
             _ => return Err(Error::InvalidInput("invalid surface content")),
+        }
+        Ok(())
+    }
+    // Only a new declaration can retire requests or change presentation policy.
+    // This runs even when the drawing is already on the client.
+    fn accept_declaration(
+        &self,
+        rt: &Runtime,
+        publication: Option<&crate::declaration::Publication>,
+        effects: Option<&forma_runtime::PostEffects>,
+    ) -> Result<(), Error> {
+        rt.route(self.key)?;
+        match (self.key, &self.surface) {
+            (
+                Key::Page(id),
+                Surface::Screen {
+                    paging_keys,
+                    pointer,
+                    post_effects,
+                    ..
+                },
+            ) => {
+                let player = self.player()?;
+                let mut session = publication.map(|p| (crate::lock(&p.session), p.sample));
+                rt.pages.with_frame(Connection::of(&player)?, |page| {
+                    let crate::runtime::PageState::Screen(screen) = &mut page.state else {
+                        return Err(Error::Expired);
+                    };
+                    if page.id != id {
+                        return Err(Error::Expired);
+                    }
+                    screen.set_post_effects(&player, effects.unwrap_or(post_effects))?;
+                    screen.configure_controls(*paging_keys, *pointer);
+                    if let Some((session, sample)) = session.as_mut() {
+                        screen.published(&player, session, *sample, self.phase.started().is_none());
+                    }
+                    Ok(())
+                })?;
+            }
+            (Key::Page(id), Surface::NativeDialog { .. }) => {
+                if let Some(p) = publication {
+                    rt.revision(self.player()?.as_ref(), id)?;
+                    let mut session = crate::lock(&p.session);
+                    if session.has_pending_requests() || !session.diagnostics().is_empty() {
+                        Arc::make_mut(&mut session).publish(p.sample, &[], None);
+                    }
+                }
+            }
+            (Key::WorldPanel(id), Surface::WorldPanel { options, .. })
+                if options.scope == forma_runtime::ScrollScope::Shared =>
+            {
+                if let Some(p) = publication {
+                    rt.panels.published(id, p)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -339,7 +352,9 @@ impl Mount {
         Ok(())
     }
     pub fn close(&mut self, rt: &Runtime) -> Result<(), Error> {
-        if self.phase.started().is_some() {
+        // A first drawing may already have reached the registry before a
+        // subsequent packet (such as the selected post effects) fails.
+        if matches!(self.phase, Phase::Starting { .. } | Phase::Live { .. }) {
             match (self.key, &self.surface) {
                 (Key::WorldPanel(id), _) => rt.panels.remove(id),
                 (Key::Hud(id), Surface::Hud { order, .. }) => {

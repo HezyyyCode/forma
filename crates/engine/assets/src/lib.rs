@@ -33,7 +33,7 @@ pub use index::{
     SlicePart, SliceSource,
 };
 #[cfg(all(feature = "pack", not(target_arch = "wasm32")))]
-pub use pack::{PreparedPack, StagedPack};
+pub use pack::{PackAssets, PreparedPack, StagedPack};
 pub use positioning::{
     CarrierFont, CarrierSurface, GlyphPlacement, HUD_BACK, HUD_FORWARD, HUD_OVERLAY, MaterialId,
     RunFont, VectorSupport, flat_carrier_ascent, flat_carrier_slot, spaces,

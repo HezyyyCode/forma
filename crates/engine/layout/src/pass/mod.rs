@@ -120,6 +120,50 @@ impl Engine<'_> {
         Ok(result)
     }
 
+    /// Repaint a retained surface and its interaction variants in the measured box.
+    ///
+    /// # Errors
+    /// Requires an editable surface without inline content.
+    pub fn record_surface(
+        &self,
+        profile: Profile,
+        node: &forma_scene::SceneNode,
+        appearance: forma_model::Appearance,
+    ) -> Result<(Vec<forma_scene::Primitive>, Option<forma_scene::StatePaint>), EngineError> {
+        let style = node
+            .style
+            .as_deref()
+            .filter(|_| !node.has_content)
+            .ok_or(EngineError::InvalidState("not a retained surface"))?;
+        let mut view = Node::new(node.key.as_str()).styled(style.clone());
+        view.style.appearance = appearance;
+        let mut result = Self::empty(profile);
+        let mut pass = Pass::new(self, &mut result);
+        let bounds = node.bounds;
+        pass.background(node.node, bounds, bounds, node.fixed, &view.style)?;
+        let mut states = node
+            .skin
+            .as_ref()
+            .map(|skin| {
+                pass.state_paint(
+                    node.node,
+                    &view,
+                    skin,
+                    [bounds, bounds, node.fixed, node.origin, node.content],
+                )
+            })
+            .transpose()?;
+        for item in result.display_list.iter_mut().chain(
+            states
+                .iter_mut()
+                .flat_map(|s| &mut s.alternatives)
+                .flat_map(|(items, _)| items),
+        ) {
+            item.options.anchor = style.viewport_anchor;
+        }
+        Ok((result.display_list, states))
+    }
+
     /// Project local drawing commands and return the primitives and first text label.
     ///
     /// # Errors
@@ -237,26 +281,6 @@ impl Context {
     }
 }
 
-fn content_rect(view: &Node, bounds: Rect) -> Rect {
-    let style = &view.style;
-    Rect::new(
-        bounds.left
-            + i32::from(
-                if style
-                    .direction
-                    .is_some_and(forma_model::LayoutDirection::is_rtl)
-                {
-                    style.padding.right
-                } else {
-                    style.padding.left
-                },
-            ),
-        bounds.top + i32::from(style.padding.top),
-        (bounds.width - style.padding.horizontal()).max(0),
-        (bounds.height - style.padding.vertical()).max(0),
-    )
-}
-
 struct Pass<'pass, 'tree, 'registry> {
     solver: Solver<'pass, 'registry>,
     measure_only: bool,
@@ -320,7 +344,15 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
             if let forma_model::Paint::Image(spec) = &draw.paint {
                 spec.validate()?;
             }
-            let local = draw.bounds;
+            let local = if matches!(draw.paint, forma_model::Paint::Value(_)) {
+                Rect {
+                    width: origin.width,
+                    height: origin.height,
+                    ..draw.bounds
+                }
+            } else {
+                draw.bounds
+            };
             if !(0..=LIMIT).contains(&local.width) || !(0..=LIMIT).contains(&local.height) {
                 return Err(EngineError::Layout(format!("{key}: invalid draw size")));
             }
@@ -492,7 +524,7 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
         if !self.measure_only {
             self.background(node, bounds, clip, parent_clip, style)?;
         }
-        let content = content_rect(view, bounds);
+        let content = style.content_rect(bounds);
         let inner_clip = content.intersect(clip).unwrap_or_default();
         let children = if !view.children.is_empty() && inner_clip.width > 0 {
             Some(self.layout_children(view, content, inner_clip, layer, context)?)
@@ -561,6 +593,8 @@ impl<'pass, 'tree, 'registry> Pass<'pass, 'tree, 'registry> {
                     |index| self.result.layers[index].fixed,
                 ),
                 layer: visual.unwrap_or_default(),
+                has_content: view.paint.is_some(),
+                skin: visual.and_then(|_| view.skin.clone()),
                 style: visual.filter(|_| !self.measure_only).map(|_| {
                     Arc::new(Style {
                         viewport_anchor: context.anchor,

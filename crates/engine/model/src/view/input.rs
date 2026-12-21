@@ -171,7 +171,7 @@ impl From<Direction> for Shortcut {
 /// The part of a wheel or key movement routed to one viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollInput {
-    /// Actual document position in the published frame, after layout clamping.
+    /// Clamped document position before this movement, including earlier deltas in the batch.
     pub offset: [u64; 2],
     /// Pixels consumed on each axis by this viewport.
     pub delta: [i32; 2],
@@ -193,9 +193,11 @@ pub enum DragPhase {
 /// Local logical coordinates of a drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DragEvent {
+    /// Exact value when a range thumb was grabbed. Remains fixed across redraws.
+    pub thumb_value: Option<u32>,
     /// Current phase.
     pub phase: DragPhase,
-    /// Control dimensions.
+    /// Dimensions of the local input area.
     pub size: [i32; 2],
     /// Local origin.
     pub start: [i32; 2],
@@ -203,15 +205,19 @@ pub struct DragEvent {
     pub position: [i32; 2],
 }
 /// A single accepted activation. Pointer and drag coordinates are local pixels.
+/// For primary slider events, horizontal position and width are relative to the
+/// measured pointer track, including both endpoints and any thumb grab offset.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     /// A published clip completed or was cancelled.
     Animation(crate::AnimationOutcome),
     /// A pointer activation inside a control.
     Press {
-        /// Allocated width and height before visual transforms.
+        /// Exact current value for a primary press on a range thumb.
+        thumb_value: Option<u32>,
+        /// Width and height of the input area before visual transforms.
         size: [i32; 2],
-        /// Horizontal and vertical position relative to the control.
+        /// Horizontal and vertical position in the input area.
         local: [i32; 2],
         /// Button that triggered the activation.
         button: MouseButton,
@@ -229,7 +235,7 @@ pub enum Input {
         /// Requested logical offset.
         target: [u64; 2],
     },
-    /// A wheel movement relative to the published document position.
+    /// A wheel movement relative to its starting document position.
     Scroll(ScrollInput),
     /// Move focus in a lazy viewport, using the current control's encoded path.
     Reveal {

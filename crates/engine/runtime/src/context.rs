@@ -7,6 +7,17 @@ pub struct PlayerId(pub u128);
 /// One connection to a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnectionId(pub u64);
+
+/// One opening of a surface, scoped to the login that owns its input.
+/// A restored session may appear in a new window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowId {
+    /// Login that owns the presentation.
+    pub connection: ConnectionId,
+    /// Current opening within the login.
+    pub mount: MountId,
+}
+
 /// Identity supplied to a personal surface builder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Viewer {
@@ -15,6 +26,17 @@ pub struct Viewer {
     /// Current login.
     pub connection: ConnectionId,
 }
+
+impl Viewer {
+    /// Identify a window within this viewer's current login.
+    pub const fn window(self, mount: MountId) -> WindowId {
+        WindowId {
+            connection: self.connection,
+            mount,
+        }
+    }
+}
+
 /// Origin of an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateSource {
@@ -22,7 +44,7 @@ pub enum UpdateSource {
     Animation,
     /// A delayed message.
     Timer,
-    /// A form or dialog response.
+    /// A native form submission or cancellation. Dialog buttons use `Input`.
     NativeForm,
     /// A control action.
     Input,
@@ -57,6 +79,14 @@ pub enum UpdateContext {
     },
 }
 impl UpdateContext {
+    /// Identify the originating window, if this update came from a mount.
+    pub fn window(&self) -> Option<WindowId> {
+        match self {
+            Self::Direct => None,
+            Self::Mounted { viewer, mount, .. } => Some(viewer.window(*mount)),
+        }
+    }
+
     /// Get the initiating viewer for a mounted update.
     pub fn viewer(&self) -> Option<Viewer> {
         match self {

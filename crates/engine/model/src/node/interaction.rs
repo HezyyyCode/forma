@@ -70,6 +70,8 @@ impl<A> Node<A> {
             drag_cursor: self.drag_cursor,
             label: self.label,
             description: self.description,
+            range: self.range,
+            range_track: self.range_track,
             focus: self.focus,
             animation_action: self.animation_action.map(&mut *map).transpose()?,
             drag_action: self.drag_action.map(&mut *map).transpose()?,

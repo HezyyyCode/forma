@@ -55,7 +55,8 @@ Keep reusable controls in `forma-widgets` as ordinary view builders. Put shared 
 | [Layout](../crates/engine/layout/) | Measure content and project nodes into a scene | Model and scene |
 | [Assets](../crates/engine/assets/) and [font compiler](../crates/engine/font-compiler/) | Build the glyph atlas, recipes and pack | Model, scene and vector support, with the compiler also using assets |
 | [Renderer](../crates/engine/render/) | Prepare frames and route input against their geometry | Layout, scene, model, assets, font compiler and vector |
-| [Runtime](../crates/engine/runtime/) | Register surfaces, hold model and session state, validate effects | Render, model and localization |
+| [Post effects](../crates/engine/post/) | Declare image operations, validate GLSL and emit pack and preview resources | Model, plus assets for native builds |
+| [Runtime](../crates/engine/runtime/) | Register surfaces, select active effects and hold model and session state | Render, model, post effects and localization |
 | [Preview](../crates/preview/) | Run programs, inspect frames and serve the workbench | Engine crates |
 | [Facade](../crates/forma/) | Application imports through `forma::prelude` and `forma::drawing` | Engine, widgets and optional preview |
 | [Tools](../crates/tools/) | CLI, validation, export and packaging | Engine, [native fonts](../crates/native-fonts/) and preview |
@@ -63,8 +64,10 @@ Keep reusable controls in `forma-widgets` as ordinary view builders. Put shared 
 
 ### Feature boundaries
 
+- `forma-post/build` compiles glslang using the native C++ toolchain. Only native builders retain recipe factories. The game adapter selects resource IDs and the browser consumes compiled pass tables.
+
 - Only `forma-preview` depends on Leptos. Native preview tools use its server-side renderer to produce the document once. The WebAssembly module mounts the interactive components in the browser. The default engine, widgets and game adapter have no web dependency.
-- Cargo discovers each package under `examples/*`. Keep its entry point and assets in that directory. Examples can use `forma`, `forma-tools` and `forma-pumpkin` independently. No workspace package depends on an example. Root builds select the crates under `crates/` by default. Use `-p` for one example or `--workspace` for all packages.
+- Cargo discovers each package under `examples/*`. Keep each example’s source, assets and tests in its own directory. Do not import files from another example or add a shared example module. Examples can use `forma`, `forma-tools` and `forma-pumpkin` independently. No workspace package depends on an example. Root builds select the crates under `crates/` by default. Use `-p` for one example or `--workspace` for all packages.
 - [`xtask`](../xtask/Cargo.toml) is a private workspace binary for maintainers. The [Cargo alias](../.cargo/config.toml) runs it on demand. It invokes the example CLIs without linking the examples into the tool. No library or example depends on it.
 - The facade enables the `svg` feature of `forma-vector` for `forma::drawing::parse_svg` and `parse_path_data`. Engine crates and preview can rasterize prepared graphics without compiling the parser. Cargo unifies features when building multiple consumers together.
 
@@ -79,11 +82,9 @@ Use the [contributor guide](../CONTRIBUTING.md#find-the-code-and-run-a-test) to 
 | `cargo xtask parity` | Loads resources from each exported HTML file into a native Rust session and tests audio controls, per-player themes, Arabic plural forms and Demo navigation. |
 | `cargo xtask dist` | Runs the same checks and [builds all examples](preview.md#build-all-examples) with offline HTML, verified resource packs and the standalone Pumpkin plugin. Append an example name to publish just that example. |
 
-Run `cargo xtask help` to list the [workspace tasks](../xtask/src/main.rs). Run `cargo test -p forma-quickstart --test offline` to test directly using a locally built atlas. Both `parity` and `dist` run each example’s `tests/offline.rs` with the exported HTML. The [shared fixture](../examples/offline.rs) validates the full WebAssembly module, checks the exported memory and player functions and decodes the resources. Use the [Quickstart test](../examples/quickstart/tests/offline.rs) as a starting point for a new example.
+Run `cargo xtask help` to list the [workspace tasks](../xtask/src/main.rs). Run `cargo test -p forma-quickstart --test offline` to test directly using a locally built atlas. Both `parity` and `dist` run each example’s `tests/offline.rs` with the exported HTML. The [workspace task](../xtask/src/examples.rs) validates the WebAssembly module and its exports, then supplies the decoded resource bundle to each example’s own tests. Use the [Quickstart test](../examples/quickstart/tests/offline.rs) as a starting point for a new example.
 
-### Browser and release checks
-
-Open the exported `target/parity/<example>/index.html` in a browser to check that the workbench starts and responds to input. The automated checks validate the module and exercise the Rust session without executing the browser bindings.
+### CI and release checks
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, and tag pushes. Workspace tests and lint share one runner and its Cargo build directory. Rust 1.98.0 and offline preview checks run in parallel jobs. Jobs restore dependency caches and save them on `main`. A tag push or manual run uses `cargo xtask dist` to check the complete release bundles. The workflow leaves publication to the maintainer.
 

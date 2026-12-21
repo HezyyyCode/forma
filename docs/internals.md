@@ -26,7 +26,7 @@ Other events can change only the local session. An update can also return comman
 | Type | Owner and lifetime |
 | --- | --- |
 | `Program<S, M, E>` | Immutable declarations, theme, initial model factory and update function. Hosts can share the declaration. |
-| `Store<S>` | One model and revision. `program.store()` creates a fresh instance. A message increments the revision once. |
+| `Store<S>` | One model and revision. `program.store()` creates a fresh instance. A model write increments the revision once per update. |
 | `Session` | Local state for a mounted surface, including virtual viewport positions. Independent of the model. |
 | `View<'a, M>` | A single-use declaration. It can borrow from the current model and resolves into an owned `Resolved<Binding<M>>`. |
 | `Binding<M>` | Converts an `Input` into a message, a viewport change or an ignored event. It can outlive the view function. `Binding::fixed()` borrows a stored message without calling an event handler. |
@@ -93,9 +93,13 @@ Pack preparation visits registered locales and collects alternative literals and
 
 The [shared interaction map](../crates/engine/render/src/plan/scroll.rs) selects one path using paint order, active modal, clipping, inverse transforms, hit shapes and blockers. Each viewport consumes only the pixels available on its axes. Remaining motion travels up the scroll parent chain. A sibling behind the active list never receives those pixels, even when the front list fits without scrolling. Layout computes the parent chain and sticky limits once. Retained movement changes the scroll translation independently of the component transform.
 
+Use `scroll_route(point, delta)` on a screen or world panel to check a wheel event before dispatch. The target index is local to the current interaction map. A hit at an end stop can have `can_scroll == false`. The host only needs a callback when a viewport that consumes pixels has a binding. An unrelated bound list leaves the local path available.
+
+Pumpkin batches adjacent wheel packets for one connection, mount, interaction revision and target. It combines steps in the same direction and keeps reversals in order. `scrolled_batch_at` clamps each step against the preceding destination and produces one retained frame. Each bound movement carries its own starting document offset.
+
 Regular viewports move retained layers. A virtual list binds a document-level action and builds only its visible rows plus overscan. An application-controlled viewport emits a `ScrollRequest`. A session stores logical coordinates and keyed anchors. The renderer owns the short-lived offset of the materialized window. An explicit position from a session takes precedence over a previous frame when a command resets the offset.
 
-The [session](../crates/engine/runtime/src/session.rs) commits offsets, anchors and one-shot requests when the host publishes a frame. A failed draw leaves requests available for retry. A successful draw consumes only the sequence it rendered. Inspect `Session::diagnostics()` for missing targets, missing viewports, missing focus and requests directed at application-controlled positions.
+The [session](../crates/engine/runtime/src/session.rs) commits offsets, anchors and one-shot requests when the host publishes a frame. A failed draw leaves requests available for retry. Take a `SessionSample` with `Session::sample_requests()` when resolving a declaration. Call `Session::publish(sample, regions, focus)` after the host accepts that declaration. The sample belongs to one session and one publication and can acknowledge only the requests it observed. A cache hit still acknowledges a new declaration. Animation samples, input feedback and retransmissions of older frames do not acknowledge requests or reopen failed input routes. Inspect `Session::diagnostics()` for missing targets, missing viewports, missing focus and requests directed at application-controlled positions.
 
 Declared viewports retain their position even behind a modal. Each session also keeps up to 32 inactive positions by default. Use `set_retention` to adjust the limit or `clear_inactive` to discard all absent positions.
 
@@ -127,9 +131,9 @@ The shared [session](../crates/engine/runtime/src/session.rs), [navigation stack
 
 Use `Workbench::program(title, program())?` in a preview and `ui.program(program())?` on a server. Each host creates its own model. Multiple surfaces on one host see the same store. Synchronizing separate processes requires application code.
 
-Both hosts validate the command batch before publishing a model update. A later drawing failure leaves the accepted model in place. The old pixels can remain visible, but input stays disabled until a successful publication. Retrying the drawing does not repeat reducer calls or external effects. Both program adapters use cloneable, thread-safe models. Callbacks and delayed messages support `Send` messages without requiring `Clone`. Fixed values on reusable controls still require `Clone`.
+Both program hosts use `Store::stage` to validate the command batch before publishing a model update. One wheel event can produce several actions. Validate their staged changes before delivering commands, and stop at navigation. A failed external handler stops the remaining commands. The accepted model and earlier effects remain, including scheduled callbacks. A later drawing failure leaves the accepted model in place. On the same connection the old pixels can remain visible, with input disabled until a successful publication. Changing connections clears the previous presentation. Retrying the drawing does not repeat reducer calls or external effects. Both program adapters use cloneable, thread-safe models. Callbacks and delayed messages support `Send` messages without requiring `Clone`. Fixed values on reusable controls still require `Clone`.
 
-Use `Program::with_context` when the reducer needs the initiating viewer or the source of a message. A mounted update carries the player, connection, surface, mount and session identifiers. A direct store update has no viewer. Use a player ID for persistent model data, a connection ID for login state and a session ID for state tied to a specific presentation. Back navigation restores the original session.
+Use `Program::with_model` or `Program::with_context` when the reducer needs the initiating viewer or the source of a message. A mounted update carries the player, connection, surface, mount and session identifiers. A direct store update has no viewer. Use a player ID for persistent model data, a connection ID for login state and a session ID for state tied to a specific presentation. Back navigation restores the original session.
 
 Use the `*_for_viewer` surface builders when the output depends on the current viewer. These builders receive the model and a `Viewer` and bypass shared view caching. An interactive personalized world requires `ScrollScope::PerViewer`. A viewer-independent world can choose `ScrollScope::Shared` to share its viewport too.
 
@@ -137,7 +141,7 @@ Application code normally imports `forma::prelude::*`. The lower-level `forma::d
 
 ## Memory and updates
 
-The workbench stages updates in a snapshot. Each message clones the store before calling `update`. Keep large read-only collections in `Arc<[T]>`. For editable collections, use `Arc<Vec<T>>` and call `Arc::make_mut` when the data changes.
+With `Program::with_model`, a staged reducer reads the current store directly. Its first `write()` clones the model. Read-only actions can navigate, move focus or schedule messages while preserving the store and its revision. `Program::new` and `Program::with_context` request mutable access on every message. Keep large read-only collections in `Arc<[T]>`. For editable collections, use `Arc<Vec<T>>` and call `Arc::make_mut` when the data changes.
 
 ### Copy-on-write storage
 
@@ -146,7 +150,7 @@ The workbench stages updates in a snapshot. Each message clones the store before
 | Session and history | `Arc<Session>` and saved routes | A viewport, focus request or modal stack changes while shared |
 | [Retained layers](../crates/engine/render/src/plan/snapshot.rs) | State and paint use separate 32-entry pages | A patch copies the page table and changed pages. Moving a parent keeps its children's paint. |
 | Virtual lists | Keys, display names and the row-height index | Changing a height copies the affected pages. Setting the same height leaves the index intact. |
-| [Preview timers](../crates/engine/runtime/src/timers.rs) | One deadline queue per connected mount | Each callback moves its message out once. Navigation releases pending callbacks and queue capacity. |
+| [Preview timers](../crates/engine/runtime/src/timers.rs) | One local queue per mount and a sorted index of hidden deadlines | Each callback moves its message out once. Navigation releases pending callbacks and queue capacity. |
 | [Input feedback](../crates/preview/src/session/input.rs) | Focus, hover and press reuse layout and bindings | Shared semantic data detaches on change. A state patch, tooltip or scroll can also change the drawing. |
 | [Glyph runs](../crates/engine/font-compiler/src/stream.rs) | `SmolStr` keeps short text inline and shares longer text | The encoder compares each run with the previous frame and uses the current style and advances. |
 
@@ -154,7 +158,7 @@ The workbench stages updates in a snapshot. Each message clones the store before
 
 - **Native.** The bundle shares the atlas index, masks and textures. The CLI drops the atlas before serving. A pixel request holds a snapshot while the [server draws bands](preview-sessions.md#native-server-lifetime).
 - **Offline.** The decoder releases the encoded index before reading textures into their final storage. Uncompressed records are limited to 128 MiB. Constant masks use one alpha value.
-- **Output.** Each [JSON response](../crates/preview/src/snapshot.rs) owns its string. Reuse an [RGBA buffer](preview-sessions.md#reuse-a-pixel-buffer) for repeated pixel reads of the same size.
+- **Output.** The live server shares the latest encoded [JSON snapshot](../crates/preview/src/snapshot.rs) across readers. Reuse an [RGBA buffer](preview-sessions.md#reuse-a-pixel-buffer) for repeated pixel reads of the same size.
 
 ## Sharing a prepared frame
 

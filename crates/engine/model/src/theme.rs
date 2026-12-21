@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 pub(crate) use skin::LabelSkin;
-pub use skin::{ColorValue, FillValue, ImagePatch, PaintPatch, PartStyle, Skin};
+pub use skin::{BackgroundPatch, ColorValue, FillValue, ImagePatch, PaintPatch, PartStyle, Skin};
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -163,8 +163,8 @@ pub struct Metrics {
     pub padding: Insets,
     /// Default gap between controls.
     pub gap: u16,
-    /// Vertical padding of buttons.
-    pub control: u16,
+    /// Content insets shared by buttons and selectable items.
+    pub control_padding: Insets,
     /// Spacing scale from compact to spacious.
     pub spaces: [u16; 6],
     /// Minimum heights indexed by control size.
@@ -175,7 +175,7 @@ impl Default for Metrics {
         Self {
             padding: Insets::all(12),
             gap: 8,
-            control: 5,
+            control_padding: Insets::xy(12, 5),
             spaces: [2, 4, 8, 12, 16, 24],
             heights: [24, 30, 36],
         }
@@ -279,18 +279,31 @@ impl ThemePreferences {
         }
     }
 }
+/// Semantic timing defaults available to any view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionRole {
+    /// Discrete changes such as selection.
+    State,
+    /// Changes to a numerical target.
+    Value,
+    /// Hover, focus and press feedback.
+    Interaction,
+    /// Entering, leaving or navigating.
+    Presentation,
+}
+
 /// Visual timing defaults. Explicit accessibility preferences always take precedence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MotionSettings {
     /// Numerical target changes.
-    pub values: crate::Motion,
-    /// Page transitions.
-    pub navigation: crate::Motion,
+    pub value: crate::Motion,
+    /// Page transitions and view entrances or exits.
+    pub presentation: crate::Motion,
     /// Preferred rendering location.
     pub interpolation: crate::Interpolation,
-    /// Timing for built-in state transitions.
-    pub controls: crate::Motion,
+    /// Timing shared by discrete state changes.
+    pub state: crate::Motion,
     /// Timing for hover, keyboard focus and press paint.
     pub interaction: crate::Motion,
     /// Retained viewport movement.
@@ -303,10 +316,10 @@ pub struct MotionSettings {
 impl Default for MotionSettings {
     fn default() -> Self {
         Self {
-            controls: crate::Motion::new(),
+            state: crate::Motion::STATE,
             interaction: crate::Motion::ease_out_ms(100),
-            values: crate::Motion::ease_out_ms(180),
-            navigation: crate::Motion::new().easing(crate::Easing::EaseInOut),
+            value: crate::Motion::ease_out_ms(180),
+            presentation: crate::Motion::new().easing(crate::Easing::EaseInOut),
             interpolation: crate::Interpolation::Auto,
             scroll: crate::ScrollBehavior::Immediate,
             focus_ms: 150,
@@ -318,15 +331,44 @@ impl MotionSettings {
     /// Disable decorative transitions while preserving application time.
     pub fn immediate() -> Self {
         Self {
-            controls: crate::Motion::immediate(),
+            state: crate::Motion::immediate(),
             interaction: crate::Motion::immediate(),
-            values: crate::Motion::immediate(),
-            navigation: crate::Motion::immediate(),
+            value: crate::Motion::immediate(),
+            presentation: crate::Motion::immediate(),
             focus_ms: 0,
             reduced: true,
             ..Self::default()
         }
     }
+    /// Effective transition timing for a semantic role.
+    pub fn motion_for(&self, role: MotionRole) -> Option<crate::Motion> {
+        self.resolve_motion(role, None)
+    }
+
+    /// Set a role's timing without overriding accessibility preferences.
+    pub fn set_motion_for(&mut self, role: MotionRole, timing: crate::Motion) {
+        *match role {
+            MotionRole::State => &mut self.state,
+            MotionRole::Value => &mut self.value,
+            MotionRole::Interaction => &mut self.interaction,
+            MotionRole::Presentation => &mut self.presentation,
+        } = timing;
+    }
+
+    pub(crate) fn resolve_motion(
+        &self,
+        role: MotionRole,
+        local: Option<crate::Motion>,
+    ) -> Option<crate::Motion> {
+        let timing = local.unwrap_or(match role {
+            MotionRole::State => self.state,
+            MotionRole::Value => self.value,
+            MotionRole::Interaction => self.interaction,
+            MotionRole::Presentation => self.presentation,
+        });
+        (!self.reduced && timing.duration_ms > 0).then_some(timing)
+    }
+
     /// Effective focus feedback timing.
     pub const fn focus_duration(self) -> u16 {
         if self.reduced { 0 } else { self.focus_ms }
@@ -557,7 +599,10 @@ impl Theme {
     }
     /// Effective player constraints.
     pub fn accessibility(&self) -> Accessibility {
-        self.access
+        Accessibility {
+            reduced_motion: self.access.reduced_motion || self.motion.reduced,
+            ..self.access
+        }
     }
     /// Inherit all mandatory accessibility preferences.
     #[must_use]
@@ -593,24 +638,16 @@ impl Theme {
         self.enforce()
     }
 
-    /// Opt in to timed state changes for built-in controls.
+    /// Change one timing without replacing other motion settings.
     #[must_use]
-    pub fn with_control_motion(mut self, timing: crate::Motion) -> Self {
-        self.data_mut().motion.controls = timing;
+    pub fn with_motion_for(mut self, role: MotionRole, timing: crate::Motion) -> Self {
+        self.data_mut().motion.set_motion_for(role, timing);
         self
     }
 
-    /// Set interaction paint timing independently of model transitions.
-    #[must_use]
-    pub fn with_interaction_motion(mut self, timing: crate::Motion) -> Self {
-        self.data_mut().motion.interaction = timing;
-        self
-    }
-
-    /// Effective control timing after accessibility adjustments.
-    pub fn control_motion(&self) -> Option<crate::Motion> {
-        (!self.motion.reduced && self.motion.controls.duration_ms > 0)
-            .then_some(self.motion.controls)
+    /// Effective timing. Disabled roles do not create transition tracks.
+    pub fn motion_for(&self, role: MotionRole) -> Option<crate::Motion> {
+        self.motion.motion_for(role)
     }
 
     /// Override one RGB token on this theme, keeping the other resolved settings.

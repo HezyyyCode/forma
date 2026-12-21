@@ -1420,6 +1420,7 @@ dependencies = [
  "forma-i18n",
  "forma-layout",
  "forma-model",
+ "forma-post",
  "forma-preview",
  "forma-render",
  "forma-runtime",
@@ -1449,7 +1450,6 @@ dependencies = [
 name = "forma-demo"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
  "forma",
  "forma-pumpkin",
  "forma-tools",
@@ -1460,7 +1460,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "wasm-bindgen",
- "wasmparser 0.264.0",
  "zeno",
 ]
 
@@ -1524,15 +1523,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-liquid-glass"
+version = "1.0.0"
+dependencies = [
+ "forma",
+ "forma-pumpkin",
+ "forma-tools",
+ "pumpkin-api-macros",
+ "pumpkin-core",
+ "pumpkin-util",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "forma-localization"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
  "forma",
  "forma-tools",
  "serde_json",
  "wasm-bindgen",
- "wasmparser 0.264.0",
+]
+
+[[package]]
+name = "forma-material"
+version = "1.0.0"
+dependencies = [
+ "forma",
+ "forma-pumpkin",
+ "forma-tools",
+ "pumpkin-api-macros",
+ "pumpkin-core",
+ "pumpkin-util",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1560,6 +1587,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-post"
+version = "1.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "forma-assets",
+ "forma-model",
+ "glslang",
+ "png",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+]
+
+[[package]]
+name = "forma-post-effects"
+version = "1.0.0"
+dependencies = [
+ "forma",
+ "forma-tools",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "forma-preview"
 version = "1.0.0"
 dependencies = [
@@ -1570,10 +1621,12 @@ dependencies = [
  "forma-i18n",
  "forma-layout",
  "forma-model",
+ "forma-post",
  "forma-render",
  "forma-runtime",
  "forma-scene",
  "forma-vector",
+ "forma-widgets",
  "futures-channel",
  "futures-util",
  "gloo-net 0.8.0",
@@ -1621,12 +1674,10 @@ dependencies = [
 name = "forma-quickstart"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
  "forma",
  "forma-tools",
  "serde_json",
  "wasm-bindgen",
- "wasmparser 0.264.0",
 ]
 
 [[package]]
@@ -1648,7 +1699,9 @@ version = "1.0.0"
 dependencies = [
  "forma-i18n",
  "forma-model",
+ "forma-post",
  "forma-render",
+ "smallvec",
 ]
 
 [[package]]
@@ -1666,12 +1719,10 @@ dependencies = [
 name = "forma-themes"
 version = "1.0.0"
 dependencies = [
- "base64 0.23.1",
  "forma",
  "forma-tools",
  "serde_json",
  "wasm-bindgen",
- "wasmparser 0.264.0",
 ]
 
 [[package]]
@@ -1681,6 +1732,7 @@ dependencies = [
  "forma-assets",
  "forma-model",
  "forma-native-fonts",
+ "forma-post",
  "forma-preview",
  "forma-render",
  "serde",
@@ -1849,6 +1901,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "gloo-net"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1906,6 +1964,28 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "glslang"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8fccba569493100739248dd04ec4b320967a5703237496b66bacfd4dff610ee"
+dependencies = [
+ "bitflags 2.13.2",
+ "glslang-sys",
+ "rustc-hash",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "glslang-sys"
+version = "0.9.2+e1b562a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ac997482faa54527938d8cc23eeef882d9a68cbce4a9d10bb3d6dbf0d2fbf0"
+dependencies = [
+ "cc",
+ "glob",
 ]
 
 [[package]]
@@ -6145,6 +6225,7 @@ name = "xtask"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "forma-assets",
  "forma-native-fonts",
  "forma-preview",
@@ -6152,6 +6233,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "wasmparser 0.264.0",
 ]
 
 [[package]]

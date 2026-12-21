@@ -27,6 +27,7 @@ forma-layout.workspace = true
 forma-render.workspace = true
 forma-runtime.workspace = true
 forma-model.workspace = true
+forma-post.workspace = true
 forma-preview = { workspace = true, optional = true }
 forma-scene.workspace = true
 forma-vector = { workspace = true, features = ["svg"] }

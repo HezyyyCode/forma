@@ -151,7 +151,7 @@ impl Ui {
                 self.locale.text(msg::sample_value()),
                 self.locale.text(msg::select_a_bar_to_inspect_it_pause()),
             ),
-            DemoPage::Motion if demo.reduced_motion => (
+            DemoPage::Motion if demo.reduced_motion() => (
                 self.locale.text(msg::targets_caught()),
                 self.locale
                     .text(msg::reduced_motion_is_on_step_forward_to()),
@@ -171,7 +171,7 @@ impl Ui {
                 Action::ApplySelection,
             ),
             DemoPage::Map => (self.locale.text(msg::mark_center()), Action::ApplySelection),
-            DemoPage::Motion if demo.reduced_motion => {
+            DemoPage::Motion if demo.reduced_motion() => {
                 (self.locale.text(msg::step_forward()), Action::Step)
             }
             _ => (demo.playback(), Action::Pause),
@@ -394,7 +394,7 @@ impl Ui {
                         );
                     }
                 };
-                if live.paused || demo.reduced_motion {
+                if live.paused || demo.reduced_motion() {
                     beacon(painter);
                 } else {
                     painter.pulse(beacon);

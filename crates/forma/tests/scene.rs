@@ -820,6 +820,38 @@ fn structural_changes_must_rebuild_the_input_and_animation_bindings() {
     assert!(FramePatch::between(&before, &rebound).is_none());
     let passive = before.clone().with_layer(|layer| layer.draw_only = true);
     assert!(FramePatch::between(&before, &passive).is_none());
+    let snapped = before
+        .clone()
+        .with_layer(|layer| layer.snap_translation = true);
+    assert!(FramePatch::between(&before, &snapped).is_none());
+}
+
+#[test]
+fn pixel_snapping_only_affects_pure_translation_during_composition() {
+    let bounds = Rect::new(5, 9, 13, 17);
+    let translation = Affine2::try_from([1., 0., 0., 1., -1.75, 2.25]).unwrap();
+    let mut layer = Layer {
+        transform: translation,
+        ..Default::default()
+    };
+    assert_eq!(layer.matrix(bounds).unwrap(), translation);
+    layer.snap_translation = true;
+    assert_eq!(layer.matrix(bounds).unwrap().offset(), Some([-2, 2]));
+    assert_eq!(layer.transform, translation);
+    for transform in [
+        Affine2::scale(1.5, 2.).unwrap(),
+        Affine2::rotation(0.25).unwrap(),
+    ] {
+        layer.transform = transform.then(translation).unwrap();
+        let unsnapped = Layer {
+            snap_translation: false,
+            ..layer
+        };
+        assert_eq!(
+            layer.matrix(bounds).unwrap(),
+            unsnapped.matrix(bounds).unwrap()
+        );
+    }
 }
 
 #[test]

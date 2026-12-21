@@ -9,12 +9,13 @@ When Alex checks **I am ready**, both players should see one ready player. Sam�
 | Lobby membership and total | The lobby’s model | Until the host is dropped or you clear the data |
 | A preference for one player | Model entry keyed by `PlayerId` | Can survive a reconnect while that host lives |
 | A choice specific to this login | Entry keyed by `ConnectionId` | Clear it when the connection leaves |
+| Work tied to one opening of a surface | `WindowId` from `UpdateContext::window()` | Expires on close or reconnect, even when history restores the session |
 | Scroll position and focus | The surface’s `Session` | A page in history can restore them on return |
 | Location and visibility of a board | The plugin’s world panel handle | Until removed, the world is released or the plugin unloads |
 
 ## Identify the player at both ends of a click
 
-`screen_for_viewer` identifies the player reading the screen. `Program::with_context` identifies the player who sent the message. The set retains disconnected players so readiness survives a reconnect.
+`screen_for_viewer` identifies the player reading the screen. The reducer receives the initiating viewer in `UpdateContext`. The set retains disconnected players so readiness survives a reconnect.
 
 ```rust
 use forma::prelude::*;
@@ -25,12 +26,15 @@ pub type Lobby = BTreeSet<PlayerId>;
 #[derive(Clone)]
 pub enum Msg { Ready(bool) }
 
-fn update(ready: &mut Lobby, Msg::Ready(value): Msg, context: UpdateContext) {
+fn update(ready: &mut Model<'_, Lobby>, Msg::Ready(value): Msg, context: UpdateContext) {
     let Some(viewer) = context.viewer() else { return };
+    if ready.read().contains(&viewer.player) == value {
+        return;
+    }
     if value {
-        ready.insert(viewer.player);
+        ready.write().insert(viewer.player);
     } else {
-        ready.remove(&viewer.player);
+        ready.write().remove(&viewer.player);
     }
 }
 
@@ -43,7 +47,7 @@ fn lobby(ready: &Lobby, viewer: Viewer) -> View<'_, Msg> {
 }
 
 pub fn program() -> Program<Lobby, Msg> {
-    Program::with_context(Lobby::new, update).screen_for_viewer("lobby", lobby)
+    Program::with_model(Lobby::new, update).screen_for_viewer("lobby", lobby)
 }
 
 fn main() -> Result<(), EngineError> {
@@ -59,7 +63,10 @@ fn main() -> Result<(), EngineError> {
         viewer: alex, surface: "lobby".into(), mount: MountId(1),
         session: SessionId(1), source: UpdateSource::Input,
     };
-    let _ = state.update_with(&app, Msg::Ready(true), event);
+    assert_eq!(event.window(), Some(alex.window(MountId(1))));
+    let _ = state.update_with(&app, Msg::Ready(true), event.clone());
+    let repeated = state.stage(&app, Msg::Ready(true), event)?;
+    assert!(repeated.store.is_none());
     assert_eq!(state.model().len(), 1);
     assert!(state.model().contains(&alex.player));
     assert!(!state.model().contains(&sam.player));
@@ -75,6 +82,8 @@ fn main() -> Result<(), EngineError> {
 ```
 
 `Store::update` supplies `UpdateContext::Direct` with no viewer, so the guard ignores the first message. `update_with` simulates Alex’s click. On Pumpkin the host supplies the IDs. Use `ProgramHost::filter_messages` for server-side permission checks.
+
+`Program::with_model` lets the reducer check the current value before requesting a write. A repeated click or a navigation command can read the model without copying the lobby, advancing its revision or waking the other players. The first `write()` in a staged update copies the model once. Use `Program::with_context` when every message needs mutable access.
 
 ## Check with two players
 

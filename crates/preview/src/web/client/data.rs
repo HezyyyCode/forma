@@ -3,6 +3,7 @@
 use crate::{PreviewDownload, session::SessionInfo};
 use forma_model::{Control, InteractionState, NativeForm, Rect, Role, Shortcut};
 use forma_render::Damage;
+use forma_runtime::{ConnectionId, MountId, WindowId};
 use forma_scene::BoxInfo;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -13,14 +14,19 @@ pub(super) type Info = SessionInfo<String>;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Snapshot {
     pub damage: Damage,
+    #[serde(default)]
+    pub post_effects: Vec<String>,
     pub next_ms: Option<u32>,
     pub entry: usize,
-    pub mount: Option<u64>,
-    pub connection: Option<u64>,
-    pub player: Option<usize>,
+    pub mount: u64,
+    pub connection: u64,
+    pub player: usize,
     pub presentation: Presentation,
     pub generation: u32,
     pub visual_revision: u64,
+    pub base_visual_revision: u64,
+    pub paused: bool,
+    pub elapsed_ms: u64,
     pub focused: Option<usize>,
     pub frame: Option<Frame>,
     pub form: Option<NativeForm>,
@@ -33,7 +39,7 @@ pub(super) struct Snapshot {
     pub direction: String,
     pub locales: Vec<String>,
     pub reduced_motion: bool,
-    pub world_alpha_cutoff: bool,
+    pub host_reduced_motion: bool,
     pub world_hover: Option<crate::WorldHover>,
 }
 
@@ -106,6 +112,13 @@ impl Frame {
 }
 
 impl Snapshot {
+    pub fn window_id(&self) -> WindowId {
+        WindowId {
+            connection: ConnectionId(self.connection),
+            mount: MountId(self.mount),
+        }
+    }
+
     pub fn damage_name(&self) -> &'static str {
         match self.damage {
             Damage::None => "none",
@@ -142,6 +155,7 @@ pub(super) struct Node {
     pub label: String,
     pub description: Option<String>,
     pub role: Role,
+    pub range: Option<forma_model::RangeValue>,
     pub state: Control,
     pub interaction: InteractionState,
     pub target: Option<Target>,

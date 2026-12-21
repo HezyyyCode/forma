@@ -45,7 +45,6 @@
 :root.contrast { --line: var(--ink); --muted: var(--ink); --focus: var(--ink) }
 @media (forced-colors: active) {
   button[aria-current],button[aria-pressed="true"] { border-color: Highlight }
-  #buttons button:focus-visible { outline-color: Highlight }
 }
 * { box-sizing: border-box }
 body,h1,h2,p,dl,dd,ol,pre { margin: 0 }
@@ -96,11 +95,17 @@ nav button[aria-current],nav button:hover { background: var(--tint); color: var(
 .toolbar,.console-bar { flex-wrap: wrap; font-size: 12px }
 .toolbar { border-block-end: 1px solid var(--line) }
 .viewport { display: flex; min-block-size: 0; overflow: auto; padding: 18px; container-type: size }
-.viewport[data-backdrop=checker] { background-color: var(--stage); background-image: repeating-conic-gradient(var(--grid) 0 25%, transparent 0 50%); background-size: 24px 24px }
-.viewport[data-backdrop=sky]{background:linear-gradient(180deg,#78a7ff 0%,#b6d2ff 100%)}
-.viewport[data-backdrop=sunset]{background:linear-gradient(180deg,#44365b 0%,#d88c66 100%)}
-.viewport[data-backdrop=night]{background:linear-gradient(180deg,#070b17 0%,#15213c 100%)}
-.viewport[data-backdrop=stone]{background:#1d2024}
+.viewport { --top:var(--stage); --bottom:var(--grid); background:var(--stage) }
+.viewport[data-backdrop=checker] { background-image:repeating-conic-gradient(var(--grid) 0 25%, transparent 0 50%); background-size:24px 24px }
+.viewport[data-backdrop=sky]{--top:#78a7ff;--bottom:#b6d2ff}
+.viewport[data-backdrop=sunset]{--top:#44365b;--bottom:#d88c66}
+.viewport[data-backdrop=night]{--top:#070b17;--bottom:#15213c}
+.viewport[data-backdrop=stone]{--top:#1d2024;--bottom:#1d2024}
+.viewport[data-backdrop=depth]{--top:#20253d;--bottom:#efa978}
+.viewport:not([data-backdrop=checker]) { background:linear-gradient(180deg,var(--top),var(--bottom)) }
+#scene { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+#image { position:relative }
+#scene-error { position:absolute; inset:auto 0 0; color:var(--ink); background:var(--bg); padding:6px; pointer-events:none; z-index:1 }
 
 article { position: relative; inline-size: min(100%,calc(100cqh * var(--ratio,2))); flex: none; margin: auto }
 article:has(form) { inline-size: 100% }
@@ -142,18 +147,18 @@ dd { text-align: end }
 #buttons form input[type=range]{padding-inline:0;accent-color:var(--accent)}
 #buttons form textarea{color:inherit;background:var(--control);border:1px solid var(--line);padding:7px 12px;border-radius:7px}
 #buttons form button{margin-inline-end:12px}
-#buttons>button{position:absolute;pointer-events:none;background:transparent;border:0;border-radius:0;padding:0}
-#buttons>button span{position:absolute;pointer-events:auto;background:white;opacity:0}
-#buttons>button:hover span{opacity:.12}
-#buttons>button:active span{opacity:.27}
-@media(prefers-reduced-motion:no-preference){body:not(.still) #buttons>button span{transition:opacity .15s ease-out}}
-#buttons button:focus-visible{outline:3px solid #ffce58;outline-offset:-3px}
-#buttons>button{cursor:inherit}
-#buttons>button[data-drag=true] span{touch-action:none;user-select:none;-webkit-user-select:none}
+#buttons>[data-index]{position:absolute;cursor:inherit;pointer-events:none;background:transparent;border:0;border-radius:0;padding:0}
+#buttons>[data-index] span{position:absolute;pointer-events:auto;background:white;opacity:0}
+#buttons>[data-index]:hover span{opacity:.12}
+#buttons>[data-index]:active span{opacity:.27}
+@media(prefers-reduced-motion:no-preference){body:not(.still) #buttons>[data-index] span{transition:opacity .15s ease-out}}
+#buttons>[data-index]:focus-visible{outline:3px solid #ffce58;outline-offset:-3px}
+@media(forced-colors:active){#buttons>[data-index]:focus-visible{outline-color:Highlight}}
+#buttons>[data-index][data-drag=true] span{touch-action:none;user-select:none;-webkit-user-select:none}
 #cursor-layer{position:absolute;inset:0;overflow:clip;pointer-events:none;z-index:3}
 #cursor-tile{position:absolute;transform:translate(-50%,-50%);pointer-events:none}
-#canvas.hits button span{background:#fbab62;opacity:.35}
-#canvas.hits button:hover span{opacity:.55}
+#canvas.hits [data-index] span{background:#fbab62;opacity:.35}
+#canvas.hits [data-index]:hover span{opacity:.55}
 #box-overlay{position:absolute;pointer-events:none;inset:0}
 #box-overlay>span{position:absolute;outline:1px solid var(--accent);background:rgb(102 227 191 / .12)}
 #box-overlay>span+span{outline-color:#ffce58;background:transparent}

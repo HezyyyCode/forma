@@ -37,6 +37,8 @@ pub struct Project<A: PreviewApp + Send = Workbench> {
     validate: Option<Validator>,
     preview: Option<PreviewBuilder<A>>,
     plugins: Vec<Plugin>,
+    assets: crate::PackAssets,
+    effects: Vec<forma_post::PostEffect>,
     wasm_export: Option<PreviewExport>,
     out_dir: Option<PathBuf>,
 }
@@ -54,6 +56,8 @@ where
             validate: None,
             preview: None,
             plugins: Vec::new(),
+            assets: crate::PackAssets::default(),
+            effects: Vec::new(),
             wasm_export: None,
             out_dir: None,
         }
@@ -77,6 +81,18 @@ where
     /// Supply a fresh application for the live preview.
     pub fn preview(mut self, app: impl Fn() -> A + 'static) -> Self {
         self.preview = Some(Box::new(app));
+        self
+    }
+
+    /// Include additional client resources in pack and package output.
+    pub fn pack_assets(mut self, assets: crate::PackAssets) -> Self {
+        self.assets = assets;
+        self
+    }
+
+    /// Register a cross-platform post chain for validation, packaging and preview.
+    pub fn post_effect(mut self, effect: forma_post::PostEffect) -> Self {
+        self.effects.push(effect);
         self
     }
 
@@ -187,7 +203,11 @@ where
     /// # Errors
     ///
     /// Propagates argument and command failures from [`Self::run_args`].
-    pub fn run_cli(self) -> Result<(), Box<dyn Error>> {
+    pub fn run_cli(self) -> Result<(), Box<dyn Error>>
+    where
+        A::Local: Send,
+        A::Shared: Send,
+    {
         self.run_args(std::env::args().skip(1))
     }
 
@@ -197,8 +217,10 @@ where
     ///
     /// Rejects invalid arguments or missing configuration and propagates build,
     /// validation, preview and filesystem errors.
-    pub fn run_args<I, S>(self, args: I) -> Result<(), Box<dyn Error>>
+    pub fn run_args<I, S>(mut self, args: I) -> Result<(), Box<dyn Error>>
     where
+        A::Local: Send,
+        A::Shared: Send,
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
@@ -251,6 +273,16 @@ where
             }
         }
 
+        let post = forma_post::compile(&self.effects)?;
+        if !matches!(command, Command::Preview)
+            && (!matches!(command, Command::Export)
+                || self
+                    .destination(directory.clone(), false)?
+                    .join("forma.zip")
+                    .try_exists()?)
+        {
+            post.write_pack(&mut self.assets)?;
+        }
         let validate = |index: &GlyphIndex| -> Result<(), Box<dyn Error>> {
             if let Some(check) = &self.validate {
                 let (largest, step) = check(index, coverage)?;
@@ -274,20 +306,28 @@ where
                     .preview
                     .as_ref()
                     .ok_or("missing preview app on Project")?;
-                let bundle = PreviewBundle::from_atlas(&atlas)?;
+                let bundle = PreviewBundle::from_atlas(&atlas)?.with_post(post.into_preview());
                 let session = PreviewSession::with_app(preview(), bundle);
                 serve(session, ServerConfig { port })?;
             }
             Command::Check => {
-                validate_index(
-                    atlas.glyphs().len(),
-                    atlas.prepare_pack()?.index_bytes(),
-                    validate,
-                )?;
+                let glyphs = atlas.glyphs().len();
+                let pack = atlas.prepare_pack()?;
+                validate_index(glyphs, pack.index_bytes(), validate)?;
+                if !self.assets.is_empty() {
+                    let staging = tempfile::tempdir()?;
+                    pack.with_assets(self.assets.clone())
+                        .stage_client_archive(staging.path())?;
+                }
             }
             Command::Export => {
                 validate(atlas.index())?;
-                let file = export()?.write(&mut atlas, self.destination(directory, false)?)?;
+                let file = export()?.write_with_assets(
+                    &mut atlas,
+                    self.destination(directory, false)?,
+                    self.assets.clone(),
+                    &post.into_preview(),
+                )?;
                 println!("Offline preview:         {}", file.display());
             }
             Command::Pack | Command::Package => {
@@ -296,7 +336,9 @@ where
                     self.destination(directory, packaged && (shared || self.plugins.len() > 1))?;
                 let mut output = Output::new(&dir);
                 output.with_index = with_index;
+                output.assets = self.assets.clone();
                 if with_preview {
+                    output.post = post.into_preview();
                     output.preview = Some(export()?);
                 }
                 let libraries = if packaged {
@@ -320,10 +362,12 @@ impl Project<Workbench> {
     /// Construct a `Project` directly from a `Workbench`, sharing its atlas compilation,
     /// entry replay validation, and live preview views.
     pub fn workbench(workbench: Workbench) -> Self {
+        let effects = workbench.post_resources().to_vec();
         let title = workbench.title().to_owned();
         let atlas_wb = workbench.clone();
         let validate_wb = workbench.clone();
         let mut project = Self::new(title).preview(move || workbench.clone());
+        project.effects = effects;
         project.atlas = Some(Box::new(move |coverage| {
             Ok(atlas_wb.build_atlas_with(coverage)?)
         }));
@@ -362,7 +406,7 @@ mod tests {
     use std::fs;
 
     fn sample_project() -> Project<Workbench> {
-        let wb = Workbench::new("Audio Panel").hud("home", "Home", Default::default(), || {
+        let wb = Workbench::new("Audio Panel").hud("home", "Home", Default::default(), |_| {
             Node::new("card").size(40, 20).bg_rgb(0x161c24)
         });
         Project::workbench(wb)

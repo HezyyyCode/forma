@@ -262,3 +262,14 @@ fn clipping_uses_the_transformed_graphic_even_outside_its_original_bounds() {
         assert_eq!(rect.intersect(clip), Some(rect));
     }
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_root_presentation_matches_a_group_around_the_same_children() {
+    let paint = r##"fill="none" stroke="#ffffff" stroke-width="2" transform="translate(1,2)" "##;
+    let shape = r#"<circle cx="5" cy="5" r="3"/>"#;
+    let parse = |body: &str| forma_vector::parse_svg(body).unwrap().commands;
+    let root = parse(&format!("<svg {paint}>{shape}</svg>"));
+    let group = parse(&format!("<svg><g {paint}>{shape}</g></svg>"));
+    assert_eq!(root, group);
+}

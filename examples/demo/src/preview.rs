@@ -5,7 +5,10 @@ use crate::{
 use forma::assets::GlyphIndex;
 use forma::model::{EngineError, FormValues, Input, Profile};
 use forma::motion::{MotionLayout, MotionPlan, MotionPolicy, Tracks};
-use forma::preview::{PreviewApp, PreviewDownload, PreviewEntry, PreviewMeta, PreviewSurface};
+use forma::preview::{
+    PreviewApp, PreviewContext, PreviewDownload, PreviewEntry, PreviewMeta, PreviewState,
+    PreviewSurface, PreviewUpdate,
+};
 use forma::render::{CanvasFrame, Damage, WorldPanelFrame};
 use std::{cell::RefCell, sync::Arc, time::Duration};
 
@@ -21,11 +24,13 @@ enum Showcase {
 }
 
 /// Demo application shared by the live workbench and the offline player.
+#[derive(Default)]
+pub struct DemoPreview;
+
+/// Interactive state belonging to one simulated connection.
 #[derive(Clone, Default)]
-pub struct DemoPreview {
-    viewer: Option<forma::runtime::Viewer>,
-    demo: Demo,
-    shared_score: matchday::Score,
+pub struct DemoPlayer {
+    demo: Arc<Demo>,
     guild: GuildProfile,
     revision: u64,
     note_id: u64,
@@ -38,25 +43,36 @@ pub struct DemoPreview {
 // track origins of the next attempt. Cloned sessions share immutable tracks.
 #[derive(Clone, Default)]
 struct Playback {
-    published: Arc<Sample>,
+    published: Option<Arc<Sample>>,
     pending: Option<Arc<Sample>>,
 }
 
-#[derive(Default)]
 struct Sample {
+    demo: Arc<Demo>,
+    clock: Duration,
     tracks: Tracks,
     effects: bool,
 }
 
-impl DemoPreview {
+impl DemoPlayer {
+    fn reset_playback(&mut self) {
+        self.motion = RefCell::default();
+        self.clock = Duration::ZERO;
+    }
+
+    fn remount(&mut self, ctx: &mut PreviewUpdate<'_, matchday::Score>) {
+        ctx.remount();
+        self.reset_playback();
+    }
+
     fn frame_delay(&self) -> Option<Duration> {
         if self.demo.page().presentation() != Presentation::Screen {
             return None;
         }
         let motion = self.motion.borrow();
-        let sample = motion.pending.as_ref().unwrap_or(&motion.published);
+        let sample = motion.pending.as_ref().or(motion.published.as_ref())?;
         let transition = sample.tracks.next_change(self.clock);
-        if self.demo.reduced_motion {
+        if self.demo.reduced_motion() {
             return transition;
         }
         let policy = if transition.is_some() {
@@ -69,33 +85,26 @@ impl DemoPreview {
 
     fn render_screen(
         &self,
-        previous: Option<(&Self, &CanvasFrame<Action>)>,
+        previous: Option<&CanvasFrame<Action>>,
         index: &GlyphIndex,
     ) -> Result<(PreviewSurface<Action>, Damage), EngineError> {
         let mut motion = self.motion.borrow_mut();
-        let prior = if previous.is_some() {
-            Arc::clone(&motion.published)
-        } else {
-            Arc::default()
-        };
+        let prior = previous.and(motion.published.as_deref());
         // Shaders run on the client in Minecraft. In the offline player, only
         // repaint their bounds while the declaration and geometry are at rest.
-        if let Some((app, frame)) = previous
+        if let Some(frame) = previous
+            && let Some(prior) = prior
             && prior.effects
-            && !prior.tracks.playing(app.clock)
-            && self.demo == app.demo
+            && !prior.tracks.playing(prior.clock)
+            && Arc::ptr_eq(&self.demo, &prior.demo)
         {
             return Ok((
                 PreviewSurface::Screen(frame.clone()),
                 frame.damage_since(frame),
             ));
         }
-        let previous = previous.map(|(_, frame)| frame);
         let engine = engine(index.text());
         let (mut view, theme) = self.demo.screen_view()?;
-        if theme.motion.reduced {
-            view.reduce_motion();
-        }
         // Responsive samples can use the demo's custom layouts. Measure them
         // with the same fonts, layers and layout registry as the final frame.
         let layout = if MotionLayout::required(&view) {
@@ -109,10 +118,13 @@ impl DemoPreview {
             MotionLayout::default()
         };
         let effects = MotionPlan::new(&view, &layout).client_motion();
-        let mut tracks =
-            prior
-                .tracks
-                .retarget_in(&view, self.clock, theme.motion.reduced, &layout)?;
+        let empty = Tracks::default();
+        let mut tracks = prior.map_or(&empty, |sample| &sample.tracks).retarget_in(
+            &view,
+            self.clock,
+            theme.motion.reduced,
+            &layout,
+        )?;
         if tracks.playing(self.clock) || tracks.retains_sample() {
             tracks.sample(&mut view, self.clock)?;
         }
@@ -126,7 +138,12 @@ impl DemoPreview {
         frame.bind_layout(index, &mut tracks, self.clock)?;
         let damage = previous.map_or(Damage::Full, |old| frame.damage_since(old));
         tracks.settle(self.clock);
-        motion.pending = Some(Arc::new(Sample { tracks, effects }));
+        motion.pending = Some(Arc::new(Sample {
+            demo: Arc::clone(&self.demo),
+            clock: self.clock,
+            tracks,
+            effects,
+        }));
         Ok((PreviewSurface::Screen(frame), damage))
     }
 
@@ -136,50 +153,17 @@ impl DemoPreview {
 
 impl PreviewApp for DemoPreview {
     type Action = Action;
+    type Local = DemoPlayer;
+    type Shared = matchday::Score;
 
-    fn end_frame(&self, published: bool) {
-        let mut motion = self.motion.borrow_mut();
-        if let Some(next) = motion.pending.take()
-            && published
-        {
-            motion.published = next;
-        }
+    fn create_shared(&self) -> Self::Shared {
+        matchday::Score::default()
     }
-
-    fn catalog(&self) -> Option<&'static forma::i18n::Catalog> {
-        Some(&crate::msg::CATALOG)
-    }
-    fn content_locale(&self) -> forma::i18n::Localizer {
-        self.demo.locale
-    }
-    fn set_client_locale(&mut self, tag: &str) {
-        let before = self.demo.locale;
-        self.demo.set_client_locale(tag);
-        if before != self.demo.locale {
-            self.revision = self.revision.saturating_add(1);
-        }
-    }
-    fn client_locale(&self) -> forma::i18n::Localizer {
-        self.demo.client_locale
+    fn connect(&self, _viewer: forma::runtime::Viewer) -> Self::Local {
+        DemoPlayer::default()
     }
     fn player_count(&self) -> usize {
         2
-    }
-    fn viewer(&self) -> Option<forma::runtime::Viewer> {
-        use forma::runtime::{ConnectionId, PlayerId, Viewer};
-        Some(self.viewer.unwrap_or(Viewer {
-            player: PlayerId(1),
-            connection: ConnectionId(1),
-        }))
-    }
-    fn connect(&mut self, viewer: forma::runtime::Viewer) {
-        self.viewer = Some(viewer);
-    }
-    fn sync_shared(&mut self, other: &Self) {
-        if self.shared_score != other.shared_score {
-            self.shared_score = other.shared_score;
-            self.revision = self.revision.saturating_add(1);
-        }
     }
     fn title(&self) -> &str {
         "Forma Demo"
@@ -225,12 +209,36 @@ impl PreviewApp for DemoPreview {
         });
         list
     }
+}
 
-    fn interaction_revision(&self) -> Option<(forma::runtime::MountId, u64)> {
-        Some((
-            forma::runtime::MountId(self.active_entry() as u64),
-            self.revision,
-        ))
+impl PreviewState<DemoPreview> for DemoPlayer {
+    fn end_frame(&self, published: bool) {
+        let mut motion = self.motion.borrow_mut();
+        if let Some(next) = motion.pending.take()
+            && published
+        {
+            motion.published = Some(next);
+        }
+    }
+
+    fn catalog(&self) -> Option<&'static forma::i18n::Catalog> {
+        Some(&crate::msg::CATALOG)
+    }
+    fn content_locale(&self) -> forma::i18n::Localizer {
+        self.demo.locale
+    }
+    fn set_client_locale(&mut self, tag: &str) {
+        let before = self.demo.locale;
+        Arc::make_mut(&mut self.demo).set_client_locale(tag);
+        if before != self.demo.locale {
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+    fn client_locale(&self) -> forma::i18n::Localizer {
+        self.demo.client_locale
+    }
+    fn interaction_revision(&self) -> u64 {
+        self.revision
     }
 
     fn active_entry(&self) -> usize {
@@ -242,42 +250,41 @@ impl PreviewApp for DemoPreview {
         }
     }
 
-    fn open(&mut self, index: usize) -> Result<(), String> {
-        self.revision = self.revision.saturating_add(1);
-        match index {
+    fn open(
+        &mut self,
+        _ctx: &mut PreviewUpdate<'_, matchday::Score>,
+        index: usize,
+    ) -> Result<(), String> {
+        self.showcase = match index {
+            Self::WORLD_BOARD => Showcase::WorldBoard,
+            Self::SCORE_HUD => Showcase::ScoreHud,
             i if i == DemoPage::Match as usize => {
-                self.demo.open(DemoPage::Home);
-                self.showcase = Showcase::SharedMatch { from_board: false };
-                Ok(())
+                Arc::make_mut(&mut self.demo).open(DemoPage::Home);
+                Showcase::SharedMatch { from_board: false }
             }
             i if i < PAGES.len() => {
-                self.showcase = Showcase::DemoPage;
-                self.demo
+                Arc::make_mut(&mut self.demo)
                     .open(DemoPage::try_from(i as u8).map_err(|error| error.to_string())?);
-                Ok(())
+                Showcase::DemoPage
             }
-            i if i == Self::WORLD_BOARD => {
-                self.showcase = Showcase::WorldBoard;
-                Ok(())
-            }
-            i if i == Self::SCORE_HUD => {
-                self.showcase = Showcase::ScoreHud;
-                Ok(())
-            }
-            _ => Err(format!("unknown entry {index}")),
-        }
+            _ => return Err(format!("unknown entry {index}")),
+        };
+        self.reset_playback();
+        Ok(())
     }
 
     fn render(
         &self,
-        previous: Option<(&Self, &PreviewSurface<Self::Action>)>,
+        ctx: PreviewContext<'_, matchday::Score>,
+        previous: Option<&PreviewSurface<Action>>,
         index: &GlyphIndex,
-    ) -> Result<(PreviewSurface<Self::Action>, Damage), EngineError> {
+    ) -> Result<(PreviewSurface<Action>, Damage), EngineError> {
         let engine = engine(index.text());
         match self.showcase {
             Showcase::WorldBoard => {
-                let view = matchday::board(&self.shared_score, self.demo.locale)
+                let view = matchday::board(ctx.shared(), self.demo.locale)
                     .map_actions(|()| Action::Open(DemoPage::Match));
+                let view = self.demo.prepare_view(view);
                 let mut frame = WorldPanelFrame::render(
                     &engine,
                     index,
@@ -289,21 +296,24 @@ impl PreviewApp for DemoPreview {
             }
             Showcase::ScoreHud => {
                 let view = matchday::SCORE
-                    .place(matchday::score_hud(&self.shared_score, self.demo.locale))?
+                    .place(matchday::score_hud(ctx.shared(), self.demo.locale))?
                     .into_node();
-                let frame = CanvasFrame::render(&engine, index, view)?;
+                let theme = self.demo.theme();
+                let view = self.demo.prepare_view(view);
+                let mut frame = CanvasFrame::render(&engine, index, view)?;
+                frame.motion = theme.motion.into();
                 Ok((PreviewSurface::Hud(frame), Damage::Full))
             }
             Showcase::SharedMatch { .. } => {
                 let theme = self.demo.theme();
                 let view = matchday::detail(
-                    self.shared_score,
+                    *ctx.shared(),
                     matchday::Scope::Shared,
                     &theme,
                     self.demo.locale,
                 )?
                 .map_actions(Action::from);
-
+                let view = self.demo.prepare_view(view);
                 let mut frame = CanvasFrame::render(&engine, index, view)?;
                 frame.motion = theme.motion.into();
                 frame.cursor_style = theme.cursor;
@@ -313,29 +323,31 @@ impl PreviewApp for DemoPreview {
                 let page = self.demo.page();
                 match page.presentation() {
                     Presentation::Screen => self.render_screen(
-                        previous.and_then(|(app, surface)| match surface {
-                            PreviewSurface::Screen(frame)
-                                if app.showcase == Showcase::DemoPage
-                                    && app.demo.page() == page =>
-                            {
-                                Some((app, frame))
-                            }
+                        previous.and_then(|surface| match surface {
+                            PreviewSurface::Screen(frame) => Some(frame),
                             _ => None,
                         }),
                         index,
                     ),
                     Presentation::LiveNativeDialog { .. } | Presentation::NativeDialog => {
-                        let frame =
-                            if let Some((prev_app, PreviewSurface::NativeDialog(prev_frame))) =
-                                previous
-                                && prev_app.showcase == Showcase::DemoPage
-                                && prev_frame.exit().is_some()
-                                && let Some(patch) = self.demo.patch_from(&prev_app.demo)
-                            {
-                                prev_frame.patched(index, patch)?
-                            } else {
-                                self.demo.dialog(index)?
-                            };
+                        let mut motion = self.motion.borrow_mut();
+                        let frame = if let Some(PreviewSurface::NativeDialog(prev_frame)) = previous
+                            && prev_frame.exit().is_some()
+                            && let Some(prior) = &motion.published
+                            && let Some(patch) = self.demo.patch_from(&prior.demo)
+                        {
+                            prev_frame.patched(index, patch)?
+                        } else {
+                            self.demo.dialog(index)?
+                        };
+                        if frame.exit().is_some() {
+                            motion.pending = Some(Arc::new(Sample {
+                                demo: Arc::clone(&self.demo),
+                                clock: self.clock,
+                                tracks: Tracks::default(),
+                                effects: false,
+                            }));
+                        }
                         Ok((PreviewSurface::NativeDialog(frame), Damage::Full))
                     }
                     Presentation::NativeForm => Ok((
@@ -347,20 +359,28 @@ impl PreviewApp for DemoPreview {
         }
     }
 
-    fn input(&mut self, action: Self::Action, input: Input) -> Result<(), String> {
+    fn input(
+        &mut self,
+        ctx: &mut PreviewUpdate<'_, matchday::Score>,
+        action: Action,
+        input: Input,
+    ) -> Result<(), String> {
         self.revision = self.revision.saturating_add(1);
         match (self.showcase, action) {
             (Showcase::WorldBoard, Action::Open(DemoPage::Match)) => {
+                self.remount(ctx);
                 self.showcase = Showcase::SharedMatch { from_board: true };
                 return Ok(());
             }
             (Showcase::DemoPage, Action::SharedMatch)
                 if self.demo.page() == DemoPage::PanelSettings =>
             {
+                self.remount(ctx);
                 self.showcase = Showcase::SharedMatch { from_board: false };
                 return Ok(());
             }
             (Showcase::SharedMatch { from_board }, Action::Back) => {
+                self.remount(ctx);
                 self.showcase = if from_board {
                     Showcase::WorldBoard
                 } else {
@@ -369,7 +389,7 @@ impl PreviewApp for DemoPreview {
                 return Ok(());
             }
             (Showcase::SharedMatch { .. }, Action::Score(change)) => {
-                self.shared_score.apply(change);
+                ctx.shared_mut().apply(change);
                 return Ok(());
             }
             _ => {}
@@ -377,47 +397,67 @@ impl PreviewApp for DemoPreview {
         if self.showcase != Showcase::DemoPage {
             return Err("invalid action for surface".into());
         }
-        self.demo
+        let page = self.demo.page();
+        Arc::make_mut(&mut self.demo)
             .handle_input(action, &input)
             .map_err(|error| error.to_string())?;
+        if self.demo.page() != page || matches!(action, Action::Open(_)) {
+            self.remount(ctx);
+        }
         if action.changes_transport() {
             self.note_id = self.note_id.wrapping_add(1);
         }
         Ok(())
     }
 
-    fn exit_native_dialog(&mut self) -> Result<(), String> {
+    fn exit_native_dialog(
+        &mut self,
+        ctx: &mut PreviewUpdate<'_, matchday::Score>,
+    ) -> Result<(), String> {
         // The workbench stays open after Minecraft would dismiss the whole page.
-        self.open(DemoPage::Home as usize)
+        self.open(ctx, DemoPage::Home as usize)
     }
 
-    fn submit_form(&mut self, values: Option<FormValues>) -> Result<(), String> {
+    fn submit_form(
+        &mut self,
+        ctx: &mut PreviewUpdate<'_, matchday::Score>,
+        values: Option<FormValues>,
+    ) -> Result<(), String> {
         if self.showcase != Showcase::DemoPage || self.demo.page() != DemoPage::GuildForm {
             return Err("stale form".into());
         }
-        self.demo
+        Arc::make_mut(&mut self.demo)
             .apply(Action::Back)
             .map_err(|error| error.to_string())?;
+        self.remount(ctx);
         if let Some(values) = values {
             self.guild = GuildProfile::from_values(&values).map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
-    fn advance(&mut self, delta: Duration) {
-        let beat = self.demo.music.beat();
-        self.demo.music.advance(delta);
-        if self.demo.music.beat() != beat {
-            self.note_id = self.note_id.wrapping_add(1);
+    fn advance_local(&mut self, _ctx: &mut PreviewUpdate<'_, matchday::Score>, delta: Duration) {
+        if self.demo.music.playing() {
+            let music = &mut Arc::make_mut(&mut self.demo).music;
+            let beat = music.beat();
+            music.advance(delta);
+            if music.beat() != beat {
+                self.note_id = self.note_id.wrapping_add(1);
+            }
         }
         if self.showcase == Showcase::DemoPage {
             self.clock = self.clock.saturating_add(delta);
-            self.demo.advance(delta);
+            if self.demo.next_update().is_some() {
+                Arc::make_mut(&mut self.demo).advance(delta);
+            }
         }
     }
 
-    fn set_reduced_motion(&mut self, reduced: bool) {
-        self.demo.reduced_motion = reduced;
+    fn set_environment(&mut self, environment: forma::preview::PreviewEnvironment) {
+        if self.demo.host_reduced_motion != environment.reduced_motion {
+            Arc::make_mut(&mut self.demo).host_reduced_motion = environment.reduced_motion;
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     fn elapsed(&self) -> Duration {
@@ -433,7 +473,48 @@ impl PreviewApp for DemoPreview {
         })
     }
 
-    fn meta(&self) -> PreviewMeta {
+    fn timing(&self, ctx: PreviewContext<'_, matchday::Score>) -> forma::preview::PreviewTiming {
+        let mut timing = forma::preview::PreviewTiming {
+            local_deadline: self
+                .demo
+                .music
+                .next_beat()
+                .map(|d| ctx.advanced_at.saturating_add(d)),
+            reduced_motion: self.demo.reduced_motion(),
+            ..Default::default()
+        };
+        if self.showcase == Showcase::DemoPage {
+            if !ctx.background() {
+                timing.frame_update = self.frame_delay();
+            }
+            if matches!(
+                self.demo.page(),
+                DemoPage::Motion | DemoPage::Tempo | DemoPage::Chart
+            ) {
+                if ctx.background() {
+                    return timing;
+                }
+                timing.frame_update = timing
+                    .frame_update
+                    .into_iter()
+                    .chain(self.demo.next_update())
+                    .min();
+            } else {
+                timing.local_deadline = timing
+                    .local_deadline
+                    .into_iter()
+                    .chain(
+                        self.demo
+                            .next_update()
+                            .map(|d| ctx.advanced_at.saturating_add(d)),
+                    )
+                    .min();
+            }
+        }
+        timing
+    }
+
+    fn meta(&self, _ctx: PreviewContext<'_, matchday::Score>) -> PreviewMeta {
         let mut properties = Vec::new();
         let panel_settings =
             self.showcase == Showcase::DemoPage && self.demo.page() == DemoPage::PanelSettings;
@@ -483,8 +564,6 @@ impl PreviewApp for DemoPreview {
         if self.showcase != Showcase::DemoPage {
             return PreviewMeta {
                 properties,
-                next_update: self.demo.music.next_beat(),
-                reduced_motion: self.demo.reduced_motion,
                 ..PreviewMeta::default()
             };
         }
@@ -516,16 +595,6 @@ impl PreviewApp for DemoPreview {
         };
         PreviewMeta {
             status: (!self.demo.status().is_empty()).then(|| self.demo.status().into()),
-            next_update: self
-                .demo
-                .next_update()
-                .into_iter()
-                .chain(self.frame_delay())
-                .chain(self.demo.music.next_beat())
-                .min()
-                .map(|delay| delay.max(Duration::from_millis(1))),
-            reduced_motion: self.demo.reduced_motion,
-            frame_interval: None,
             properties,
             downloads,
         }
@@ -543,7 +612,7 @@ impl PreviewApp for DemoPreview {
         }
     }
 
-    fn debug_action(&self, action: &Self::Action) -> Option<serde_json::Value> {
+    fn debug_action(&self, action: &Action) -> Option<serde_json::Value> {
         serde_json::to_value(action).ok()
     }
 }

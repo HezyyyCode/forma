@@ -16,6 +16,7 @@ forma-native-fonts.workspace = true
 forma-assets = { workspace = true, features = ["pack"] }
 forma-render = { workspace = true, features = ["catalog"] }
 forma-model.workspace = true
+forma-post.workspace = true
 forma-preview = { workspace = true, features = ["build", "server"] }
 serde.workspace = true
 serde_json.workspace = true

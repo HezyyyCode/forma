@@ -107,68 +107,64 @@ impl Ui {
 
     pub(super) fn segments(&self, slot: u8, field: &Parameter, width: u16) -> Widget {
         let count = field.choices.len();
-        let mut controls = Vec::with_capacity(if count > 4 { 3 } else { count });
         let current = field.selected;
-        let mut track = stack(format!("options-{slot}"), []);
-        track.style.appearance.background =
-            Some(Background::solid(self.theme.color(Color::Control)));
-        track = track.rounded(12);
-        if count > 4 {
-            let last = usize::from(current) + 1 < count;
-            for (name, sign, index, active, x) in [
-                ("minus", "−", current.saturating_sub(1), current > 0, 4),
-                ("plus", "+", current + 1, last, width as i16 - 44),
-            ] {
-                let mut item = self.button_node(
-                    format!("{name}-{slot}"),
-                    forma::widgets::text(sign).typography(typeface(20, 560)),
-                    enabled(active),
-                    false,
-                    Action::Set(slot, index),
-                );
-                item.style.appearance.background =
-                    Some(Background::solid(self.theme.color(Color::Surface)));
-                controls.push(at(item, x, 4, 40, 36));
-            }
-            controls.push(at(
-                self.accent(format!("value-{slot}"), field.value()),
-                44,
-                0,
-                width - 88,
-                44,
-            ));
-        } else {
-            for (index, &label) in field.choices.iter().enumerate() {
-                let index = index as u8;
-                let step = |i: u8| (width - 8) * u16::from(i) / count as u16;
-                let style = typeface(
-                    if count < 3 { 14 } else { 13 },
-                    if index == current { 660 } else { 520 },
-                );
-                let mut option = self
-                    .button_node(
-                        format!("option-{slot}-{index}"),
-                        forma::widgets::text(label).typography(style),
-                        selected(index == current),
-                        false,
-                        Action::Set(slot, index),
-                    )
-                    .role(Role::Tab);
-                if index != current {
-                    option.style.appearance.background = None;
-                    option.style.appearance.corners = Corners::default();
+        let key = format!("options-{slot}");
+        if count <= 4 {
+            let edge = |i: usize| (width - 8) * i as u16 / count as u16;
+            let items = field.choices.iter().enumerate().map(|(i, &label)| {
+                let text = forma::widgets::text(label)
+                    .typography(typeface(if count < 3 { 14 } else { 13 }, 580))
+                    .width(edge(i + 1) - edge(i));
+                (i as u8, text)
+            });
+            let strip = forma::widgets::segmented_control(items, current, move |index| {
+                Action::Set(slot, index)
+            })
+            .key(key)
+            .size(width, 44)
+            .customize::<forma::theme::SegmentedControlStyle>(|style| {
+                style.inset = Some(4);
+                style.radius = Some(12);
+                style.gap = Some(0);
+                style.item.padding = Some(Insets::ZERO);
+                style.item.radius = Some(8);
+            });
+            // The drawing surface stores messages. A choice depends only on its key.
+            return self.component(strip).map_actions(|binding| {
+                match binding.dispatch(&forma::model::Input::Confirm) {
+                    forma::model::Response::Message(action) => action,
+                    _ => unreachable!("a segmented choice always emits its keyed message"),
                 }
-                controls.push(at(
-                    option,
-                    (4 + step(index)) as i16,
-                    4,
-                    step(index + 1) - step(index),
-                    36,
-                ));
-            }
+            });
         }
-        track.children = controls;
-        track
+
+        let mut controls = Vec::with_capacity(3);
+        let last = usize::from(current) + 1 < count;
+        for (name, sign, index, active, x) in [
+            ("minus", "−", current.saturating_sub(1), current > 0, 4),
+            ("plus", "+", current + 1, last, width as i16 - 44),
+        ] {
+            let mut item = self.button_node(
+                format!("{name}-{slot}"),
+                forma::widgets::text(sign).typography(typeface(20, 560)),
+                enabled(active),
+                false,
+                Action::Set(slot, index),
+            );
+            item.style.appearance.background =
+                Some(Background::solid(self.theme.color(Color::Surface)));
+            controls.push(at(item, x, 4, 40, 36));
+        }
+        controls.push(at(
+            self.accent(format!("value-{slot}"), field.value()),
+            44,
+            0,
+            width - 88,
+            44,
+        ));
+        stack(key, controls)
+            .bg_rgb(self.theme.color(Color::Control))
+            .rounded(12)
     }
 
     fn parameters(&self, demo: &Demo, width: u16, height: u16) -> Widget {
